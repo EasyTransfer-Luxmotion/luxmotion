@@ -217,7 +217,7 @@ export function tariffOf(vehicle: TripInput["vehicle"]): Tariff | null {
 /**
  * The factor of a partner's checkout: its own markup when it has one
  * (partnerships.priceMarkupPercent, +10 = ×1.10), else the default of
- * Configurações → Preços. 1 on the main site.
+ * Frota → Preços. 1 on the main site.
  */
 export function partnerFactorOf(partner: TripInput["partner"], config: Pick<PricingConfig, "partnerFactor">): number {
   if (!partner) return 1;

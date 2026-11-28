@@ -102,7 +102,7 @@ export async function minimoDoTransfer(
   const cadeiras = (ida.childSeats ?? 0) + (ida.babySeats ?? 0) + (ida.boosterSeats ?? 0);
   const pranchas = (ida.standardSurfboards ?? 0) + (ida.largeSurfboards ?? 0);
   const animais = (ida.smallPets ?? 0) + (ida.largePets ?? 0);
-  /* Per unit and per leg, from Configurações → Preços (the checkout reads the same). */
+  /* Per unit and per leg, from Frota → Preços (the checkout reads the same). */
   const EXTRA = pricing.config.extras;
   const extras = (cadeiras * EXTRA.childSeat + pranchas * EXTRA.surfboard + animais * EXTRA.pet) * vezes;
 

@@ -206,7 +206,7 @@ export const precos = query({
       ...(await (async () => {
         const categorias = new Map((await ctx.db.query("vehicleCategories").collect()).map((c) => [c._id, c]));
         /* How many cars use each class (one in use cannot be removed), and
-           which: Catálogo → Classes lists them under each class. */
+           which: Frota → Classes lists them under each class. */
         const n: Record<string, number> = {};
         const carros: Record<string, { id: Id<"vehicles">; nome: string; ativo: boolean }[]> = {};
         for (const car of await ctx.db.query("vehicles").collect()) {
@@ -284,7 +284,7 @@ export const guardarPrecos = mutation({
         erros.classes = [...usados]
           .map(([k, cs]) => `«${nome(k)}» ainda é a classe de ${cs.length === 1 ? cs[0] : `${cs.length} carros (${cs.slice(0, 3).join(", ")}${cs.length > 3 ? "…" : ""})`}`)
           .join("; ")
-          .concat(". Mude-os em Catálogo → Veículos antes de a apagar.");
+          .concat(". Mude-os em Frota → Veículos antes de a apagar.");
       }
     }
     if (Object.keys(erros).length) throw new ConvexError({ tipo: "invalido", mensagem: "Há campos por corrigir.", erros });

@@ -612,7 +612,7 @@ export default defineSchema({
     /* The old model's adjustment (removed 2026-11-27); not read any more. */
     ajustePreco: v.optional(v.number()),
     /* This partner's checkout price over the site's, in % (15 = +15%).
-       Absent: the default of Configurações → Preços (pricing.partnerFactor).
+       Absent: the default of Frota → Preços (pricing.partnerFactor).
        Shown and charged alike (lib/pricing.ts, partnerFactorOf). */
     priceMarkupPercent: v.optional(v.number()),
     /* Endereços que a parceria já teve, para o site reencaminhar (lib/parceriaPorSlug.ts). */

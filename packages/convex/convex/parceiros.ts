@@ -335,7 +335,7 @@ export const detalhe = query({
       seoTitulo: conteudo.seoTitle ?? "",
       seoDescricao: conteudo.seoDescription ?? "",
       veiculosEscondidos: (p.veiculosEscondidos ?? []) as string[],
-      /* null = the default of Configurações → Preços. */
+      /* null = the default of Frota → Preços. */
       markup: typeof p.priceMarkupPercent === "number" ? p.priceMarkupPercent : null,
       slugsAntigos: p.slugsAntigos ?? [],
       /* A frota que o checkout do parceiro pode mostrar: os carros de todos

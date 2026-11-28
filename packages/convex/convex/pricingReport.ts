@@ -6,7 +6,7 @@ import { offeredTo, reachOf } from "./lib/frota";
 import { classOf, loadPricing } from "./lib/quote";
 
 /*
- * Configurações → Preços: the simulator. The comparison with the linear
+ * Frota → Preços: the simulator. The comparison with the linear
  * model ("Novo vs atual") went with that model (2026-11-27).
  * Values only: it needs the "valores" capability, like the booking totals.
  */
@@ -25,7 +25,7 @@ export const parceiros = query({
 });
 
 /*
- * The simulator of Configurações → Preços: one trip, every category, with
+ * The simulator of Frota → Preços: one trip, every category, with
  * the levers being edited (not yet saved), so each number's effect is seen
  * before saving. Each line has the price step by step (base by distance,
  * minimum, airport, night, lead time, partner). With a partner, its fleet

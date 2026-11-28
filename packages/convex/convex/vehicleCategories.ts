@@ -335,7 +335,7 @@ const SHEET: { match: RegExp; seats?: number; tariff: Tariff }[] = [
  * fleet without a tariff gets its row of the sheet. A tariff already there
  * is never overwritten (it may have been tuned in the back-office), so this
  * can run again. The model switch is not touched: the checkout keeps today's
- * prices until it is turned on in Configurações → Preços.
+ * prices until it is turned on in Frota → Preços.
  */
 async function fillSheetTariffs(ctx: MutationCtx) {
   const categories = new Map((await ctx.db.query("vehicleCategories").collect()).map((c) => [c._id, c]));

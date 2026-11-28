@@ -163,7 +163,7 @@ export const lista = query({
   },
 });
 
-/* The lead-time multipliers of each class (Configurações → Preços →
+/* The lead-time multipliers of each class (Frota → Preços →
    Antecedência), shown under the car's class so the choice is not blind. */
 async function antecedencia(ctx: QueryCtx) {
   const { config } = await loadPricing(ctx);
