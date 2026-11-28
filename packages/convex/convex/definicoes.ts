@@ -1,5 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { query } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { mutation } from "./functions";
 import { exigirAdmin } from "./lib/admin";
 import { siteSettingsDefaults } from "./siteSettings";
@@ -202,16 +203,20 @@ export const precos = query({
       versao: site?.updatedAt ?? null,
       precos: pricingConfigOf(site?.pricing),
       sobretaxaAeroporto: site?.airportSurchargePercent ?? siteSettingsDefaults.airportSurchargePercent,
-      /* How many cars use each class: one in use cannot be removed. */
-      carrosPorClasse: await (async () => {
+      ...(await (async () => {
         const categorias = new Map((await ctx.db.query("vehicleCategories").collect()).map((c) => [c._id, c]));
+        /* How many cars use each class (one in use cannot be removed), and
+           which: Catálogo → Classes lists them under each class. */
         const n: Record<string, number> = {};
+        const carros: Record<string, { id: Id<"vehicles">; nome: string; ativo: boolean }[]> = {};
         for (const car of await ctx.db.query("vehicles").collect()) {
           const k = classOf(car, car.categoryId ? categorias.get(car.categoryId) : null);
           n[k] = (n[k] ?? 0) + 1;
+          (carros[k] ??= []).push({ id: car._id, nome: car.name, ativo: car.status === "active" });
         }
-        return n;
-      })(),
+        for (const l of Object.values(carros)) l.sort((a, b) => Number(b.ativo) - Number(a.ativo) || a.nome.localeCompare(b.nome, "pt"));
+        return { carrosPorClasse: n, carrosDaClasse: carros };
+      })()),
       /* Active cars still without a tariff: the checkout hides them. */
       semTarifa: (await ctx.db.query("vehicles").withIndex("by_status", (q) => q.eq("status", "active")).collect())
         .filter((c) => !tariffOf(c))
