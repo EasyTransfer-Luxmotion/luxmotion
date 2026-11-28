@@ -57,6 +57,12 @@ const DEFINICAO = [
       { chave: "leads", titulo: "Leads", ajuda: "Contactos que chegaram pelas páginas dos parceiros." },
     ],
   },
+  /* The same areas as the sidebar (2026-11-28): Frota, Catálogo, Conteúdos. */
+  {
+    id: "frota",
+    titulo: "Frota",
+    modulos: [{ chave: "veiculos", titulo: "Veículos e categorias", ajuda: "Os carros, a tarifa de cada um e as categorias do checkout. As classes e os preços pedem «Definições do site»." }],
+  },
   {
     id: "catalogo",
     titulo: "Catálogo",
@@ -65,7 +71,7 @@ const DEFINICAO = [
       { chave: "eventos", titulo: "Eventos", ajuda: "Eventos e as suas saídas partilhadas." },
       { chave: "corporate", titulo: "Corporate", ajuda: "Experiências corporate." },
       { chave: "extras", titulo: "Extras", ajuda: "Paragens e experiências do checkout, e extras dos tours e eventos." },
-      { chave: "veiculos", titulo: "Veículos", ajuda: "Frota, preços por km e mínimos." },
+      { chave: "fotosExtras", titulo: "Fotos dos extras", ajuda: "Biblioteca de fotografias dos extras." },
     ],
   },
   {
@@ -73,11 +79,10 @@ const DEFINICAO = [
     titulo: "Conteúdos",
     modulos: [
       { chave: "blog", titulo: "Blog", ajuda: "Artigos, traduções e a geração automática." },
-      { chave: "fotosExtras", titulo: "Fotos dos extras", ajuda: "Biblioteca de fotografias dos extras." },
       { chave: "portefolio", titulo: "Portefólio", ajuda: "Trabalhos passados que o site mostra." },
       { chave: "avaliacoes", titulo: "Avaliações", ajuda: "Aprovar, destacar e responder a avaliações." },
       { chave: "equipaSite", titulo: "Equipa no site", ajuda: "Perfis públicos da equipa na página Sobre nós." },
-      { chave: "motoristas", titulo: "Motoristas", ajuda: "Perfis públicos dos motoristas no site." },
+      { chave: "motoristas", titulo: "Motoristas no site", ajuda: "Perfis públicos dos motoristas no site." },
     ],
   },
   {
@@ -95,7 +100,7 @@ const DEFINICAO = [
     id: "configuracoes",
     titulo: "Configurações",
     modulos: [
-      { chave: "definicoes", titulo: "Definições do site", ajuda: "Barra de anúncio, antecedência, câmbios, sobretaxas e números." },
+      { chave: "definicoes", titulo: "Definições do site", ajuda: "Barra de anúncio, antecedência, câmbios e números; e os preços dos transfers e as classes (Frota)." },
       { chave: "escassez", titulo: "Escassez (Ultra)", ajuda: "Números da secção de disponibilidade da página Ultra-luxo." },
     ],
   },
