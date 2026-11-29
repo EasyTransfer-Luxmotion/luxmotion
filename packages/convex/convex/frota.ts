@@ -160,7 +160,14 @@ export const lista = query({
 /* The lead-time classes, for the editor's class picker and its multipliers. */
 async function classes(ctx: QueryCtx) {
   const { config } = await loadPricing(ctx);
-  return { classes: config.classes, surge: config.surge };
+  return {
+    classes: config.classes,
+    surge: config.surge,
+    freeAfterHours: config.freeAfterHours,
+    lastMinuteHours: config.lastMinuteHours,
+    earlyMorningFrom: config.earlyMorningFrom,
+    earlyMorningTo: config.earlyMorningTo,
+  };
 }
 
 /* A vehicle, its sizes, and what the editor needs around it. */
