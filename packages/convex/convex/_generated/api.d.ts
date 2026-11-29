@@ -38,6 +38,7 @@ import type * as estatistica from "../estatistica.js";
 import type * as events from "../events.js";
 import type * as flights from "../flights.js";
 import type * as fotosExtras from "../fotosExtras.js";
+import type * as frota from "../frota.js";
 import type * as functions from "../functions.js";
 import type * as funis from "../funis.js";
 import type * as googleReviews from "../googleReviews.js";
@@ -181,6 +182,7 @@ declare const fullApi: ApiFromModules<{
   events: typeof events;
   flights: typeof flights;
   fotosExtras: typeof fotosExtras;
+  frota: typeof frota;
   functions: typeof functions;
   funis: typeof funis;
   googleReviews: typeof googleReviews;
