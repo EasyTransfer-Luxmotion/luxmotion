@@ -517,6 +517,8 @@ export default defineSchema({
     ),
     /* The customer-facing category (vehicleCategories). The checkout shows
        one line per category and picks the smallest car of it that fits. */
+    /* A copy of its vehicle's partnerMarkups (frota.guardar), for pricing. */
+    partnerMarkups: v.optional(v.array(v.object({ partnerId: v.id("partnerships"), percent: v.number() }))),
     categoryId: v.optional(v.id("vehicleCategories")),
     /* Which lead-time surge applies (siteSettings.pricing.surge): part of
        the car's price, like in the pricing sheet (one class per row, next
@@ -589,6 +591,9 @@ export default defineSchema({
     partnerIds: v.optional(v.array(v.id("partnerships"))),
     hasWifi: v.optional(v.boolean()),
     isElectric: v.optional(v.boolean()),
+    /* This vehicle's percentage in some partners, over the partner's own and
+       the default (lib/pricing.ts, partnerFactorOf). Copied to the sizes. */
+    partnerMarkups: v.optional(v.array(v.object({ partnerId: v.id("partnerships"), percent: v.number() }))),
     /* LEGACY: the state is the sizes'; frota:migrar clears it. */
     status: v.optional(v.union(v.literal("active"), v.literal("inactive"))),
     order: v.number(),

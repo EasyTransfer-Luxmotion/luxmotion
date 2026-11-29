@@ -157,6 +157,23 @@ export const lista = query({
   },
 });
 
+/* The partners for «Onde aparece»: what each adds today (its own
+   percentage, or the default of Frota → Preços) and whether it hides one of
+   the vehicle's sizes in its Frota. */
+async function parceirosComPercentagem(ctx: QueryCtx, tamanhos: Tamanho[]) {
+  const { config } = await loadPricing(ctx);
+  const omissao = Math.round((config.partnerFactor - 1) * 1000) / 10;
+  return (await ctx.db.query("partnerships").collect())
+    .map((p) => ({
+      _id: p._id as string,
+      nome: p.name,
+      propria: typeof p.priceMarkupPercent === "number" ? p.priceMarkupPercent : null,
+      omissao,
+      esconde: (p.veiculosEscondidos ?? []).some((x) => tamanhos.some((t) => t._id === x)),
+    }))
+    .sort((a, b) => a.nome.localeCompare(b.nome, "pt"));
+}
+
 /* The lead-time classes, for the editor's class picker and its multipliers. */
 async function classes(ctx: QueryCtx) {
   const { config } = await loadPricing(ctx);
@@ -219,6 +236,10 @@ export const detalhe = query({
       eUpgradeDe: c.upgradeFromCategoryId ? (todos.find((x) => x._id === c.upgradeFromCategoryId)?.name ?? null) : null,
       outros: todos.filter((x) => x._id !== id).map((x) => ({ _id: x._id, nome: x.name, abaixoDe: todos.find((y) => y._id === x.upgradeFromCategoryId)?.name ?? null })),
       classes: await classes(ctx),
+      /* Every partner with what it adds today (its own percentage or the
+         default), the default of the vehicle's own percentage there. */
+      parceiros: await parceirosComPercentagem(ctx, tamanhos),
+      partnerMarkups: (c.partnerMarkups ?? []).map((m) => ({ partnerId: m.partnerId as string, percent: m.percent })),
       /* Partners that hide one of its sizes in their Frota (only with "all"). */
       escondidoEm: (await ctx.db.query("partnerships").collect()).filter((p) => (p.veiculosEscondidos ?? []).some((x) => tamanhos.some((t) => t._id === x))).map((p) => p.name),
     };
@@ -234,6 +255,7 @@ export const paraNovo = query({
     return {
       outros: todos.map((x) => ({ _id: x._id, nome: x.name, abaixoDe: todos.find((y) => y._id === x.upgradeFromCategoryId)?.name ?? null })),
       classes: await classes(ctx),
+      parceiros: await parceirosComPercentagem(ctx, []),
     };
   },
 });
@@ -278,6 +300,8 @@ const vVeiculo = v.object({
   partnerIds: v.array(v.id("partnerships")),
   hasWifi: v.boolean(),
   isElectric: v.boolean(),
+  /* This vehicle's percentage in some partners; absent ones pay theirs. */
+  partnerMarkups: v.array(v.object({ partnerId: v.id("partnerships"), percent: v.number() })),
 });
 
 /*
@@ -311,6 +335,10 @@ export const guardar = mutation({
     const { config } = await loadPricing(ctx);
     if (!config.classes.some((c) => c.key === d.vehicleClass)) erros.vehicleClass = "Escolha uma classe de Frota → Classes.";
     if (d.partnerMode === "some" && d.partnerIds.length === 0) erros.partnerIds = "Escolha pelo menos um parceiro, ou «Nenhum».";
+    /* The same range as a partner's own percentage (parceiros.guardar). */
+    d.partnerMarkups.forEach((m) => {
+      if (!Number.isFinite(m.percent) || m.percent < -50 || m.percent > 100) erros[`partnerMarkups.${m.partnerId}`] = "Entre −50% e +100%.";
+    });
 
     if (tamanhos.length === 0) erros.tamanhos = "Pelo menos um tamanho.";
     const nomes = new Set<string>();
@@ -366,6 +394,7 @@ export const guardar = mutation({
       partnerIds: d.partnerMode === "some" ? d.partnerIds : undefined,
       hasWifi: d.hasWifi,
       isElectric: d.isElectric,
+      partnerMarkups: d.partnerMarkups.length ? d.partnerMarkups : undefined,
       status: undefined,
       actualizadoEm: agora,
     };
@@ -383,6 +412,7 @@ export const guardar = mutation({
       partnerIds: d.partnerMode === "some" ? d.partnerIds : undefined,
       hasWifi: d.hasWifi,
       isElectric: d.isElectric,
+      partnerMarkups: d.partnerMarkups.length ? d.partnerMarkups : undefined,
       upgradeFromVehicleId: undefined,
       partnershipId: undefined,
       pricePerKm: undefined,

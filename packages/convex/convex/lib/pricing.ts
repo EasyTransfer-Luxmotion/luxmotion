@@ -179,11 +179,18 @@ export function leadTimeSurge(
 
 export type TripInput = {
   /** The banded tariff; the old per-km fields only for cars not migrated yet. */
-  vehicle: { tariff?: Tariff | null; pricePerKm?: number | null; minimumPrice?: number | null };
+  vehicle: {
+    tariff?: Tariff | null;
+    pricePerKm?: number | null;
+    minimumPrice?: number | null;
+    /* This vehicle's own percentage in some partners (2026-11-29), over the
+       partner's own and the default. */
+    partnerMarkups?: { partnerId: string; percent: number }[] | null;
+  };
   vehicleClass: VehicleClass;
   config: PricingConfig;
   /** null on the main site; a partner's checkout pays its markup. */
-  partner: { priceMarkupPercent?: number | null } | null;
+  partner: { _id?: string; priceMarkupPercent?: number | null } | null;
   distance?: number | null;
   departureDate?: string | null;
   returnDate?: string | null;
@@ -219,8 +226,12 @@ export function tariffOf(vehicle: TripInput["vehicle"]): Tariff | null {
  * (partnerships.priceMarkupPercent, +10 = ×1.10), else the default of
  * Frota → Preços. 1 on the main site.
  */
-export function partnerFactorOf(partner: TripInput["partner"], config: Pick<PricingConfig, "partnerFactor">): number {
+export function partnerFactorOf(partner: TripInput["partner"], config: Pick<PricingConfig, "partnerFactor">, vehicle?: TripInput["vehicle"]): number {
   if (!partner) return 1;
+  /* The vehicle's percentage for this partner, then the partner's, then the
+     default of Frota → Preços. */
+  const doVeiculo = partner._id ? vehicle?.partnerMarkups?.find((x) => x.partnerId === partner._id)?.percent : undefined;
+  if (typeof doVeiculo === "number" && Number.isFinite(doVeiculo)) return 1 + doVeiculo / 100;
   const m = partner.priceMarkupPercent;
   return typeof m === "number" && Number.isFinite(m) ? 1 + m / 100 : config.partnerFactor;
 }
@@ -238,7 +249,7 @@ export function priceTrip(input: TripInput): TripPricing {
   if (!tariff || !(km > 0)) {
     return { price: 0, dayPrice: 0, nightTaxOutbound: 0, nightTaxReturn: 0, hasDistance: false, legs: [] };
   }
-  const channel = partnerFactorOf(input.partner, config);
+  const channel = partnerFactorOf(input.partner, config, input.vehicle);
   const base = tariffLeg(tariff, km, config.bands);
   const leg = (pickup: string | null | undefined, airport: boolean): LegSnapshot & { nightPart: number } => {
     const airportFactor = airport ? 1 + (input.airportSurchargePercent ?? 0) / 100 : 1;

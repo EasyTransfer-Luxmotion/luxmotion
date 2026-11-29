@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { makeTest } from "./convex";
+import { PRICING_DEFAULTS, partnerFactorOf } from "../convex/lib/pricing";
 
 /*
  * Frota → Veículos (2026-11-29): a vehicle (the category doc) with its
@@ -42,6 +43,7 @@ const veiculo = (name: string) => ({
   partnerIds: [],
   hasWifi: true,
   isElectric: false,
+  partnerMarkups: [],
 });
 
 async function guardar(args: { id?: Id<"vehicleCategories">; nome: string; tamanhos: ReturnType<typeof tamanho>[]; sobePara?: Id<"vehicleCategories"> | null }) {
@@ -127,5 +129,16 @@ describe("frota", () => {
     expect((await t.run((ctx) => ctx.db.get(solto)))!.categoryId).toBeDefined();
     /* Again: nothing to do. */
     expect((await t.mutation(internal.frota.migrar, {})).criados).toEqual([]);
+  });
+
+  test("a vehicle's own percentage for a partner wins over the partner's and the default", () => {
+    const config = { partnerFactor: PRICING_DEFAULTS.partnerFactor };
+    const veiculo = { partnerMarkups: [{ partnerId: "p1", percent: 5 }] };
+    expect(partnerFactorOf({ _id: "p1", priceMarkupPercent: 20 }, config, veiculo)).toBeCloseTo(1.05);
+    /* Another partner: its own, then the default. */
+    expect(partnerFactorOf({ _id: "p2", priceMarkupPercent: 20 }, config, veiculo)).toBeCloseTo(1.2);
+    expect(partnerFactorOf({ _id: "p3" }, config, veiculo)).toBeCloseTo(PRICING_DEFAULTS.partnerFactor);
+    /* The main site pays no partner factor. */
+    expect(partnerFactorOf(null, config, veiculo)).toBe(1);
   });
 });
