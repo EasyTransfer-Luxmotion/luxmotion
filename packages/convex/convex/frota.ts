@@ -304,6 +304,12 @@ const vVeiculo = v.object({
   partnerMarkups: v.array(v.object({ partnerId: v.id("partnerships"), percent: v.number() })),
 });
 
+/* A vehicle's translations without the models, and without languages left empty. */
+function semModelos<T extends { examples?: string; name?: string }>(ts: T[] | undefined): T[] | undefined {
+  if (!ts) return ts;
+  return ts.map(({ examples: _, ...t }) => t as T).filter((t) => t.name?.trim());
+}
+
 /*
  * Saves a vehicle with its sizes. Sizes left out are removed (not one used
  * by an event: deactivate it instead). `sobePara` is the vehicle this one
@@ -386,7 +392,9 @@ export const guardar = mutation({
     const doc = {
       name: nome,
       examples: d.examples?.trim() || undefined,
-      translations: d.translations,
+      /* Names only: models are brand names, the same in every language, and
+         a translated copy went stale as soon as the list changed. */
+      translations: semModelos(d.translations),
       imageId: d.imageId,
       vehicleClass: d.vehicleClass,
       showOnSite: d.showOnSite,
@@ -516,17 +524,19 @@ export const migrar = internalMutation({
       const ativo = tamanhos.find((t) => t.status === "active") ?? tamanhos[0];
       const alcance = c.partnerMode ? reachOf(c) : ativo ? reachOf(ativo) : { site: true, mode: "all" as const, partnerIds: [] };
       const vehicleClass = c.vehicleClass && c.vehicleClass.length > 0 ? c.vehicleClass : ativo ? classOf(ativo, c) : "standard";
-      /* The models' translations: the vehicle's names, the sizes' models. */
+      /* The names in other languages: the vehicle's, or a lone size's. The
+         models are not translated (brand names; copies went stale): any
+         left in the data are dropped here, on the vehicle and its sizes. */
       const locales = new Set([...(c.translations ?? []), ...tamanhos.flatMap((t) => t.translations ?? [])].map((t) => t.locale));
       const translations = [...locales].map((locale) => {
         const deC = c.translations?.find((t) => t.locale === locale);
-        const deT = tamanhos.map((t) => t.translations?.find((x) => x.locale === locale)).find((x) => x?.examples?.trim() || x?.name?.trim());
-        return { locale, name: deC?.name ?? (tamanhos.length === 1 ? deT?.name : undefined), examples: deC?.examples ?? deT?.examples };
+        const deT = tamanhos.map((t) => t.translations?.find((x) => x.locale === locale)).find((x) => x?.name?.trim());
+        return { locale, name: deC?.name ?? (tamanhos.length === 1 ? deT?.name : undefined) };
       });
       await ctx.db.patch(c._id, {
         imageId: c.imageId ?? ativo?.imageId ?? tamanhos.find((t) => t.imageId)?.imageId,
         examples: c.examples ?? ativo?.examples ?? tamanhos.find((t) => t.examples)?.examples,
-        translations: translations.filter((t) => t.name || t.examples),
+        translations: translations.filter((t) => t.name),
         vehicleClass,
         showOnSite: alcance.site,
         partnerMode: alcance.mode,
@@ -549,6 +559,7 @@ export const migrar = internalMutation({
           hasWifi: c.hasWifi ?? tamanhos.some((x) => x.hasWifi),
           isElectric: c.isElectric ?? tamanhos.some((x) => x.isElectric),
           upgradeFromVehicleId: undefined,
+          ...(t.translations?.some((x) => x.examples !== undefined) ? { translations: semModelos(t.translations) } : {}),
           ...(inactivar ? { status: "inactive" as const } : {}),
         });
       }

@@ -121,12 +121,9 @@ export function localizeVehicle<
     originalName,
     originalExamples,
     name: translatedField(vehicle.translations, locale, "name", fallback),
-    examples: translatedField(
-      vehicle.translations,
-      locale,
-      "examples",
-      originalExamples ?? "",
-    ),
+    // Models are brand names, the same in every language. Translated copies
+    // went stale when the list changed (a model removed stayed in English).
+    examples: originalExamples ?? "",
   };
 }
 
