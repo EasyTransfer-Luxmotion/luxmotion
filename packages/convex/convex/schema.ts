@@ -531,8 +531,9 @@ export default defineSchema({
       v.literal("maintenance"),
     ),
     order: v.number(),
-    // Experience-upgrade upsell: when set, THIS (premium) vehicle is offered as an
-    // upgrade to customers who selected the referenced (standard) vehicle at checkout.
+    /* LEGACY: the upgrade is the category's since 2026-11-29
+       (vehicleCategories.upgradeFromCategoryId); vehicleCategories:simplificar
+       clears it. Nothing writes it. */
     upgradeFromVehicleId: v.optional(v.id("vehicles")),
     /* Quando foi gravado pela última vez. O editor do dashboard manda o valor
        que leu; se mudou entretanto (outra pessoa gravou), recusa em vez de
@@ -567,16 +568,21 @@ export default defineSchema({
   /* What the customer chooses: "Minibus", "Business Class"... Each car
      belongs to one; a category with several sizes (minibus of 15, 20 and 22
      seats) shows once, priced with the smallest car that takes the group. */
+  /* Since 2026-11-29 a category is a label of the car, like its class: the
+     name of the checkout card (with its translations), its place in the
+     checkout and the category it upgrades to. Photo, models and state come
+     from the cars; a category shows while it has active cars. */
   vehicleCategories: defineTable({
     name: v.string(),
+    /* Only `name` per language is read (the models are the car's). */
     translations: v.optional(catalogTranslationsValidator),
+    /* LEGACY until vehicleCategories:simplificar runs in each environment:
+       examples and imageId move to the cars, status to the cars' state,
+       vehicleClass is the car's since 2026-11-28. Nothing writes them. */
     examples: v.optional(v.string()),
     imageId: v.optional(v.string()),
-    /* The class lived here until 2026-11-28; it is now each car's
-       (vehicles.vehicleClass). Kept only as the fallback of cars not
-       migrated yet; the back-office no longer edits it. */
     vehicleClass: v.optional(v.union(v.literal("standard"), v.literal("van"), v.literal("large"))),
-    status: v.union(v.literal("active"), v.literal("inactive")),
+    status: v.optional(v.union(v.literal("active"), v.literal("inactive"))),
     order: v.number(),
     /* THIS (premium) category is offered as the upgrade of the referenced one. */
     upgradeFromCategoryId: v.optional(v.id("vehicleCategories")),

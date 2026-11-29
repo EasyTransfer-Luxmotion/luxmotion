@@ -63,7 +63,7 @@ export const simular = query({
     );
     const rows = [];
     for (const cat of categories) {
-      if (cat.status !== "active") continue;
+      if (cat.status === "inactive") continue; /* until the migration moves the state to the cars */
       const car = cars.filter((c) => c.categoryId === cat._id).sort((x, y) => x.passengers - y.passengers)[0];
       if (!car) continue;
       const trip = {

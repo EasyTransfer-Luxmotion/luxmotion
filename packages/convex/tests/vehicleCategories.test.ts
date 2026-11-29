@@ -199,21 +199,49 @@ describe("createFromFleet", () => {
     expect(cats.get("Minibus")!.upgradeFromCategoryId).toBeUndefined();
   });
 
-  test("saving refuses a circle", async () => {
-    const [a, b] = await t.run(async (ctx) => {
-      const a = await ctx.db.insert("vehicleCategories", { name: "Minibus", vehicleClass: "large", status: "active", order: 1 });
-      const b = await ctx.db.insert("vehicleCategories", { name: "Luxury Minibus", vehicleClass: "large", status: "active", order: 2, upgradeFromCategoryId: a });
-      return [a, b];
-    });
-    const as = t.withIdentity({ subject: "r", issuer: "test", tokenIdentifier: "test|recovery@example.com", email: "recovery@example.com", emailVerified: true });
-    const doc = (await t.run((ctx) => ctx.db.get(a)))!;
+  /* The whole table is saved at once (guardarTodas, 2026-11-29): the
+     upgrade is the category's, «sobe para» a row of the table. */
+  const as = () => t.withIdentity({ subject: "r", issuer: "test", tokenIdentifier: "test|recovery@example.com", email: "recovery@example.com", emailVerified: true });
+  const versao = async () => Math.max(0, ...(await t.run((ctx) => ctx.db.query("vehicleCategories").collect())).map((c) => c.actualizadoEm ?? c._creationTime));
+
+  test("saving refuses a circle of upgrades", async () => {
+    const [a, b] = await t.run(async (ctx) => [await ctx.db.insert("vehicleCategories", { name: "Minibus", order: 1 }), await ctx.db.insert("vehicleCategories", { name: "Luxury Minibus", order: 2 })]);
     await expect(
-      as.mutation(api.vehicleCategories.save, {
-        id: a,
-        version: doc._creationTime,
-        data: { name: "Minibus", vehicleClass: "large", status: "active", upgradeFromCategoryId: b },
+      as().mutation(api.vehicleCategories.guardarTodas, {
+        versao: await versao(),
+        categorias: [
+          { id: a, chave: "a", name: "Minibus", translations: [], sobePara: "b" },
+          { id: b, chave: "b", name: "Luxury Minibus", translations: [], sobePara: "a" },
+        ],
       }),
-    ).rejects.toThrow(/já é o upgrade/);
+    ).rejects.toThrow(/Há campos por corrigir/);
+  });
+
+  test("an upgrade is stored on the premium one, a new row included", async () => {
+    const a = await t.run((ctx) => ctx.db.insert("vehicleCategories", { name: "Classic", order: 1 }));
+    await as().mutation(api.vehicleCategories.guardarTodas, {
+      versao: await versao(),
+      categorias: [
+        { id: a, chave: "a", name: "Classic", translations: [], sobePara: "novo" },
+        { chave: "novo", name: "Business Class", translations: [{ locale: "en", name: "Business Class" }] },
+      ],
+    });
+    const cats = new Map((await t.run((ctx) => ctx.db.query("vehicleCategories").collect())).map((c) => [c.name, c]));
+    expect(cats.get("Business Class")!.upgradeFromCategoryId).toBe(a);
+    expect(cats.get("Classic")!.upgradeFromCategoryId).toBeUndefined();
+    expect(cats.get("Business Class")!.order).toBe(2);
+  });
+
+  test("a category with cars cannot be removed", async () => {
+    const a = await t.run(async (ctx) => {
+      const a = await ctx.db.insert("vehicleCategories", { name: "Van", order: 1 });
+      await ctx.db.insert("vehicles", {
+        name: "Van", passengers: 7, luggage: 7, maxBackpacks: 0, maxHandLuggage: 0, maxCheckedBaggage: 0, maxChildSeats: 0, maxBabySeats: 0, maxBoosterSeats: 0,
+        hasWifi: false, isElectric: false, status: "active", order: 1, categoryId: a,
+      });
+      return a;
+    });
+    await expect(as().mutation(api.vehicleCategories.guardarTodas, { versao: await versao(), categorias: [] })).rejects.toThrow(/Há campos por corrigir/);
+    expect(await t.run((ctx) => ctx.db.get(a))).not.toBeNull();
   });
 });
-

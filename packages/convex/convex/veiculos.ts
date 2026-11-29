@@ -5,7 +5,7 @@ import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { pode, exigirAdmin } from "./lib/admin";
 import { catalogTranslationsValidator } from "./lib/catalogTranslations";
-import { PRICING_DEFAULTS, priceTrip, tariffLeg, tariffOf } from "./lib/pricing";
+import { priceTrip, tariffLeg, tariffOf } from "./lib/pricing";
 import { reachOf } from "./lib/frota";
 import { classOf, loadPricing } from "./lib/quote";
 import { urlDaImagem, vImagem } from "./lib/imagens";
@@ -17,12 +17,12 @@ import { urlDaImagem, vImagem } from "./lib/imagens";
  *
  * O que muda:
  *  - Validação no servidor: lugares e limites inteiros e não negativos,
- *    preços positivos, upgrade só do mesmo dono, nunca de si próprio nem em
- *    círculo, e um só upgrade por veículo standard (o checkout mostra um).
+ *    preços positivos, categoria e classe obrigatórias. O upgrade é da
+ *    categoria desde 2026-11-29 (Frota → Categorias), não do carro.
  *  - Conflito: o editor manda a versão que leu; se outra pessoa gravou
  *    entretanto, recusa em vez de pisar.
- *  - Não se apaga um veículo em uso (eventos com essa viatura, ou upgrades
- *    que apontam para ele): o evento perdia o limite de pessoas.
+ *  - Não se apaga um veículo em uso (eventos com essa viatura): o evento
+ *    perdia o limite de pessoas.
  *  - A simulação de preço corre as regras do servidor (lib/pricing.ts), para
  *    quem edita ver o efeito antes de gravar.
  *  - O preço é só a tarifa (base, €/km por bandas, noite, mínimo); o preço
@@ -37,35 +37,6 @@ function versaoDe(d: Doc<"vehicles">): number {
   return d.actualizadoEm ?? d._creationTime;
 }
 
-/* The day price of a 30 km trip with the default bands: what "more
-   expensive" means when pairing upgrades (it was the old €/km). */
-const KM_REFERENCIA = 30;
-function precoRef(x: Pick<Doc<"vehicles">, "tariff" | "pricePerKm" | "minimumPrice">): number {
-  const t = tariffOf(x);
-  return t ? Math.round(tariffLeg(t, KM_REFERENCIA, PRICING_DEFAULTS.bands) * 100) / 100 : 0;
-}
-const euros = (n: number) => `${n.toFixed(2).replace(".", ",")} €`;
-
-/*
- * O que está errado no upgrade de um veículo. O schema diz que o premium
- * aponta para o standard, mas em produção (2026-11-14) havia cinco pares
- * também ao contrário — Classic "upgrade" de Business Class, que custa o
- * dobro — porque o checkout aceitava as duas direcções. Ficam à vista para
- * se corrigirem; o editor não deixa criar novos.
- */
-function avisosDoUpgrade(x: Doc<"vehicles">, todos: Doc<"vehicles">[]): string[] {
-  if (!x.upgradeFromVehicleId) return [];
-  const base = todos.find((y) => y._id === x.upgradeFromVehicleId);
-  if (!base) return ["O veículo standard deste upgrade já não existe."];
-  /* Num círculo, a ligação certa é a do mais caro (é ele o upgrade); o erro
-     está só na do mais barato, e é essa que se marca — uma por par. */
-  if (precoRef(x) > precoRef(base)) return [];
-  const circulo = base.upgradeFromVehicleId === x._id;
-  return [
-    `Não é mais caro que ${base.name} (${euros(precoRef(x))} contra ${euros(precoRef(base))} a ${KM_REFERENCIA} km), por isso não é um upgrade dele.` +
-      (circulo ? ` ${base.name} já está registado como upgrade deste, que é o sentido certo.` : ""),
-  ];
-}
 
 async function nomesDosParceiros(ctx: QueryCtx) {
   const ps = await ctx.db.query("partnerships").collect();
@@ -90,12 +61,11 @@ function ondeEmPalavras(r: ReturnType<typeof reachOf>, nomes: Map<Id<"partnershi
   return parceiros ? `Só ${parceiros}` : "Em lado nenhum";
 }
 
-async function usos(ctx: QueryCtx, id: Id<"vehicles">, todos: Doc<"vehicles">[]) {
+async function usos(ctx: QueryCtx, id: Id<"vehicles">) {
   /* Os eventos são poucas dezenas; não há índice por veículo. */
   const eventos = (await ctx.db.query("events").collect()).filter((e) => e.vehicleId === id);
   return {
     eventos: eventos.map((e) => ({ _id: e._id, titulo: e.title })),
-    upgrades: todos.filter((x) => x.upgradeFromVehicleId === id).map((x) => ({ _id: x._id, nome: x.name })),
   };
 }
 
@@ -119,7 +89,6 @@ export const lista = query({
     const { config } = await loadPricing(ctx);
     const nomeDaClasse = (k: string) => config.classes.find((c) => c.key === k)?.name ?? k;
     const onde = (x: (typeof todos)[number]) => ondeEmPalavras(reachOf(x), parceiros);
-    const upgradeName = (x: (typeof todos)[number]) => (x.upgradeFromVehicleId ? (todos.find((y) => y._id === x.upgradeFromVehicleId)?.name ?? null) : null);
     const place = new Map(todos.map((x, i) => [x._id, i + 1]));
     const emParceiro = (x: (typeof todos)[number], id: string) => {
       const r = reachOf(x);
@@ -128,7 +97,7 @@ export const lista = query({
     const matching = todos
       .filter((x) => !a.status || x.status === a.status)
       .filter((x) => !a.owner || (a.owner === "global" ? reachOf(x).site : emParceiro(x, a.owner)))
-      .filter((x) => matchesSearch(a.search, [x.name, x.examples, onde(x), upgradeName(x)]));
+      .filter((x) => matchesSearch(a.search, [x.name, x.examples, onde(x), x.categoryId ? categorias.get(x.categoryId)?.name : undefined]));
     const pg = pageOf(matching, a);
     const eventos = await ctx.db.query("events").collect();
     const rows = await Promise.all(
@@ -147,9 +116,8 @@ export const lista = query({
         wifi: x.hasWifi,
         electrico: x.isElectric,
         onde: onde(x),
-        upgradeDe: upgradeName(x),
+        categoria: x.categoryId ? (categorias.get(x.categoryId)?.name ?? null) : null,
         emEventos: eventos.filter((e) => e.vehicleId === x._id).length,
-        avisos: avisosDoUpgrade(x, todos),
         traducoes: (x.translations ?? []).filter((t) => t.name?.trim()).map((t) => t.locale),
       })),
     );
@@ -158,7 +126,7 @@ export const lista = query({
       rows,
       unfilteredTotal: todos.length,
       owners: [...parceiros].map(([id, name]) => ({ id: id as string, name })).sort((x, y) => x.name.localeCompare(y.name, "pt")),
-      withWarnings: todos.filter((x) => avisosDoUpgrade(x, todos).length > 0).length,
+      semCategoria: todos.filter((x) => !x.categoryId).length,
     };
   },
 });
@@ -180,7 +148,7 @@ async function antecedencia(ctx: QueryCtx) {
 /* The categories a car can belong to, for the editor's picker. */
 async function categoriasParaEditor(ctx: QueryCtx) {
   const all = await ctx.db.query("vehicleCategories").withIndex("by_order").collect();
-  return all.map((c) => ({ _id: c._id, nome: c.name, classe: c.vehicleClass, estado: c.status }));
+  return all.map((c) => ({ _id: c._id, nome: c.name }));
 }
 
 export const detalhe = query({
@@ -205,23 +173,12 @@ export const detalhe = query({
       },
       /* Partners that hide this car in their Frota (only with "all"). */
       escondidoEm: (await ctx.db.query("partnerships").collect()).filter((p) => (p.veiculosEscondidos ?? []).includes(id)).map((p) => p.name),
-      usos: await usos(ctx, id, todos),
-      avisos: avisosDoUpgrade(x, todos),
-      outros: todos
-        .filter((y) => y._id !== id)
-        .map((y) => ({
-          _id: y._id,
-          nome: y.name,
-          passageiros: y.passengers,
-          precoRef: precoRef(y),
-          estado: y.status,
-          upgradeDe: y.upgradeFromVehicleId ?? null,
-        })),
+      usos: await usos(ctx, id),
     };
   },
 });
 
-/* Para o editor de um veículo novo: os outros veículos (upgrade) e a próxima
+/* Para o editor de um veículo novo: as categorias, as classes e a próxima
    posição na ordem. */
 export const paraNovo = query({
   args: {},
@@ -232,14 +189,6 @@ export const paraNovo = query({
       categorias: await categoriasParaEditor(ctx),
       antecedencia: await antecedencia(ctx),
       ordem: todos.length ? Math.max(...todos.map((y) => y.order)) + 1 : 0,
-      outros: todos.map((y) => ({
-        _id: y._id,
-        nome: y.name,
-        passageiros: y.passengers,
-        precoRef: precoRef(y),
-        estado: y.status,
-        upgradeDe: y.upgradeFromVehicleId ?? null,
-      })),
     };
   },
 });
@@ -316,12 +265,11 @@ const vDados = v.object({
   hasWifi: v.boolean(),
   isElectric: v.boolean(),
   status: vEstado,
-  upgradeFromVehicleId: v.optional(v.id("vehicles")),
   tariff: vTariff,
   /* The lead-time surge class, part of the price (as in the pricing sheet). */
   vehicleClass: v.string(),
-  /* null = no category (the car shows on its own). */
-  categoryId: v.union(v.id("vehicleCategories"), v.null()),
+  /* Required since 2026-11-29: the checkout card the car shows in. */
+  categoryId: v.id("vehicleCategories"),
 });
 
 type Erros = Partial<Record<string, string>>;
@@ -353,19 +301,15 @@ export const guardar = mutation({
     /* A versão lida pelo editor (versao do detalhe). Obrigatória ao editar. */
     versao: v.optional(v.number()),
     dados: vDados,
-    /* The other side of the pair: the car this one upgrades to. The link is
-       still one field (the premium points at the standard), so choosing it
-       here writes it on that car. Absent = leave as is (older dashboards);
-       null = this car has no upgrade. */
-    upgradeVehicleId: v.optional(v.union(v.id("vehicles"), v.null())),
   },
-  handler: async (ctx, { id, versao, dados, upgradeVehicleId }) => {
+  handler: async (ctx, { id, versao, dados }) => {
     await exigirAdmin(ctx, "veiculos");
     const d = { ...dados, name: dados.name.trim(), examples: dados.examples?.trim() || undefined };
 
     const erros = validar(d);
     const { config } = await loadPricing(ctx);
     if (!config.classes.some((c) => c.key === d.vehicleClass)) erros.vehicleClass = "Esta classe já não existe: escolha outra.";
+    if (!(await ctx.db.get(d.categoryId))) erros.categoryId = "Esta categoria já não existe: escolha outra.";
     const todos = await ctx.db.query("vehicles").collect();
     const actual = id ? todos.find((x) => x._id === id) : undefined;
     if (id && !actual) throw new ConvexError({ tipo: "naoExiste", mensagem: "Este veículo já não existe." });
@@ -376,55 +320,10 @@ export const guardar = mutation({
       });
     }
 
-    /* A car has at most one downgrade (its own field) and one upgrade (the
-       car pointing at it): the checkout offers a single upgrade. Choosing
-       either side takes the place over — whoever held it is unlinked in the
-       same write, and the editor says so before saving. */
-    const meu = precoRef(d);
-    const downgradeMudou = d.upgradeFromVehicleId !== actual?.upgradeFromVehicleId;
-    if (d.upgradeFromVehicleId) {
-      const base = todos.find((x) => x._id === d.upgradeFromVehicleId);
-      if (!base) erros.upgradeFromVehicleId = "O veículo escolhido já não existe.";
-      else if (id && base._id === id) erros.upgradeFromVehicleId = "Um veículo não pode ser downgrade de si próprio.";
-      else if (upgradeVehicleId === base._id || (upgradeVehicleId === undefined && id && base.upgradeFromVehicleId === id)) {
-        erros.upgradeFromVehicleId = `${base.name} não pode ser upgrade e downgrade deste ao mesmo tempo.`;
-      }
-      /* Only a link being made now: the five reversed pairs in production
-         stay visible as warnings (avisosDoUpgrade) without blocking other edits. */
-      else if (downgradeMudou && precoRef(base) > meu) {
-        erros.upgradeFromVehicleId = `${base.name} é mais caro (${euros(precoRef(base))} contra ${euros(meu)} a ${KM_REFERENCIA} km): é um upgrade, não um downgrade.`;
-      }
-    }
-    const upgradeActual = id ? todos.filter((x) => x.upgradeFromVehicleId === id) : [];
-    if (upgradeVehicleId) {
-      const cima = todos.find((x) => x._id === upgradeVehicleId);
-      if (!cima) erros.upgradeVehicleId = "O veículo escolhido já não existe.";
-      else if (id && cima._id === id) erros.upgradeVehicleId = "Um veículo não pode ser upgrade de si próprio.";
-      else if (!upgradeActual.some((x) => x._id === cima._id) && precoRef(cima) < meu) {
-        erros.upgradeVehicleId = `${cima.name} é mais barato (${euros(precoRef(cima))} contra ${euros(meu)} a ${KM_REFERENCIA} km): é um downgrade, não um upgrade.`;
-      }
-    }
     if (Object.keys(erros).length) throw new ConvexError({ tipo: "invalido", mensagem: "Há campos por corrigir.", erros });
 
     const agora = Date.now();
-    /* The other cars of the pair. Done before this one is written so a
-       failed check above never leaves half a pair. */
-    const ligarPar = async (eu: Id<"vehicles">) => {
-      if (downgradeMudou && d.upgradeFromVehicleId) {
-        for (const x of todos) {
-          if (x._id !== eu && x.upgradeFromVehicleId === d.upgradeFromVehicleId) await ctx.db.patch(x._id, { upgradeFromVehicleId: undefined, actualizadoEm: agora });
-        }
-      }
-      if (upgradeVehicleId === undefined) return;
-      for (const x of upgradeActual) {
-        if (x._id !== upgradeVehicleId) await ctx.db.patch(x._id, { upgradeFromVehicleId: undefined, actualizadoEm: agora });
-      }
-      if (upgradeVehicleId && !upgradeActual.some((x) => x._id === upgradeVehicleId)) {
-        await ctx.db.patch(upgradeVehicleId, { upgradeFromVehicleId: eu, actualizadoEm: agora });
-      }
-    };
     if (actual) {
-      await ligarPar(actual._id);
       // A imagem antiga não se apaga: o ficheiro pode ser partilhado com outros registos (ver lib/imagens.ts).
       /* Os opcionais vão sempre com a chave: um campo que o browser manda
          vazio chega cá sem chave nenhuma, e um patch sem a chave não mexe no
@@ -433,12 +332,12 @@ export const guardar = mutation({
          e o valor undefined, o patch apaga-o. */
       await ctx.db.patch(actual._id, {
         ...d,
-        categoryId: d.categoryId ?? undefined,
         partnerIds: d.partnerMode === "some" ? d.partnerIds : undefined,
         examples: d.examples,
         translations: d.translations,
         imageId: d.imageId,
-        upgradeFromVehicleId: d.upgradeFromVehicleId,
+        /* The car-to-car upgrade went to the category (2026-11-29). */
+        upgradeFromVehicleId: undefined,
         /* The old model and the old single owner go on the first save. */
         partnershipId: undefined,
         pricePerKm: undefined,
@@ -451,12 +350,10 @@ export const guardar = mutation({
     const ordem = todos.length ? Math.max(...todos.map((x) => x.order)) + 1 : 0;
     const novo = await ctx.db.insert("vehicles", {
       ...d,
-      categoryId: d.categoryId ?? undefined,
       partnerIds: d.partnerMode === "some" ? d.partnerIds : undefined,
       order: ordem,
       actualizadoEm: agora,
     });
-    await ligarPar(novo);
     return { id: novo, versao: agora };
   },
 });
@@ -507,12 +404,9 @@ export const remover = mutation({
     await exigirAdmin(ctx, "veiculos", "editar", "apagar");
     const x = await ctx.db.get(id);
     if (!x) return;
-    const u = await usos(ctx, id, await ctx.db.query("vehicles").collect());
-    if (u.eventos.length || u.upgrades.length) {
-      const onde = [
-        ...u.eventos.map((e) => `pelo evento "${e.titulo}"`),
-        ...u.upgrades.map((y) => `pelo upgrade ${y.nome}`),
-      ].join(", ");
+    const u = await usos(ctx, id);
+    if (u.eventos.length) {
+      const onde = u.eventos.map((e) => `pelo evento "${e.titulo}"`).join(", ");
       throw new ConvexError({
         tipo: "emUso",
         mensagem: `Não se pode apagar: é usado ${onde}. Desactive-o em vez disso — deixa de aparecer no checkout.`,

@@ -3,8 +3,7 @@ import { internalMutation, mutation } from "./functions";
 import { query, type MutationCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { exigirAdmin, pode } from "./lib/admin";
-import { catalogTranslationsValidator } from "./lib/catalogTranslations";
-import { urlDaImagem, vImagem } from "./lib/imagens";
+import { urlDaImagem } from "./lib/imagens";
 import { priceTrip, tariffLeg, tariffOf, PRICING_DEFAULTS, type Tariff } from "./lib/pricing";
 import { reachOf } from "./lib/frota";
 import { classOf, loadPricing } from "./lib/quote";
@@ -17,13 +16,17 @@ import { classOf, loadPricing } from "./lib/quote";
  * variants side by side and the customer had to work out which one fitted.
  */
 
-const vClass = v.union(v.literal("standard"), v.literal("van"), v.literal("large"));
-const vStatus = v.union(v.literal("active"), v.literal("inactive"));
 const versionOf = (c: Doc<"vehicleCategories">) => c.actualizadoEm ?? c._creationTime;
 
-/* The distances the back-office shows next to each car. */
+/* The distances the back-office shows next to each category. */
 const SAMPLE_KM = [15, 30, 60, 138];
 
+/*
+ * Frota → Categorias, one screen like Classes (2026-11-29): the categories
+ * as an editable table — name, its translations, checkout order, the one it
+ * upgrades to — and the cars of each with the price of the smallest. A
+ * category is a label of the car now: photo and models are the cars'.
+ */
 export const list = query({
   args: {},
   handler: async (ctx) => {
@@ -31,156 +34,123 @@ export const list = query({
     const categories = await ctx.db.query("vehicleCategories").withIndex("by_order").collect();
     const cars = await ctx.db.query("vehicles").collect();
     const pricing = await loadPricing(ctx);
-    const byId = new Map(categories.map((c) => [c._id, c]));
     const rows = await Promise.all(
       categories.map(async (c) => {
-        const mine = cars
-          .filter((car) => car.categoryId === c._id && reachOf(car).site)
-          .sort((a, b) => a.passengers - b.passengers || a.luggage - b.luggage);
+        const mine = cars.filter((car) => car.categoryId === c._id).sort((a, b) => a.passengers - b.passengers || a.luggage - b.luggage);
+        /* The checkout prices a category with its smallest active car. */
+        const smallest = mine.find((car) => car.status === "active" && tariffOf(car)) ?? null;
         return {
           _id: c._id,
           name: c.name,
-          examples: c.examples ?? null,
-          image: c.imageId ? await urlDaImagem(ctx, c.imageId) : null,
-          vehicleClass: c.vehicleClass,
-          status: c.status,
-          order: c.order,
-          version: versionOf(c),
-          upgradeOf: c.upgradeFromCategoryId ? (byId.get(c.upgradeFromCategoryId)?.name ?? null) : null,
-          translations: (c.translations ?? []).filter((t) => t.name?.trim()).map((t) => t.locale),
-          cars: mine.map((car) => ({
-            _id: car._id,
-            name: car.name,
-            status: car.status,
-            passengers: car.passengers,
-            luggage: car.luggage,
-            hasTariff: Boolean(tariffOf(car)),
-            prices: SAMPLE_KM.map((km) => ({
-              km,
-              price: priceTrip({
-                vehicle: car,
-                vehicleClass: classOf(car, c),
-                config: pricing.config,
-                partner: null,
-                distance: km,
-                departureDate: "2030-01-01 12:00",
-                airportSurchargePercent: pricing.airportSurchargePercent,
-              }).price,
-            })),
-          })),
+          translations: (c.translations ?? []).filter((t) => t.name?.trim()).map((t) => ({ locale: t.locale, name: t.name! })),
+          upgradeFromCategoryId: c.upgradeFromCategoryId ?? null,
+          image: smallest?.imageId ? await urlDaImagem(ctx, smallest.imageId) : mine[0]?.imageId ? await urlDaImagem(ctx, mine[0].imageId) : null,
+          cars: mine.map((car) => ({ _id: car._id, name: car.name, status: car.status, passengers: car.passengers, luggage: car.luggage, hasTariff: Boolean(tariffOf(car)) })),
+          prices: smallest
+            ? SAMPLE_KM.map((km) => ({
+                km,
+                price: priceTrip({
+                  vehicle: smallest,
+                  vehicleClass: classOf(smallest, c),
+                  config: pricing.config,
+                  partner: null,
+                  distance: km,
+                  departureDate: "2030-01-01 12:00",
+                  airportSurchargePercent: pricing.airportSurchargePercent,
+                }).price,
+              }))
+            : null,
         };
       }),
     );
     const loose = cars.filter((car) => !car.categoryId).map((car) => ({ _id: car._id, name: car.name, status: car.status }));
-    return { rows, loose, sampleKm: SAMPLE_KM };
+    return { rows, loose, sampleKm: SAMPLE_KM, versao: Math.max(0, ...categories.map(versionOf)) };
   },
 });
 
-export const detail = query({
-  args: { id: v.id("vehicleCategories") },
-  handler: async (ctx, { id }) => {
-    if (!(await pode(ctx, "veiculos"))) return null;
-    const c = await ctx.db.get(id);
-    if (!c) return null;
-    const all = await ctx.db.query("vehicleCategories").withIndex("by_order").collect();
-    const upgrade = all.find((x) => x.upgradeFromCategoryId === id) ?? null;
-    return {
-      ...c,
-      version: versionOf(c),
-      image: c.imageId ? await urlDaImagem(ctx, c.imageId) : null,
-      upgradeCategoryId: upgrade?._id ?? null,
-      others: all.filter((x) => x._id !== id).map((x) => ({ _id: x._id, name: x.name })),
-    };
-  },
-});
-
-const vData = v.object({
-  name: v.string(),
-  translations: v.optional(catalogTranslationsValidator),
-  examples: v.optional(v.string()),
-  imageId: v.optional(vImagem),
-  /* Ignored: the class is each car's since 2026-11-28 (older dashboards
-     still send it). */
-  vehicleClass: v.optional(vClass),
-  status: vStatus,
-  upgradeFromCategoryId: v.optional(v.id("vehicleCategories")),
-});
-
-export const save = mutation({
+/*
+ * Saves the whole table: names, translations of the name, order (the order
+ * of the array), the category each one upgrades to, new rows, and the rows
+ * removed (only without cars). `chave` names a row, new ones included, so
+ * an upgrade can point at a row created in the same save.
+ */
+export const guardarTodas = mutation({
   args: {
-    id: v.optional(v.id("vehicleCategories")),
-    version: v.optional(v.number()),
-    data: vData,
-    /* The other side of the pair, as in veiculos.guardar: the category this
-       one upgrades to. Absent = leave as is; null = none. */
-    upgradeCategoryId: v.optional(v.union(v.id("vehicleCategories"), v.null())),
+    versao: v.number(),
+    categorias: v.array(
+      v.object({
+        id: v.optional(v.id("vehicleCategories")),
+        chave: v.string(),
+        name: v.string(),
+        translations: v.array(v.object({ locale: v.string(), name: v.string() })),
+        /* The chave of the row this one upgrades to; absent = none. */
+        sobePara: v.optional(v.string()),
+      }),
+    ),
   },
-  handler: async (ctx, { id, version, data, upgradeCategoryId }) => {
+  handler: async (ctx, { versao, categorias }) => {
     await exigirAdmin(ctx, "veiculos");
-    const name = data.name.trim();
-    if (!name) throw new ConvexError("Dê um nome à categoria.");
     const all = await ctx.db.query("vehicleCategories").collect();
-    const current = id ? all.find((c) => c._id === id) : undefined;
-    if (id && !current) throw new ConvexError("Esta categoria já não existe.");
-    if (current && version !== versionOf(current)) {
-      throw new ConvexError("Alguém gravou esta categoria depois de a abrir. Recarregue para ver a versão atual antes de gravar.");
+    if (versao !== Math.max(0, ...all.map(versionOf))) {
+      throw new ConvexError({ tipo: "conflito", mensagem: "Alguém gravou as categorias depois de as abrir. Recarregue para ver a versão atual antes de gravar." });
     }
-    if (all.some((c) => c._id !== id && c.name.trim().toLowerCase() === name.toLowerCase())) {
-      throw new ConvexError(`Já existe uma categoria «${name}».`);
+    const erros: Record<string, string> = {};
+    const nomes = new Map<string, number>();
+    categorias.forEach((c, i) => {
+      const nome = c.name.trim();
+      if (!nome) erros[`categorias.${i}.name`] = "Dê um nome à categoria.";
+      else if (nome.length > 40) erros[`categorias.${i}.name`] = "No máximo 40 caracteres.";
+      else if (nomes.has(nome.toLowerCase())) erros[`categorias.${i}.name`] = "Já há uma categoria com este nome.";
+      nomes.set(nome.toLowerCase(), i);
+      if (c.id && !all.some((x) => x._id === c.id)) throw new ConvexError({ tipo: "conflito", mensagem: "Uma das categorias já não existe. Recarregue." });
+    });
+    /* Upgrades: to a row of the table, not itself, each category the
+       upgrade of one at most (the checkout offers one), and no circles. */
+    const porChave = new Map(categorias.map((c, i) => [c.chave, i]));
+    const alvos = new Map<string, number>();
+    categorias.forEach((c, i) => {
+      if (!c.sobePara) return;
+      const j = porChave.get(c.sobePara);
+      if (j === undefined) erros[`categorias.${i}.sobePara`] = "Essa categoria já não está na tabela.";
+      else if (j === i) erros[`categorias.${i}.sobePara`] = "Uma categoria não sobe para si própria.";
+      else if (alvos.has(c.sobePara)) erros[`categorias.${i}.sobePara`] = `${categorias[j]!.name.trim()} já é o upgrade de ${categorias[alvos.get(c.sobePara)!]!.name.trim()}.`;
+      else alvos.set(c.sobePara, i);
+    });
+    categorias.forEach((c, i) => {
+      let k = c.sobePara;
+      for (let passos = 0; k && passos <= categorias.length; passos++) {
+        if (k === c.chave) {
+          erros[`categorias.${i}.sobePara`] = "Fecha um círculo de upgrades: uma acaba a subir para si própria.";
+          break;
+        }
+        k = categorias[porChave.get(k) ?? -1]?.sobePara;
+      }
+    });
+    const removidas = all.filter((x) => !categorias.some((c) => c.id === x._id));
+    for (const r of removidas) {
+      const n = (await ctx.db.query("vehicles").withIndex("by_category", (q) => q.eq("categoryId", r._id)).collect()).length;
+      if (n > 0) erros.categorias = `«${r.name}» tem ${n === 1 ? "um carro" : `${n} carros`}: passe-os para outra categoria antes de a apagar.`;
     }
-    const down = data.upgradeFromCategoryId;
-    if (id && (down === id || upgradeCategoryId === id)) throw new ConvexError("Uma categoria não pode ser upgrade de si própria.");
-    if (down && upgradeCategoryId && down === upgradeCategoryId) throw new ConvexError("A mesma categoria não pode estar acima e abaixo desta.");
-    /* No circles: the one below can't have this one below it, and the one
-       above can't be below this one already. */
-    const byId = new Map(all.map((c) => [c._id, c]));
-    if (id && down && byId.get(down)?.upgradeFromCategoryId === id) {
-      throw new ConvexError(`${byId.get(down)!.name} já é o upgrade desta categoria: não pode ser também o downgrade.`);
-    }
-    if (id && upgradeCategoryId && (current?.upgradeFromCategoryId === upgradeCategoryId || down === upgradeCategoryId)) {
-      throw new ConvexError(`${byId.get(upgradeCategoryId)?.name ?? "Essa categoria"} já está abaixo desta: não pode ser também o upgrade.`);
-    }
+    if (Object.keys(erros).length) throw new ConvexError({ tipo: "invalido", mensagem: "Há campos por corrigir.", erros });
 
-    const now = Date.now();
-    const { vehicleClass: _class, ...rest } = data;
-    const doc = { ...rest, name, examples: data.examples?.trim() || undefined, actualizadoEm: now };
-    let categoryId = id;
-    if (id) await ctx.db.patch(id, doc);
-    else categoryId = await ctx.db.insert("vehicleCategories", { ...doc, order: Math.max(0, ...all.map((c) => c.order)) + 1 });
-
-    /* One upgrade per category (the checkout offers one): taking a place
-       unlinks whoever held it. */
-    if (down) {
-      for (const c of all) if (c._id !== categoryId && c.upgradeFromCategoryId === down) await ctx.db.patch(c._id, { upgradeFromCategoryId: undefined, actualizadoEm: now });
+    const agora = Date.now();
+    const idDe = new Map<string, Id<"vehicleCategories">>();
+    for (const [i, c] of categorias.entries()) {
+      const translations = c.translations.map((t) => ({ locale: t.locale, name: t.name.trim() })).filter((t) => t.name);
+      const doc = { name: c.name.trim(), translations, order: i + 1, actualizadoEm: agora };
+      if (c.id) {
+        await ctx.db.patch(c.id, doc);
+        idDe.set(c.chave, c.id);
+      } else idDe.set(c.chave, await ctx.db.insert("vehicleCategories", doc));
     }
-    if (upgradeCategoryId !== undefined) {
-      for (const c of all) if (c.upgradeFromCategoryId === categoryId && c._id !== upgradeCategoryId) await ctx.db.patch(c._id, { upgradeFromCategoryId: undefined, actualizadoEm: now });
-      if (upgradeCategoryId) await ctx.db.patch(upgradeCategoryId, { upgradeFromCategoryId: categoryId, actualizadoEm: now });
+    /* The link is stored on the premium one (upgradeFromCategoryId). */
+    for (const c of categorias) {
+      const eu = idDe.get(c.chave)!;
+      const abaixo = categorias.find((x) => x.sobePara === c.chave);
+      await ctx.db.patch(eu, { upgradeFromCategoryId: abaixo ? idDe.get(abaixo.chave) : undefined });
     }
-    return categoryId!;
-  },
-});
-
-export const remove = mutation({
-  args: { id: v.id("vehicleCategories") },
-  handler: async (ctx, { id }) => {
-    await exigirAdmin(ctx, "veiculos", "editar", "apagar");
-    const cars = await ctx.db.query("vehicles").withIndex("by_category", (q) => q.eq("categoryId", id)).collect();
-    if (cars.length > 0) {
-      throw new ConvexError(`Esta categoria tem ${cars.length === 1 ? "um carro" : `${cars.length} carros`}. Passe-os para outra categoria antes de a apagar.`);
-    }
-    for (const c of await ctx.db.query("vehicleCategories").withIndex("by_upgrade_from", (q) => q.eq("upgradeFromCategoryId", id)).collect()) {
-      await ctx.db.patch(c._id, { upgradeFromCategoryId: undefined });
-    }
-    await ctx.db.delete(id);
-  },
-});
-
-export const reorder = mutation({
-  args: { ids: v.array(v.id("vehicleCategories")) },
-  handler: async (ctx, { ids }) => {
-    await exigirAdmin(ctx, "veiculos");
-    for (const [i, id] of ids.entries()) await ctx.db.patch(id, { order: i + 1 });
+    for (const r of removidas) await ctx.db.delete(r._id);
+    return { versao: agora };
   },
 });
 
@@ -371,5 +341,110 @@ export const pricingModel = query({
     if (!(await pode(ctx, "parcerias")) && !(await pode(ctx, "veiculos"))) return null;
     const { config } = await loadPricing(ctx);
     return { partnerFactor: config.partnerFactor };
+  },
+});
+
+/**
+ * The category becomes a label of the car (2026-11-29). Moves to the cars
+ * what was the category's, then clears it there:
+ *  - every car without a category gets one (an existing one with its name,
+ *    or a new one): the category is required now;
+ *  - the photo and the models (and their translations) go to the cars that
+ *    have none;
+ *  - a car without its own class keeps the one it read from the category;
+ *  - an inactive category's active cars become inactive (the category no
+ *    longer has a state: it shows while it has active cars);
+ *  - the car-to-car upgrade goes (it is the category's).
+ * Image files are never deleted. Can run again.
+ *
+ * npx convex run vehicleCategories:simplificar
+ */
+export const simplificar = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const agora = Date.now();
+    let cats = await ctx.db.query("vehicleCategories").collect();
+    const porNome = new Map(cats.map((c) => [c.name.trim().toLowerCase(), c._id]));
+    let ordem = Math.max(0, ...cats.map((c) => c.order));
+    const criadas: string[] = [];
+    let soltos = 0;
+    for (const car of await ctx.db.query("vehicles").withIndex("by_order").collect()) {
+      if (car.categoryId) continue;
+      let id = porNome.get(car.name.trim().toLowerCase());
+      if (!id) {
+        id = await ctx.db.insert("vehicleCategories", {
+          name: car.name.trim(),
+          translations: (car.translations ?? []).filter((t) => t.name?.trim()).map((t) => ({ locale: t.locale, name: t.name!.trim() })),
+          order: ++ordem,
+          actualizadoEm: agora,
+        });
+        porNome.set(car.name.trim().toLowerCase(), id);
+        criadas.push(car.name.trim());
+      }
+      await ctx.db.patch(car._id, { categoryId: id, actualizadoEm: agora });
+      soltos++;
+    }
+
+    cats = await ctx.db.query("vehicleCategories").collect();
+    let fotos = 0;
+    let modelos = 0;
+    let classes = 0;
+    const desactivados: string[] = [];
+    for (const cat of cats) {
+      for (const car of await ctx.db.query("vehicles").withIndex("by_category", (q) => q.eq("categoryId", cat._id)).collect()) {
+        const patch: Partial<Doc<"vehicles">> = {};
+        if (!car.imageId && cat.imageId) {
+          patch.imageId = cat.imageId;
+          fotos++;
+        }
+        if (!car.examples?.trim() && cat.examples?.trim()) {
+          patch.examples = cat.examples.trim();
+          modelos++;
+        }
+        /* The models' translations, where the car has none for a language. */
+        const deCat = (cat.translations ?? []).filter((t) => t.examples?.trim());
+        if (deCat.length) {
+          const tr = [...(car.translations ?? [])];
+          let mudou = false;
+          for (const t of deCat) {
+            const i = tr.findIndex((x) => x.locale === t.locale);
+            if (i < 0) {
+              tr.push({ locale: t.locale, examples: t.examples });
+              mudou = true;
+            } else if (!tr[i]!.examples?.trim()) {
+              tr[i] = { ...tr[i]!, examples: t.examples };
+              mudou = true;
+            }
+          }
+          if (mudou) patch.translations = tr;
+        }
+        if (!car.vehicleClass && cat.vehicleClass) {
+          patch.vehicleClass = classOf(car, cat);
+          classes++;
+        }
+        if (cat.status === "inactive" && car.status === "active") {
+          patch.status = "inactive";
+          desactivados.push(car.name);
+        }
+        if (Object.keys(patch).length) await ctx.db.patch(car._id, { ...patch, actualizadoEm: agora });
+      }
+      if (cat.imageId !== undefined || cat.examples !== undefined || cat.status !== undefined || cat.vehicleClass !== undefined || (cat.translations ?? []).some((t) => t.examples)) {
+        await ctx.db.patch(cat._id, {
+          imageId: undefined,
+          examples: undefined,
+          status: undefined,
+          vehicleClass: undefined,
+          translations: (cat.translations ?? []).filter((t) => t.name?.trim()).map((t) => ({ locale: t.locale, name: t.name!.trim() })),
+        });
+      }
+    }
+
+    let upgradesCarro = 0;
+    for (const car of await ctx.db.query("vehicles").collect()) {
+      if (car.upgradeFromVehicleId === undefined) continue;
+      await ctx.db.patch(car._id, { upgradeFromVehicleId: undefined });
+      upgradesCarro++;
+    }
+    return { soltos, criadas, fotos, modelos, classes, desactivados, upgradesCarro };
   },
 });
