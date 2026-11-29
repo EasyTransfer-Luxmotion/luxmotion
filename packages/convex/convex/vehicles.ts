@@ -68,8 +68,9 @@ export const listQuoted = query({
         if (car.passengers >= passengers && car.luggage >= requiredBags) lines.push({ car, category: null, cars: [car] });
         continue;
       }
-      /* A category shows while it has active cars. The old category state
-         is honoured until vehicleCategories:simplificar moves it to the cars. */
+      /* A vehicle shows while it has an active size (the cars here are the
+         active ones). The old category state counts until frota:migrar
+         moves it to the sizes. */
       if (category.status === "inactive") continue;
       byCategory.set(category._id, [...(byCategory.get(category._id) ?? []), car]);
     }
@@ -98,9 +99,8 @@ export const listQuoted = query({
           airportSurchargePercent: pricing.airportSurchargePercent,
           now: args.now,
         });
-        /* The photo and the models are the car's (the one picked for the
-           group); the category's only until the migration moves them. */
-        const imageId = car.imageId ?? category?.imageId;
+        /* The vehicle's photo; a size's own only where the vehicle has none. */
+        const imageId = category?.imageId ?? car.imageId;
         const { legs: _legs, ...price } = quote;
         /* The old per-km fields stay out of the checkout. */
         const { pricePerKm: _k, pricePerKmNight: _n, minimumPrice: _m, partnerIds: _p, ...publicCar } = car;
@@ -109,8 +109,8 @@ export const listQuoted = query({
           ...(category
             ? {
                 name: category.name,
-                translations: traducoesDaLinha(category, car),
-                examples: car.examples ?? category.examples,
+                translations: category.translations,
+                examples: category.examples ?? car.examples,
                 upgradeFromVehicleId: category.upgradeFromCategoryId ? carOfCategory.get(category.upgradeFromCategoryId) : undefined,
               }
             : {}),
@@ -126,14 +126,3 @@ export const listQuoted = query({
     );
   },
 });
-
-/* Per language: the category's name with the car's models (the category's
-   until the migration moves them to the cars). */
-function traducoesDaLinha(category: Doc<"vehicleCategories">, car: Doc<"vehicles">) {
-  const locales = new Set([...(category.translations ?? []), ...(car.translations ?? [])].map((t) => t.locale));
-  return [...locales].map((locale) => {
-    const c = category.translations?.find((t) => t.locale === locale);
-    const v = car.translations?.find((t) => t.locale === locale);
-    return { locale, name: c?.name, examples: v?.examples ?? c?.examples };
-  });
-}

@@ -568,20 +568,28 @@ export default defineSchema({
   /* What the customer chooses: "Minibus", "Business Class"... Each car
      belongs to one; a category with several sizes (minibus of 15, 20 and 22
      seats) shows once, priced with the smallest car that takes the group. */
-  /* Since 2026-11-29 a category is a label of the car, like its class: the
-     name of the checkout card (with its translations), its place in the
-     checkout and the category it upgrades to. Photo, models and state come
-     from the cars; a category shows while it has active cars. */
+  /* The VEHICLE the customer chooses in the checkout (Classic, Van,
+     Minibus…), since 2026-11-29 the one thing the back-office calls a
+     vehicle: photo, models, translations, class, where it shows, and the
+     vehicle it upgrades to. Its SIZES are the `vehicles` docs (seats, bags,
+     tariff, state): orders, events and partners point at a size. A vehicle
+     shows while it has an active size; the checkout gives the smallest size
+     that takes the group. Class, reach, wifi and electric are copied to the
+     sizes on save (frota.guardar), so pricing and the checkout read them
+     where they always did. */
   vehicleCategories: defineTable({
     name: v.string(),
-    /* Only `name` per language is read (the models are the car's). */
     translations: v.optional(catalogTranslationsValidator),
-    /* LEGACY until vehicleCategories:simplificar runs in each environment:
-       examples and imageId move to the cars, status to the cars' state,
-       vehicleClass is the car's since 2026-11-28. Nothing writes them. */
     examples: v.optional(v.string()),
     imageId: v.optional(v.string()),
-    vehicleClass: v.optional(v.union(v.literal("standard"), v.literal("van"), v.literal("large"))),
+    /* A class key of Frota → Classes (pricing.classes). */
+    vehicleClass: v.optional(v.string()),
+    showOnSite: v.optional(v.boolean()),
+    partnerMode: v.optional(v.union(v.literal("all"), v.literal("some"), v.literal("none"))),
+    partnerIds: v.optional(v.array(v.id("partnerships"))),
+    hasWifi: v.optional(v.boolean()),
+    isElectric: v.optional(v.boolean()),
+    /* LEGACY: the state is the sizes'; frota:migrar clears it. */
     status: v.optional(v.union(v.literal("active"), v.literal("inactive"))),
     order: v.number(),
     /* THIS (premium) category is offered as the upgrade of the referenced one. */

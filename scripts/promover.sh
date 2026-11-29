@@ -8,8 +8,8 @@
 #   2. tipos e testes do Convex;
 #   3. publica o Convex do ambiente (deploy key em ~/.config/luxmotion/);
 #   4. corre a migração dos agregados (orderFacts:backfill) e espera que acabe,
-#      a dos carros para as tarifas (veiculos:migrarParaTarifas) e a das
-#      categorias como etiqueta do carro (vehicleCategories:simplificar);
+#      a dos carros para as tarifas (veiculos:migrarParaTarifas) e a dos
+#      veículos com tamanhos (frota:migrar);
 #   5. avança o branch do site (o Railway publica);
 #   6. no dashboard, põe o contrato do ambiente neste commit, confirma que
 #      compila e avança o branch;
@@ -124,14 +124,15 @@ convex run veiculos:migrarParaTarifas '{"executar":true}' | node -e '
     console.log("  " + r.carros + " carros migrados" + (r.semPreco ? ", " + r.semPreco + " sem preço nenhum (ficam fora do checkout)" : ""));
   });'
 
-# A categoria passa a etiqueta do carro (2026-11-29): os carros soltos
-# ganham categoria, a fotografia e os modelos passam para os carros, o estado
-# da categoria para os carros e o upgrade carro a carro sai. Idempotente.
-passo "Categorias como etiqueta (vehicleCategories:simplificar)"
-convex run vehicleCategories:simplificar | node -e '
+# Uma lista só de veículos com tamanhos (2026-11-29): o veículo (o registo
+# da categoria) fica com a fotografia, os modelos, a classe e onde aparece,
+# copiados para os tamanhos; os tamanhos soltos ganham veículo e o upgrade
+# carro a carro sai. Idempotente.
+passo "Veículos com tamanhos (frota:migrar)"
+convex run frota:migrar | node -e '
   let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
     const r = JSON.parse(s.slice(s.indexOf("{")));
-    console.log("  " + r.soltos + " carros sem categoria arrumados, " + r.fotos + " fotografias e " + r.modelos + " modelos passados para os carros" + (r.desactivados.length ? ", desactivados (categoria inactiva): " + r.desactivados.join(", ") : ""));
+    console.log("  " + r.criados.length + " veículos criados para tamanhos soltos" + (r.desactivados.length ? ", desactivados (categoria inactiva): " + r.desactivados.join(", ") : "") + (r.diferencas.length ? ", acertados: " + r.diferencas.join(", ") : ""));
   });'
 
 # ── 5. Site ──────────────────────────────────────────────────────────────
