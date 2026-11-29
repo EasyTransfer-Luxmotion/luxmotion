@@ -204,15 +204,22 @@ export const precos = query({
       precos: pricingConfigOf(site?.pricing),
       sobretaxaAeroporto: site?.airportSurchargePercent ?? siteSettingsDefaults.airportSurchargePercent,
       ...(await (async () => {
-        const categorias = new Map((await ctx.db.query("vehicleCategories").collect()).map((c) => [c._id, c]));
-        /* How many cars use each class (one in use cannot be removed), and
-           which: Frota → Classes lists them under each class. */
+        /* The vehicles of each class (Frota → Classes lists them; one in use
+           cannot be removed). A vehicle's class is its own since 2026-11-29;
+           its sizes carry a copy. */
         const n: Record<string, number> = {};
-        const carros: Record<string, { id: Id<"vehicles">; nome: string; ativo: boolean }[]> = {};
-        for (const car of await ctx.db.query("vehicles").collect()) {
-          const k = classOf(car, car.categoryId ? categorias.get(car.categoryId) : null);
+        const carros: Record<string, { id: Id<"vehicleCategories">; nome: string; ativo: boolean }[]> = {};
+        const tamanhos = await ctx.db.query("vehicles").collect();
+        for (const c of await ctx.db.query("vehicleCategories").withIndex("by_order").collect()) {
+          const meus = tamanhos.filter((t) => t.categoryId === c._id);
+          const k = c.vehicleClass ?? (meus[0] ? classOf(meus[0], c) : "standard");
           n[k] = (n[k] ?? 0) + 1;
-          (carros[k] ??= []).push({ id: car._id, nome: car.name, ativo: car.status === "active" });
+          (carros[k] ??= []).push({ id: c._id, nome: c.name, ativo: meus.some((t) => t.status === "active") });
+        }
+        /* Sizes without a vehicle (before frota:migrar) still count. */
+        for (const t of tamanhos.filter((x) => !x.categoryId)) {
+          const k = classOf(t, null);
+          n[k] = (n[k] ?? 0) + 1;
         }
         for (const l of Object.values(carros)) l.sort((a, b) => Number(b.ativo) - Number(a.ativo) || a.nome.localeCompare(b.nome, "pt"));
         return { carrosPorClasse: n, carrosDaClasse: carros };
