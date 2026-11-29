@@ -356,25 +356,31 @@ export const detalhe = query({
   },
 });
 
+/* The fleet of the partner's Frota tab, one row per vehicle (2026-11-29):
+   hiding a vehicle hides all its sizes (veiculosEscondidos keeps the size
+   ids, which the checkout reads). A size without a vehicle (before
+   frota:migrar) is a row of its own. */
 async function frotaParaOEditor(ctx: QueryCtx, id: Id<"partnerships">) {
   const todos = await ctx.db.query("vehicles").collect();
-  const linha = (v: Doc<"vehicles">) => ({
-    id: v._id as string,
-    nome: v.name,
-    exemplos: v.examples ?? null,
-    passageiros: v.passengers,
-    activo: v.status === "active",
-    ordem: v.order,
-  });
+  const veiculos = await ctx.db.query("vehicleCategories").withIndex("by_order").collect();
+  type Linha = { id: string; nome: string; exemplos: string | null; lugares: string; tamanhos: string[]; activo: boolean; ordem: number; alcance: ReturnType<typeof reachOf> };
+  const lugares = (xs: Doc<"vehicles">[]) => {
+    const n = [...new Set(xs.map((x) => x.passengers))].sort((a, b) => a - b);
+    return n.length === 1 ? `${n[0]} lug.` : `${n.join(" · ")} lug.`;
+  };
+  const linhas: Linha[] = [];
+  for (const c of veiculos) {
+    const xs = todos.filter((x) => x.categoryId === c._id);
+    if (!xs.length) continue;
+    linhas.push({ id: c._id, nome: c.name, exemplos: c.examples ?? null, lugares: lugares(xs), tamanhos: xs.map((x) => x._id), activo: xs.some((x) => x.status === "active"), ordem: c.order, alcance: reachOf(xs[0]!) });
+  }
+  for (const x of todos.filter((t) => !t.categoryId)) {
+    linhas.push({ id: x._id, nome: x.name, exemplos: x.examples ?? null, lugares: lugares([x]), tamanhos: [x._id], activo: x.status === "active", ordem: 10_000 + x.order, alcance: reachOf(x) });
+  }
+  const sem = ({ alcance: _a, ...l }: Linha) => l;
   return {
-    globais: todos.filter((v) => reachOf(v).mode === "all").sort((a, b) => a.order - b.order).map(linha),
-    proprios: todos
-      .filter((v) => {
-        const r = reachOf(v);
-        return r.mode === "some" && r.partnerIds.includes(id);
-      })
-      .sort((a, b) => a.order - b.order)
-      .map(linha),
+    globais: linhas.filter((l) => l.alcance.mode === "all").sort((a, b) => a.ordem - b.ordem).map(sem),
+    proprios: linhas.filter((l) => l.alcance.mode === "some" && l.alcance.partnerIds.includes(id)).sort((a, b) => a.ordem - b.ordem).map(sem),
   };
 }
 
