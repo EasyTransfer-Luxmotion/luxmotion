@@ -96,12 +96,17 @@ export const traduzir = action({
       throw new ConvexError({ tipo: "invalido", mensagem: "O original ainda não tem texto para traduzir." });
     }
 
+    const curto = !segments.length && JSON.stringify({ textos, listas }).length < 800;
     let resposta: { textos?: Record<string, unknown>; listas?: Record<string, unknown>; segments?: unknown };
     try {
       const out = await generateText({
         system: sistema(a.de, a.para, a.assunto ?? "tour"),
         user: JSON.stringify({ textos, listas, segments }),
         json: true,
+        /* A car's name and models, five languages: at the default effort the
+           editor sat on «A traduzir…» for most of a minute. Long texts keep
+           the default, where the thinking pays. */
+        reasoningEffort: curto ? "minimal" : undefined,
       });
       if (out.finishReason === "length") throw new Error("resposta truncada");
       resposta = JSON.parse(out.text);

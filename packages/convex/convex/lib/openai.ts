@@ -84,6 +84,9 @@ export async function generateText(params: {
   maxOutputTokens?: number;
   /* Resposta só em JSON (as mensagens têm de dizer "JSON"). */
   json?: boolean;
+  /* How hard a reasoning model thinks. Short jobs (a car's name) took
+     4–5 s each at the default, against ~1 s at "minimal". */
+  reasoningEffort?: "minimal" | "low" | "medium" | "high";
 }): Promise<TextResult> {
   const json = await post("/chat/completions", {
     model: textModel(),
@@ -93,6 +96,8 @@ export async function generateText(params: {
     ],
     max_completion_tokens: params.maxOutputTokens ?? 16000,
     ...(params.json ? { response_format: { type: "json_object" } } : {}),
+    /* Only reasoning models take it; gpt-4o answers 400 to the field. */
+    ...(params.reasoningEffort && /^(gpt-5|o\d)/.test(textModel()) ? { reasoning_effort: params.reasoningEffort } : {}),
   });
 
   const choice = json?.choices?.[0];
