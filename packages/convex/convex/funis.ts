@@ -1198,6 +1198,10 @@ export const converterEmReservas = mutation({
     const origemEtapa = funil.etapas.find((e) => e.id === n.etapaId);
     await ctx.db.patch(id, {
       reservasCriadas: criadas,
+      /* The deal is worth what its bookings charge: the closed list and its
+         numbers read this. It stayed empty, and every converted quote counted
+         0 € as won. */
+      valor: await bookingsTotal(ctx, criadas),
       atualizadoEm: agora,
       ...(n.etapaId !== ganho.id
         ? { etapaId: ganho.id, ordem: await ordemNoFim(ctx, n.funilId, ganho.id), movidoEm: agora, fechadoEm: agora, motivoPerda: undefined }
@@ -1213,6 +1217,32 @@ export const converterEmReservas = mutation({
       });
     }
     return { criadas, novas };
+  },
+});
+
+/* What the bookings made from a quote charge, together (null with none). */
+async function bookingsTotal(ctx: QueryCtx, ids: Id<"orders">[]): Promise<number | undefined> {
+  const orders = await Promise.all(ids.map((o) => ctx.db.get(o)));
+  const total = orders.reduce((sum, o) => sum + (o?.totalAmount ?? 0), 0);
+  return orders.some(Boolean) ? Math.round(total * 100) / 100 : undefined;
+}
+
+/*
+ * Quotes converted before the deal took its bookings' value: sets it from
+ * the bookings. Idempotent (only writes what differs); runs on promotion.
+ */
+export const valorDosConvertidos = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    let acertados = 0;
+    for (const n of await ctx.db.query("negocios").collect()) {
+      if (!n.reservasCriadas?.length) continue;
+      const valor = await bookingsTotal(ctx, n.reservasCriadas);
+      if (valor === undefined || valor === n.valor) continue;
+      await ctx.db.patch(n._id, { valor });
+      acertados++;
+    }
+    return { acertados };
   },
 });
 

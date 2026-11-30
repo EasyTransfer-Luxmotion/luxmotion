@@ -9,7 +9,8 @@
 #   3. publica o Convex do ambiente (deploy key em ~/.config/luxmotion/);
 #   4. corre a migração dos agregados (orderFacts:backfill) e espera que acabe,
 #      a dos carros para as tarifas (veiculos:migrarParaTarifas) e a dos
-#      veículos com tamanhos (frota:migrar);
+#      veículos com tamanhos (frota:migrar) e a do valor dos orçamentos
+#      convertidos (funis:valorDosConvertidos);
 #   5. avança o branch do site (o Railway publica);
 #   6. no dashboard, põe o contrato do ambiente neste commit, confirma que
 #      compila e avança o branch;
@@ -133,6 +134,15 @@ convex run frota:migrar | node -e '
   let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
     const r = JSON.parse(s.slice(s.indexOf("{")));
     console.log("  " + r.criados.length + " veículos criados para tamanhos soltos" + (r.desactivados.length ? ", desactivados (categoria inactiva): " + r.desactivados.join(", ") : "") + (r.diferencas.length ? ", acertados: " + r.diferencas.join(", ") : ""));
+  });'
+
+# Os orçamentos convertidos em reservas ficam com o valor delas (2026-11-30):
+# antes contavam 0 € nos ganhos. Idempotente.
+passo "Valor dos orçamentos convertidos (funis:valorDosConvertidos)"
+convex run funis:valorDosConvertidos | node -e '
+  let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+    const r = JSON.parse(s.slice(s.indexOf("{")));
+    console.log("  " + r.acertados + " orçamentos com o valor das reservas");
   });'
 
 # ── 5. Site ──────────────────────────────────────────────────────────────
