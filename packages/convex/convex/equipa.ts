@@ -913,11 +913,12 @@ const CARGOS_INICIAIS: { nome: string; descricao: string; permissoes: Partial<Re
   },
   {
     nome: "Comercial",
-    descricao: "Pedidos, parcerias e leads; vê reservas e o catálogo para responder a clientes.",
+    descricao: "Orçamentos, parcerias e as fichas dos clientes; vê reservas e o catálogo para responder a clientes.",
     permissoes: {
       pedidos: "editar",
       parcerias: "editar",
       leads: "editar",
+      contactos: "editar",
       reservas: "ver",
       tours: "ver",
       eventos: "ver",
@@ -930,11 +931,12 @@ const CARGOS_INICIAIS: { nome: string; descricao: string; permissoes: Partial<Re
   },
   {
     nome: "Operação",
-    descricao: "Reservas e candidaturas; vê pedidos, frota e catálogo para preparar os serviços.",
+    descricao: "Reservas, candidaturas e as fichas de clientes e motoristas; vê orçamentos, frota e catálogo para preparar os serviços.",
     permissoes: {
       reservas: "editar",
       candidaturas: "editar",
       motoristas: "editar",
+      contactos: "editar",
       pedidos: "ver",
       veiculos: "ver",
       tours: "ver",
@@ -945,8 +947,8 @@ const CARGOS_INICIAIS: { nome: string; descricao: string; permissoes: Partial<Re
   },
   {
     nome: "Financeiro",
-    descricao: "Vê reservas, pagamentos e parcerias. Não altera nada.",
-    permissoes: { reservas: "ver", parcerias: "ver", definicoes: "ver" },
+    descricao: "Vê as Finanças, as reservas, os pagamentos e as parcerias. Não altera nada.",
+    permissoes: { financas: "ver", reservas: "ver", parcerias: "ver", contactos: "ver", definicoes: "ver" },
     capacidades: ["valores"],
   },
 ];
@@ -965,6 +967,36 @@ export const criarCargosIniciais = internalMutation({
       criados.push(c.nome);
     }
     return { criados };
+  },
+});
+
+/*
+ * The modules that came after the starting roles were made (Contactos,
+ * Finanças…) were in no role: only the owners saw those screens. This gives
+ * the four starting roles, by name, what CARGOS_INICIAIS now says for them.
+ * It only adds modules a role doesn't have, never lowers or removes one,
+ * and leaves roles made in the back-office alone. Idempotent; runs on
+ * promotion.
+ */
+export const modulosNovosNosCargos = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const mudados: string[] = [];
+    const agora = Date.now();
+    for (const c of await ctx.db.query("cargos").collect()) {
+      const base = CARGOS_INICIAIS.find((x) => x.nome.toLocaleLowerCase("pt") === c.nome.toLocaleLowerCase("pt"));
+      if (!base) continue;
+      const tem = new Set(c.permissoes.map((p) => p.modulo));
+      const novas = (Object.entries(base.permissoes) as [ModuloPermissao, Nivel][])
+        .filter(([m]) => !tem.has(m))
+        .map(([modulo, nivel]) => ({ modulo, nivel }));
+      if (novas.length === 0) continue;
+      const permissoes = [...c.permissoes, ...novas];
+      await ctx.db.patch(c._id, { permissoes, actualizadoEm: agora });
+      await registar(ctx, { ator: "sistema", accao: "Alterou o cargo", alvo: c.nome, detalhe: diferencas(mapa(c.permissoes), mapa(permissoes)), cargoId: c._id });
+      mudados.push(`${c.nome} (+${novas.map((n) => n.modulo).join(", ")})`);
+    }
+    return { mudados };
   },
 });
 

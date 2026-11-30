@@ -10,7 +10,8 @@
 #   4. corre a migração dos agregados (orderFacts:backfill) e espera que acabe,
 #      a dos carros para as tarifas (veiculos:migrarParaTarifas) e a dos
 #      veículos com tamanhos (frota:migrar) e a do valor dos orçamentos
-#      convertidos (funis:valorDosConvertidos);
+#      convertidos (funis:valorDosConvertidos), e os módulos novos nos cargos
+#      de base (equipa:modulosNovosNosCargos);
 #   5. avança o branch do site (o Railway publica);
 #   6. no dashboard, põe o contrato do ambiente neste commit, confirma que
 #      compila e avança o branch;
@@ -143,6 +144,15 @@ convex run funis:valorDosConvertidos | node -e '
   let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
     const r = JSON.parse(s.slice(s.indexOf("{")));
     console.log("  " + r.acertados + " orçamentos com o valor das reservas");
+  });'
+
+# Os quatro cargos de base com os módulos que vieram depois deles (Contactos,
+# Finanças…): só acrescenta, nunca tira (2026-11-30). Idempotente.
+passo "Módulos novos nos cargos de base (equipa:modulosNovosNosCargos)"
+convex run equipa:modulosNovosNosCargos | node -e '
+  let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+    const r = JSON.parse(s.slice(s.indexOf("{")));
+    console.log("  " + (r.mudados.length ? r.mudados.join("; ") : "nenhum cargo por acertar"));
   });'
 
 # ── 5. Site ──────────────────────────────────────────────────────────────

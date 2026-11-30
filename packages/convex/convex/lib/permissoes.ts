@@ -20,9 +20,8 @@ const DEFINICAO = [
     id: "operacao",
     titulo: "Operação",
     modulos: [
-      { chave: "reservas", titulo: "Reservas", ajuda: "Transfers, tours e eventos pagos; confirmar pagamentos e mudar estados." },
-      { chave: "pedidos", titulo: "Orçamentos", ajuda: "Formulários de orçamento e contacto do site, e a newsletter." },
-      { chave: "candidaturas", titulo: "Candidaturas", ajuda: "Motoristas e parceiros que se candidataram, com os documentos." },
+      { chave: "reservas", titulo: "Reservas", ajuda: "O quadro e a lista das reservas (transfers, tours e eventos), o despacho, os motoristas e os estados. O Calendário mostra-as." },
+      { chave: "pedidos", titulo: "Orçamentos", ajuda: "O funil dos pedidos de orçamento e contacto do site (casamentos, ultra-luxo, corporate, escolas) e convertê-los em reservas." },
     ],
   },
   {
@@ -32,7 +31,7 @@ const DEFINICAO = [
     id: "contactos",
     titulo: "Contactos",
     modulos: [
-      { chave: "contactos", titulo: "Contactos", ajuda: "Organizações (empresas, grupos e estabelecimentos) e pessoas, com o que cada uma pediu e reservou." },
+      { chave: "contactos", titulo: "Clientes, parceiros e motoristas", ajuda: "As fichas de clientes, parceiros e motoristas (organizações e pessoas), com o que cada um pediu, reservou ou fez." },
     ],
   },
   {
@@ -52,16 +51,26 @@ const DEFINICAO = [
   {
     id: "parceiros",
     titulo: "Parceiros",
+    /* Same names and order as the sidebar (2026-11-30): «Parcerias» there is
+       the leads funnel, and the partners' pages are «Páginas». The keys stay
+       (they are what the roles have saved). */
     modulos: [
-      { chave: "parcerias", titulo: "Parcerias", ajuda: "Páginas e checkouts dos parceiros, ajuste de preço e frota." },
-      { chave: "leads", titulo: "Leads", ajuda: "Contactos que chegaram pelas páginas dos parceiros." },
+      { chave: "leads", titulo: "Parcerias", ajuda: "O funil das parcerias: as leads da página Hotéis e das páginas dos parceiros, e o seguimento comercial." },
+      { chave: "candidaturas", titulo: "Candidaturas", ajuda: "O funil dos motoristas e das empresas de motoristas que se candidataram. Os documentos pedem «Ver documentos pessoais»." },
+      { chave: "parcerias", titulo: "Páginas", ajuda: "As páginas e os checkouts dos parceiros: endereço, aspeto, percentagem e frota de cada um." },
     ],
   },
   /* The same areas as the sidebar (2026-11-28): Frota, Catálogo, Conteúdos. */
   {
     id: "frota",
     titulo: "Frota",
-    modulos: [{ chave: "veiculos", titulo: "Veículos e categorias", ajuda: "Os carros, a tarifa de cada um e as categorias do checkout. As classes e os preços pedem «Definições do site»." }],
+    modulos: [
+      {
+        chave: "veiculos",
+        titulo: "Veículos",
+        ajuda: "Os veículos do checkout, os tamanhos e a tarifa de cada um, e onde aparecem. As Classes e os Preços pedem «Definições do site».",
+      },
+    ],
   },
   {
     id: "catalogo",
@@ -100,7 +109,7 @@ const DEFINICAO = [
     id: "configuracoes",
     titulo: "Configurações",
     modulos: [
-      { chave: "definicoes", titulo: "Definições do site", ajuda: "Barra de anúncio, antecedência, câmbios e números; e os preços dos transfers e as classes (Frota)." },
+      { chave: "definicoes", titulo: "Definições do site", ajuda: "Barra de anúncio, antecedência, câmbios e números; e, na Frota, as Classes e os Preços dos transfers." },
       { chave: "escassez", titulo: "Escassez (Ultra)", ajuda: "Números da secção de disponibilidade da página Ultra-luxo." },
     ],
   },
