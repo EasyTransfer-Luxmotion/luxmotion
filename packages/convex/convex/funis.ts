@@ -1260,6 +1260,24 @@ export const paraConverter = query({
         viatura: txt("vehicle") || txt("vehicleType"),
         valor: n.valor ?? null,
       },
+      viaturas: await vehicleChoices(ctx),
     };
   },
 });
+
+/*
+ * The vehicles a booking can name, for the «Viatura» dropdown: every active
+ * size, in the fleet's order, by the name the checkout gives the booking
+ * (one size is the vehicle; the Minibus has three). It was a free text box,
+ * and «Minibus» typed by hand matched nothing in the fleet.
+ */
+async function vehicleChoices(ctx: QueryCtx): Promise<string[]> {
+  const categories = await ctx.db.query("vehicleCategories").withIndex("by_order").collect();
+  const place = new Map(categories.map((c, i) => [c._id as string, i]));
+  const sizes = (await ctx.db.query("vehicles").withIndex("by_status", (q) => q.eq("status", "active")).collect()).sort(
+    (a, b) =>
+      (place.get(a.categoryId ?? "") ?? Number.MAX_SAFE_INTEGER) - (place.get(b.categoryId ?? "") ?? Number.MAX_SAFE_INTEGER) ||
+      a.passengers - b.passengers,
+  );
+  return [...new Set(sizes.map((t) => t.name.trim()).filter(Boolean))];
+}
