@@ -3,6 +3,7 @@ import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { tabelaLead } from "./pipedrive";
 import { ORIGENS, type TabelaLead } from "./lib/pipedriveMapa";
+import { resendConfigured, sendEmail } from "./lib/resend";
 
 /**
  * O email que avisa que entrou um pedido novo.
@@ -25,8 +26,6 @@ import { ORIGENS, type TabelaLead } from "./lib/pipedriveMapa";
  *   ADMIN_BASE_URL   — opcional, base dos links para o back-office
  */
 
-const RESEND_ENDPOINT = "https://api.resend.com/emails";
-const DEFAULT_FROM = "LuxMotion <onboarding@resend.dev>";
 const DESTINO_POR_OMISSAO = "easytransferpt@gmail.com";
 const ADMIN_POR_OMISSAO = "https://www.easytransferportugal.com/admin";
 
@@ -71,8 +70,7 @@ export const enviarAviso = internalAction({
       return;
     }
 
-    const apiKey = process.env.RESEND_API_KEY;
-    if (!apiKey) {
+    if (!resendConfigured()) {
       // Não vale a pena repetir: uma variável de ambiente não aparece sozinha.
       console.error(
         `[Aviso] RESEND_API_KEY não está definida — o pedido ${args.tabela}/${args.id} ` +
@@ -107,44 +105,28 @@ export const enviarAviso = internalAction({
       </div>
     `;
 
-    try {
-      const resposta = await fetch(RESEND_ENDPOINT, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: process.env.RESEND_FROM ?? DEFAULT_FROM,
-          to: [destino],
-          // Responder ao aviso responde ao cliente, sem copiar o endereço à mão.
-          reply_to: lead.pessoa.email,
-          subject: `${ORIGENS[args.tabela]}: ${lead.titulo}`,
-          html,
-        }),
-        signal: AbortSignal.timeout(20_000),
-      });
-
-      if (resposta.ok) return;
-
-      const detalhe = await resposta.text().catch(() => "");
-      throw new Error(`Resend ${resposta.status}: ${detalhe.slice(0, 300)}`);
-    } catch (erro) {
-      const mensagem = erro instanceof Error ? erro.message : String(erro);
-      const espera = ESPERAS_MS[tentativa];
-      if (espera === undefined) {
-        console.error(
-          `[Aviso] ${args.tabela}/${args.id} falhou nas ${ESPERAS_MS.length + 1} tentativas: ${mensagem}. ` +
-            `O pedido está no back-office (${link}).`,
-        );
-        return;
-      }
-      console.error(`[Aviso] ${args.tabela}/${args.id} falhou: ${mensagem}. A repetir.`);
-      await ctx.scheduler.runAfter(espera, internal.avisoPedidos.enviarAviso, {
-        tabela: args.tabela,
-        id: args.id,
-        tentativa: tentativa + 1,
-      });
+    const enviado = await sendEmail({
+      to: [destino],
+      // Responder ao aviso responde ao cliente, sem copiar o endereço à mão.
+      replyTo: lead.pessoa.email,
+      subject: `${ORIGENS[args.tabela]}: ${lead.titulo}`,
+      html,
+    });
+    if (enviado.ok) return;
+    const mensagem = enviado.reason === "failed" ? enviado.message : "sem RESEND_API_KEY";
+    const espera = ESPERAS_MS[tentativa];
+    if (espera === undefined) {
+      console.error(
+        `[Aviso] ${args.tabela}/${args.id} falhou nas ${ESPERAS_MS.length + 1} tentativas: ${mensagem}. ` +
+          `O pedido está no back-office (${link}).`,
+      );
+      return;
     }
+    console.error(`[Aviso] ${args.tabela}/${args.id} falhou: ${mensagem}. A repetir.`);
+    await ctx.scheduler.runAfter(espera, internal.avisoPedidos.enviarAviso, {
+      tabela: args.tabela,
+      id: args.id,
+      tentativa: tentativa + 1,
+    });
   },
 });

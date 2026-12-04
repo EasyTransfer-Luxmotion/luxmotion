@@ -1,6 +1,7 @@
 import { internalAction, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { frotaVisivel } from "./lib/frota";
+import { resendConfigured, sendEmail } from "./lib/resend";
 
 /*
  * Verificação diária das parcerias publicadas (cron em crons.ts).
@@ -13,8 +14,6 @@ import { frotaVisivel } from "./lib/frota";
  */
 
 const SLUG_VALIDO = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const RESEND_ENDPOINT = "https://api.resend.com/emails";
-const DEFAULT_FROM = "LuxMotion <onboarding@resend.dev>";
 const DESTINO_POR_OMISSAO = "easytransferpt@gmail.com";
 const ADMIN_POR_OMISSAO = "https://www.easytransferportugal.com/admin";
 
@@ -47,8 +46,7 @@ export const verificarParceiros = internalAction({
     });
     console.error(`[Vigilância] ${lista.length} parcerias com problemas: ${lista.map((x) => x.slug).join(", ")}`);
 
-    const apiKey = process.env.RESEND_API_KEY;
-    if (!apiKey) {
+    if (!resendConfigured()) {
       console.error("[Vigilância] RESEND_API_KEY não está definida — o aviso fica só no log.");
       return { problemas: lista.length };
     }
@@ -63,18 +61,12 @@ export const verificarParceiros = internalAction({
         </ul>
         <p style="margin:20px 0 0"><a href="${admin}/partnerships" style="display:inline-block;background:#1c1b18;color:#fff;text-decoration:none;padding:10px 18px;border-radius:6px;font-size:14px">Abrir as parcerias</a></p>
       </div>`;
-    const r = await fetch(RESEND_ENDPOINT, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from: process.env.RESEND_FROM ?? DEFAULT_FROM,
-        to: [process.env.PEDIDOS_EMAIL ?? DESTINO_POR_OMISSAO],
-        subject: `Parcerias com problemas: ${lista.map((x) => x.nome).join(", ")}`.slice(0, 200),
-        html,
-      }),
-      signal: AbortSignal.timeout(20_000),
+    const r = await sendEmail({
+      to: [process.env.PEDIDOS_EMAIL ?? DESTINO_POR_OMISSAO],
+      subject: `Parcerias com problemas: ${lista.map((x) => x.nome).join(", ")}`.slice(0, 200),
+      html,
     });
-    if (!r.ok) console.error(`[Vigilância] Resend ${r.status}: ${(await r.text().catch(() => "")).slice(0, 300)}`);
+    if (!r.ok && r.reason === "failed") console.error(`[Vigilância] ${r.message}`);
     return { problemas: lista.length };
   },
 });

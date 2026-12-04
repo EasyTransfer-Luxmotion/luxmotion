@@ -1660,6 +1660,11 @@ export default defineSchema({
       v.literal("avaliacao"),
       v.literal("equipa"),
       v.literal("aviso"),
+      /* A missed call (CloudTalk) and a new WhatsApp message (Evolution). */
+      v.literal("chamada"),
+      v.literal("mensagem"),
+      /* An integration whose daily check failed (integrationHealth.ts). */
+      v.literal("integracao"),
     ),
     titulo: v.string(),
     detalhe: v.optional(v.string()),
@@ -2221,6 +2226,49 @@ export default defineSchema({
     .index("by_organizacao", ["organizacaoId"]),
 
   /* O histórico de cada cartão: criado, mudou de etapa, notas, editado. */
+  /* The last health check of each integration (integrationHealth.ts): one
+     row per vendor, replaced each time. */
+  integrationChecks: defineTable({
+    vendor: v.string(),
+    ok: v.boolean(),
+    detail: v.string(),
+    checkedAt: v.number(),
+    durationMs: v.number(),
+    /* Since when it has been failing: the bell warns once, not every day. */
+    failingSince: v.optional(v.number()),
+  }).index("by_vendor", ["vendor"]),
+
+  /* What arrives at /integrations/<vendor> (http.ts), after the signature
+     is checked. One row per delivery: a retried webhook finds its row by
+     by_vendor_external and is not stored twice. */
+  integrationEvents: defineTable({
+    vendor: v.string(),
+    externalId: v.string(),
+    type: v.string(),
+    receivedAt: v.number(),
+    status: v.union(
+      /* Stored, not read yet (no reader for this vendor or event). */
+      v.literal("received"),
+      /* Put on a contact or card. */
+      v.literal("linked"),
+      /* No contact matched the phone or email: someone links it by hand. */
+      v.literal("unmatched"),
+      v.literal("ignored"),
+      v.literal("failed"),
+    ),
+    error: v.optional(v.string()),
+    contactoId: v.optional(v.id("contactos")),
+    negocioId: v.optional(v.id("negocios")),
+    /* The body as it came, cut to RAW_MAX_CHARS and dropped after 90 days
+       (integrations.purgeRaw): it carries names, numbers and message text. */
+    raw: v.optional(v.string()),
+  })
+    .index("by_vendor_external", ["vendor", "externalId"])
+    .index("by_vendor_received", ["vendor", "receivedAt"])
+    .index("by_status_received", ["status", "receivedAt"])
+    .index("by_received", ["receivedAt"])
+    .index("by_contacto", ["contactoId", "receivedAt"]),
+
   negocioAtividades: defineTable({
     negocioId: v.id("negocios"),
     tipo: v.union(
@@ -2233,12 +2281,36 @@ export default defineSchema({
       v.literal("reuniao"),
       v.literal("arquivado"),
       v.literal("desarquivado"),
+      /* From the integrations (lib/integrations.ts): a call (CloudTalk), an
+         email (Resend), a WhatsApp message (Evolution), a document (Drive),
+         a signature (DocuSign), an invoice (Moloni). */
+      v.literal("chamada"),
+      v.literal("email"),
+      v.literal("mensagem"),
+      v.literal("documento"),
+      v.literal("assinatura"),
+      v.literal("fatura"),
     ),
     /* Uma reunião: marcada, realizada, remarcada ou falta, e para quando. */
     reuniao: v.optional(
       v.object({
         estado: v.union(v.literal("marcada"), v.literal("realizada"), v.literal("remarcada"), v.literal("falta")),
         quando: v.number(),
+        /* A meeting booked through Calendly: when it ends, the video link
+           and the Calendly event, so a cancellation finds it. */
+        fim: v.optional(v.number()),
+        link: v.optional(v.string()),
+        externalId: v.optional(v.string()),
+      }),
+    ),
+    /* What an integration brought in: which vendor, its id there, and a link
+       to open it (the recording, the signed document, the invoice). */
+    externo: v.optional(
+      v.object({
+        vendor: v.string(),
+        id: v.string(),
+        url: v.optional(v.string()),
+        duracaoS: v.optional(v.number()),
       }),
     ),
     /* Email de quem fez, ou "sistema" quando a lead chegou do site. */

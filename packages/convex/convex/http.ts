@@ -3,6 +3,8 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { constructStripeEvent, getUsedMethod } from "./stripe";
+import { isVendorKey } from "./lib/integrations";
+import { eventTypeOf, externalIdOf, verifyWebhook } from "./lib/webhookSignatures";
 
 const http = httpRouter();
 
@@ -827,6 +829,43 @@ http.route({
         }
       );
     }
+  }),
+});
+
+/*
+ * Webhooks from the integrations (lib/integrations.ts): POST
+ * /integrations/<vendor>. Nothing is stored unless the vendor's secret is
+ * set here and the signature (or Evolution's token) checks out; without the
+ * secret the route doesn't exist (404), so a deployment without the vendor
+ * answers like one that never heard of it.
+ */
+http.route({
+  pathPrefix: "/integrations/",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const vendor = new URL(request.url).pathname.replace(/^\/integrations\//, "").replace(/\/$/, "");
+    if (!isVendorKey(vendor)) return new Response("not found", { status: 404 });
+    const secret: string | null = await ctx.runQuery(internal.integrations.webhookSecret, { vendor });
+    if (!secret) return new Response("not found", { status: 404 });
+
+    const body = await request.text();
+    if (!(await verifyWebhook(vendor, secret, request.headers, body))) {
+      console.error(`[Integrações] ${vendor}: assinatura inválida, ignorado`);
+      return new Response("invalid signature", { status: 401 });
+    }
+    let payload: unknown = null;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      return new Response("invalid json", { status: 400 });
+    }
+    await ctx.runMutation(internal.integrations.recordEvent, {
+      vendor,
+      externalId: await externalIdOf(vendor, request.headers, body),
+      type: eventTypeOf(vendor, payload),
+      raw: body,
+    });
+    return new Response(null, { status: 204 });
   }),
 });
 

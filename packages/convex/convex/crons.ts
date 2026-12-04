@@ -45,4 +45,23 @@ crons.daily(
   {},
 );
 
+// As integrações (CloudTalk, Calendly, Drive, DocuSign, WhatsApp, Resend):
+// uma leitura a cada uma, às 06:30 UTC, antes da equipa. A que falhar vai
+// para o sininho (integrationHealth.ts).
+crons.daily(
+  "verificar integracoes",
+  { hourUTC: 6, minuteUTC: 30 },
+  internal.integrationHealth.runChecks,
+  {},
+);
+
+// Os pedidos originais dos webhooks com mais de 90 dias perdem o corpo
+// (nomes, números, texto das mensagens); a linha fica para as contagens.
+crons.daily(
+  "limpar eventos das integracoes",
+  { hourUTC: 3, minuteUTC: 15 },
+  internal.integrations.purgeRaw,
+  {},
+);
+
 export default crons;

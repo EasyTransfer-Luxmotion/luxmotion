@@ -9,6 +9,7 @@ import { VALIDADE_CONVITE, convitesDe, estadoDoConvite, novoToken, ultimoConvite
 import { notificar } from "./lib/notificar";
 import { urlDaImagem } from "./lib/imagens";
 import { inviteEmail } from "./lib/inviteEmail";
+import { resendConfigured, sendEmail } from "./lib/resend";
 import { ownerPhotoUrls } from "./lib/ownerProfiles";
 import {
   CHAVES_CAPACIDADE,
@@ -1180,8 +1181,7 @@ async function sendInviteMail(d: InviteData, reminder: boolean): Promise<"sent" 
   /* A página do convite (aceitar ou recusar), não a entrada directa:
      quem não o quer tem de poder dizê-lo. */
   const link = `${base}/convite/${d.token}`;
-  const key = process.env.RESEND_API_KEY;
-  if (!key) {
+  if (!resendConfigured()) {
     /* Sem o link no log: é o que dá para recusar o convite de alguém. O
        back-office mostra-o a quem gere a equipa. */
     console.log(`[Convite] ${reminder ? "Lembrete não" : "Não"} enviado (sem RESEND_API_KEY): ${d.email}`);
@@ -1199,25 +1199,10 @@ async function sendInviteMail(d: InviteData, reminder: boolean): Promise<"sent" 
     cdnUrl: process.env.BUNNY_CDN_URL ?? null,
     reminder,
   });
-  try {
-    const r = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from: process.env.RESEND_FROM ?? "LuxMotion <onboarding@resend.dev>",
-        to: [d.email],
-        subject: mail.subject,
-        html: mail.html,
-        text: mail.text,
-      }),
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!r.ok) throw new Error(`Resend ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
-    return "sent";
-  } catch (e) {
-    console.error(`[Convite] ${reminder ? "lembrete " : ""}${d.email} falhou: ${e instanceof Error ? e.message : String(e)}`);
-    return "failed";
-  }
+  const r = await sendEmail({ to: [d.email], subject: mail.subject, html: mail.html, text: mail.text });
+  if (r.ok) return "sent";
+  console.error(`[Convite] ${reminder ? "lembrete " : ""}${d.email} falhou: ${r.reason === "failed" ? r.message : "sem RESEND_API_KEY"}`);
+  return r.reason === "noKey" ? "noEmail" : "failed";
 }
 
 export const enviarConvite = internalAction({

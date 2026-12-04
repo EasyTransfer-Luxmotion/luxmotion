@@ -1,0 +1,208 @@
+import { v } from "convex/values";
+import { action, internalAction } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { exigirAdminAccao } from "./lib/adminAccao";
+import { signRs256Jwt } from "./lib/rsaJwt";
+import { isVendorKey, missingEnv, VENDORS, type IntegrationVendor, type VendorKey } from "./lib/integrations";
+
+/*
+ * Does each integration still work? For every vendor with its variables set,
+ * the cheapest authenticated read that proves the credentials (no writes, no
+ * messages). Runs daily (crons.ts) and from the panel's «Verificar agora».
+ * Google and DocuSign sign their tokens with RSA: Web Crypto, in the default
+ * runtime (lib/rsaJwt.ts).
+ */
+
+type CheckResult = { ok: boolean; detail: string };
+
+const env = (name: string) => process.env[name]?.trim() ?? "";
+const TIMEOUT = 15_000;
+
+async function call(url: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT) });
+}
+
+/* The vendor's own words, without the JSON around them: «The access token is
+   invalid», not {"title":"Unauthenticated","message":…}. */
+function reasonOf(text: string): string {
+  try {
+    const j = JSON.parse(text) as Record<string, unknown>;
+    for (const k of ["message", "error_description", "error", "detail", "title", "name"]) {
+      const x = j[k];
+      if (typeof x === "string" && x.trim()) return x.trim().slice(0, 200);
+      if (x && typeof x === "object" && typeof (x as { message?: unknown }).message === "string") return ((x as { message: string }).message).slice(0, 200);
+    }
+  } catch {
+    /* not JSON: the text as it came */
+  }
+  return text.replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+/* The same few HTTP failures, said the same way on every card. */
+async function refused(vendor: string, r: Response): Promise<CheckResult> {
+  const text = await r.text().catch(() => "");
+  const body = reasonOf(text) ? `Resposta: «${reasonOf(text)}».` : "";
+  if (r.status === 401 || r.status === 403) return { ok: false, detail: `${vendor} recusou as credenciais (${r.status}). ${body}`.trim() };
+  if (r.status === 404) return { ok: false, detail: `${vendor} não encontrou o recurso (404): confirme os ids. ${body}`.trim() };
+  if (r.status === 429) return { ok: false, detail: `${vendor} pediu para abrandar (429): limite de pedidos.` };
+  return { ok: false, detail: `${vendor} respondeu ${r.status}. ${body}`.trim() };
+}
+
+const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
+  async cloudtalk() {
+    const auth = btoa(`${env("CLOUDTALK_API_KEY_ID")}:${env("CLOUDTALK_API_KEY_SECRET")}`);
+    const r = await call("https://api.cloudtalk.io/v1/numbers?limit=5", { headers: { Authorization: `Basic ${auth}` } });
+    if (!r.ok) return refused("A CloudTalk", r);
+    const j = (await r.json().catch(() => null)) as { data?: unknown[]; responseData?: { data?: unknown[] } } | null;
+    const n = (j?.data ?? j?.responseData?.data ?? []).length;
+    return { ok: true, detail: n ? `Ligada; ${n === 5 ? "5 ou mais" : n} números na conta.` : "Ligada; a conta não tem números." };
+  },
+
+  async calendly() {
+    const r = await call("https://api.calendly.com/users/me", { headers: { Authorization: `Bearer ${env("CALENDLY_TOKEN")}` } });
+    if (!r.ok) return refused("O Calendly", r);
+    const j = (await r.json().catch(() => null)) as { resource?: { name?: string; scheduling_url?: string } } | null;
+    return { ok: true, detail: `Ligada como ${j?.resource?.name ?? "conta sem nome"}${j?.resource?.scheduling_url ? ` (${j.resource.scheduling_url})` : ""}.` };
+  },
+
+  async googleDrive() {
+    let key: { client_email?: string; private_key?: string };
+    try {
+      key = JSON.parse(env("GOOGLE_SERVICE_ACCOUNT_JSON"));
+    } catch {
+      return { ok: false, detail: "GOOGLE_SERVICE_ACCOUNT_JSON não é um JSON válido: cole o ficheiro da chave inteiro." };
+    }
+    if (!key.client_email || !key.private_key) return { ok: false, detail: "A chave JSON não tem client_email e private_key." };
+    const now = Math.floor(Date.now() / 1000);
+    let assertion: string;
+    try {
+      assertion = await signRs256Jwt(
+        { iss: key.client_email, scope: "https://www.googleapis.com/auth/drive", aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600 },
+        key.private_key,
+      );
+    } catch (e) {
+      return { ok: false, detail: `Não foi possível assinar com a chave privada: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    const t = await call("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
+    });
+    if (!t.ok) return refused("A Google", t);
+    const { access_token } = (await t.json()) as { access_token: string };
+    /* about proves the key; the drive proves the account is a member of it. */
+    const d = await call(`https://www.googleapis.com/drive/v3/drives/${encodeURIComponent(env("GOOGLE_DRIVE_SHARED_DRIVE_ID"))}?fields=name`, {
+      headers: { Authorization: `Bearer ${access_token}` },
+    });
+    if (d.status === 404) return { ok: false, detail: `A service account (${key.client_email}) não é membro da Shared Drive, ou o id está errado.` };
+    if (!d.ok) return refused("O Google Drive", d);
+    const drive = (await d.json()) as { name?: string };
+    return { ok: true, detail: `Ligada à Shared Drive «${drive.name ?? "sem nome"}» como ${key.client_email}.` };
+  },
+
+  async docusign() {
+    const host = env("DOCUSIGN_ENVIRONMENT") === "production" ? "account.docusign.com" : "account-d.docusign.com";
+    const now = Math.floor(Date.now() / 1000);
+    let assertion: string;
+    try {
+      assertion = await signRs256Jwt(
+        { iss: env("DOCUSIGN_INTEGRATION_KEY"), sub: env("DOCUSIGN_USER_ID"), aud: host, scope: "signature impersonation", iat: now, exp: now + 3600 },
+        env("DOCUSIGN_PRIVATE_KEY"),
+      );
+    } catch (e) {
+      return { ok: false, detail: `Não foi possível assinar com a chave privada: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    const t = await call(`https://${host}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
+    });
+    if (!t.ok) {
+      const body = await t.text().catch(() => "");
+      if (body.includes("consent_required")) {
+        return { ok: false, detail: "Falta dar o consentimento à aplicação, uma vez, com a conta que envia (ver o guia do DocuSign)." };
+      }
+      return { ok: false, detail: `O DocuSign recusou o token (${t.status}). Resposta: «${reasonOf(body)}».` };
+    }
+    const { access_token } = (await t.json()) as { access_token: string };
+    const u = await call(`https://${host}/oauth/userinfo`, { headers: { Authorization: `Bearer ${access_token}` } });
+    if (!u.ok) return refused("O DocuSign", u);
+    const info = (await u.json()) as { accounts?: { account_name?: string; is_default?: boolean }[] };
+    const account = info.accounts?.find((a) => a.is_default) ?? info.accounts?.[0];
+    return { ok: true, detail: `Ligada à conta «${account?.account_name ?? "sem nome"}» (${host.startsWith("account-d") ? "demo" : "produção"}).` };
+  },
+
+  async evolution() {
+    const base = env("EVOLUTION_API_URL").replace(/\/$/, "");
+    const r = await call(`${base}/instance/connectionState/${encodeURIComponent(env("EVOLUTION_INSTANCE"))}`, {
+      headers: { apikey: env("EVOLUTION_API_KEY") },
+    });
+    if (!r.ok) return refused("A Evolution API", r);
+    const j = (await r.json().catch(() => null)) as { instance?: { state?: string } } | null;
+    const state = j?.instance?.state;
+    if (state === "open") return { ok: true, detail: "Ligada; o WhatsApp está ligado." };
+    return { ok: false, detail: `O WhatsApp está desligado (estado: ${state ?? "desconhecido"}): é preciso ler o código QR outra vez na Evolution.` };
+  },
+
+  async resend() {
+    const r = await call("https://api.resend.com/domains", {
+      headers: { Authorization: `Bearer ${env("RESEND_API_KEY")}`, "User-Agent": "luxmotion-convex" },
+    });
+    if (r.status === 401) {
+      const body = await r.text().catch(() => "");
+      /* A sending-only key can't list domains: it may still send fine. */
+      if (body.includes("restricted_api_key")) return { ok: true, detail: "A chave só tem acesso de envio: envia, mas o domínio não se confirma daqui." };
+      return { ok: false, detail: `O Resend recusou a chave (401). Resposta: «${reasonOf(body)}».` };
+    }
+    if (!r.ok) return refused("O Resend", r);
+    const j = (await r.json()) as { data?: { name: string; status: string }[] };
+    const from = env("RESEND_FROM");
+    const fromDomain = from.match(/@([^>\s]+)/)?.[1]?.toLowerCase();
+    const domain = j.data?.find((d) => d.name.toLowerCase() === fromDomain);
+    if (!fromDomain) return { ok: false, detail: "RESEND_FROM não tem um endereço de email." };
+    if (!domain) return { ok: false, detail: `O domínio do remetente (${fromDomain}) não está no Resend.` };
+    if (domain.status !== "verified") return { ok: false, detail: `O domínio ${fromDomain} está «${domain.status}» no Resend, não verificado.` };
+    return { ok: true, detail: `Ligada; envia como ${from}.` };
+  },
+};
+
+async function checkVendor(vendor: IntegrationVendor): Promise<{ vendor: VendorKey; ok: boolean; detail: string; durationMs: number } | null> {
+  const run = CHECKS[vendor.key];
+  if (vendor.parked || !run || missingEnv(vendor).length > 0) return null;
+  const start = Date.now();
+  try {
+    const r = await run();
+    return { vendor: vendor.key, ...r, detail: r.detail.slice(0, 400), durationMs: Date.now() - start };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    const detail = message.includes("timed out") || message.includes("aborted") ? "Não respondeu em 15 segundos." : `Falhou: ${message}`;
+    return { vendor: vendor.key, ok: false, detail: detail.slice(0, 400), durationMs: Date.now() - start };
+  }
+}
+
+async function checkAll(only?: VendorKey) {
+  const results = await Promise.all(VENDORS.filter((x) => !only || x.key === only).map(checkVendor));
+  return results.filter((r) => r !== null);
+}
+
+/* Daily (crons.ts). A vendor that stops working goes to the bell. */
+export const runChecks = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const results = await checkAll();
+    await ctx.runMutation(internal.integrations.recordChecks, { results, notify: true });
+    return { checked: results.length, failed: results.filter((r) => !r.ok).length };
+  },
+});
+
+/* «Verificar agora» in the panel: one vendor or all. */
+export const checkNow = action({
+  args: { vendor: v.optional(v.string()) },
+  handler: async (ctx, { vendor }) => {
+    await exigirAdminAccao(ctx, "integracoes", "ver");
+    if (vendor !== undefined && !isVendorKey(vendor)) return { checked: 0 };
+    const results = await checkAll(vendor);
+    await ctx.runMutation(internal.integrations.recordChecks, { results, notify: false });
+    return { checked: results.length };
+  },
+});

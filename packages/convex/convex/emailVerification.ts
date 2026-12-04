@@ -2,11 +2,10 @@ import { v } from "convex/values";
 import { action } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { internal } from "./_generated/api";
+import { sendEmail } from "./lib/resend";
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
-const RESEND_ENDPOINT = "https://api.resend.com/emails";
-const DEFAULT_FROM = "LuxMotion <onboarding@resend.dev>";
 
 function normalizeEmail(email: string) {
   return email.trim().toLowerCase();
@@ -53,37 +52,23 @@ export const send = action({
       expiresAt,
     });
 
-    const apiKey = process.env.RESEND_API_KEY;
-    if (!apiKey) {
-      throw new Error("email_not_configured");
-    }
-
-    const response = await fetch(RESEND_ENDPOINT, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: process.env.RESEND_FROM ?? DEFAULT_FROM,
-        to: [normalized],
-        subject: "LuxMotion — Verification code",
-        html: `
+    const sent = await sendEmail({
+      to: [normalized],
+      subject: "LuxMotion — Verification code",
+      html: `
           <div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#1c1b18">
             <p style="font-size:14px;color:#696969;margin:0 0 16px">Your LuxMotion verification code is:</p>
             <p style="font-size:34px;font-weight:700;letter-spacing:8px;color:#9a7535;margin:0 0 16px">${code}</p>
             <p style="font-size:13px;color:#999;margin:0">This code expires in 10 minutes. If you didn't request it, you can ignore this email.</p>
           </div>
         `,
-      }),
     });
-
-    if (!response.ok) {
+    if (!sent.ok && sent.reason === "noKey") throw new Error("email_not_configured");
+    if (!sent.ok) {
       // Surface the real Resend rejection in the Convex logs — the client only
       // gets a generic reason, so this is the only place to see WHY it failed
       // (unverified sending domain, bad API key, rate limit, etc.).
-      const detail = await response.text().catch(() => "");
-      console.error(`Resend send failed (${response.status}): ${detail}`);
+      console.error(`Resend send failed: ${sent.message}`);
       throw new Error("send_failed");
     }
 
