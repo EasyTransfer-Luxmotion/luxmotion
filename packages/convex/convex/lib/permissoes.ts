@@ -168,6 +168,11 @@ export const CAPACIDADES = [
     titulo: "Ver documentos pessoais",
     ajuda: "Cartas de condução, seguros e comprovativos bancários das candidaturas.",
   },
+  {
+    chave: "mensagens",
+    titulo: "Enviar emails e WhatsApp",
+    ajuda: "Escrever a clientes, candidatos e motoristas a partir do back-office (pelo Resend e pelo WhatsApp). Sem isto, abre o email e o WhatsApp do próprio computador.",
+  },
 ] as const;
 
 export type Capacidade = (typeof CAPACIDADES)[number]["chave"];

@@ -138,8 +138,8 @@ export const VENDORS: readonly IntegrationVendor[] = [
     area: "mensagens",
     name: "WhatsApp",
     purpose: "Conversas de WhatsApp no back-office.",
-    where: ["«Abrir conversa» em todo o back-office", "Mensagens ao motorista", "Mensagens novas no sininho"],
-    notes: ["Pela Evolution API (não oficial): usar um número dedicado.", "Fixar a versão 2.3.x."],
+    where: ["«WhatsApp» abre a conversa", "Mensagens ao motorista", "Conversas novas no sininho"],
+    notes: ["Pela Evolution API (não oficial): usar um número dedicado.", "Fixar a versão 2.3.x.", "O webhook regista-se aqui."],
     env: [
       { name: "EVOLUTION_API_URL", label: "Endereço do servidor" },
       { name: "EVOLUTION_API_KEY", label: "Chave da API" },
@@ -166,8 +166,8 @@ export const VENDORS: readonly IntegrationVendor[] = [
     area: "email",
     name: "Resend",
     purpose: "Emails do back-office e campanhas.",
-    where: ["Avisos à equipa (hoje)", "«Escrever» com modelos", "Campanhas aos Contactos"],
-    notes: ["A verificação pede uma chave com acesso total."],
+    where: ["Avisos à equipa", "«Email» com modelos e anexos", "Documentos em falta às candidaturas"],
+    notes: ["A verificação pede uma chave com acesso total.", "No webhook: email.delivered, bounced, complained e opened."],
     env: [
       { name: "RESEND_API_KEY", label: "Chave da API" },
       { name: "RESEND_FROM", label: "Remetente" },

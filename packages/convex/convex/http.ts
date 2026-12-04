@@ -3,6 +3,7 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { constructStripeEvent, getUsedMethod } from "./stripe";
+import { stripSecrets } from "./lib/evolution";
 import { isVendorKey } from "./lib/integrations";
 import { eventTypeOf, externalIdOf, verifyWebhook } from "./lib/webhookSignatures";
 
@@ -863,7 +864,8 @@ http.route({
       vendor,
       externalId: await externalIdOf(vendor, request.headers, body),
       type: eventTypeOf(vendor, payload),
-      raw: body,
+      /* Evolution puts its instance key in every body. */
+      raw: vendor === "evolution" ? stripSecrets(body) : body,
     });
     return new Response(null, { status: 204 });
   }),

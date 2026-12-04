@@ -351,6 +351,7 @@ function atividadeParaEcra(ctx: QueryCtx) {
       em: a.em,
       reuniao: a.reuniao ?? null,
       externo: a.externo ? { ...externo, gravacaoUrl: gravacao ? await ctx.storage.getUrl(gravacao) : null } : null,
+      anexos: await Promise.all((a.anexos ?? []).map(async (f) => ({ nome: f.nome, url: await ctx.storage.getUrl(f.ficheiro) }))),
     };
   };
 }
@@ -389,6 +390,13 @@ export const paraLinkDeMarcacao = internalQuery({
     return { nome: n.pessoa.nome, email: n.pessoa.email ?? null };
   },
 });
+
+/* Who a card is about, for writing to them (emails.ts, whatsapp.ts): with
+   the same check as opening the card. */
+export async function cardForWriting(ctx: Ctx, id: Id<"negocios">) {
+  const { n } = await exigirNegocio(ctx, id, "ver");
+  return { n, nome: n.pessoa.nome, email: n.pessoa.email ?? null, telefone: n.pessoa.telefone ?? null };
+}
 
 export const negocio = query({
   args: { id: v.id("negocios") },
@@ -435,6 +443,25 @@ export const motoristas = query({
       if (o.motorista?.trim()) nomes.add(o.motorista.trim());
     }
     return [...nomes].sort((a, b) => a.localeCompare(b, "pt"));
+  },
+});
+
+/* The phone of the driver written on a booking, for «Enviar ao motorista»:
+   the driver is free text (funis.atribuirMotorista), so it is the approved
+   application with that name. Null when nobody by that name has one. */
+export const telefoneDoMotorista = query({
+  args: { nome: v.string() },
+  handler: async (ctx, { nome }) => {
+    await exigirAdmin(ctx, "reservas", "ver");
+    const alvo = nome.trim().toLocaleLowerCase("pt");
+    if (!alvo) return null;
+    /* Approved drivers only, by index: the table also holds every
+       application ever received. */
+    const aprovados = ctx.db.query("driverApplications").withIndex("by_status", (q) => q.eq("status", "approved"));
+    for await (const c of aprovados) {
+      if (c.fullName?.trim().toLocaleLowerCase("pt") === alvo) return c.whatsapp?.trim() || c.phone?.trim() || null;
+    }
+    return null;
   },
 });
 
@@ -697,6 +724,7 @@ export const apagar = mutation({
     for (const a of await ctx.db.query("negocioAtividades").withIndex("by_negocio", (q) => q.eq("negocioId", id)).collect()) {
       /* A call recording belongs to this card alone (cloudtalk.ts). */
       if (a.externo?.gravacao) await ctx.storage.delete(a.externo.gravacao);
+      for (const f of a.anexos ?? []) await ctx.storage.delete(f.ficheiro);
       await ctx.db.delete(a._id);
     }
     await ctx.db.delete(id);

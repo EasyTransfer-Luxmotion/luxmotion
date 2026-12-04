@@ -2,7 +2,8 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalQuery, query } from "./_generated/server";
 import { internalMutation } from "./functions";
-import { exigirAdmin } from "./lib/admin";
+import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
+import { resendConfigured } from "./lib/resend";
 import { attach, markEvent, vActivity } from "./lib/attach";
 import {
   INTEGRATION_AREAS,
@@ -154,6 +155,8 @@ export const recordEvent = internalMutation({
        most, and CloudTalk's reader downloads the recording. */
     if (a.vendor === "cloudtalk") await ctx.scheduler.runAfter(0, internal.cloudtalk.onEvent, { eventId: id });
     if (a.vendor === "calendly") await ctx.scheduler.runAfter(0, internal.calendly.onEvent, { eventId: id });
+    if (a.vendor === "resend") await ctx.scheduler.runAfter(0, internal.emails.onEvent, { eventId: id });
+    if (a.vendor === "evolution") await ctx.scheduler.runAfter(0, internal.whatsapp.onEvent, { eventId: id });
     return { duplicate: false, id };
   },
 });
@@ -196,8 +199,16 @@ export const available = query({
   args: {},
   handler: async (ctx) => {
     await exigirAdmin(ctx, undefined, "ver");
-    const on = (key: "cloudtalk" | "calendly") => missingEnv(vendorOf(key)).length === 0;
-    return { cloudtalk: on("cloudtalk"), calendly: on("calendly") };
+    const on = (key: "cloudtalk" | "calendly" | "evolution") => missingEnv(vendorOf(key)).length === 0;
+    /* Writing to customers from here is a capability of its own: without
+       it, «Email» and «WhatsApp» stay the computer's own. */
+    const mensagens = temCapacidade(await lerAcesso(ctx), "mensagens");
+    return {
+      cloudtalk: on("cloudtalk"),
+      calendly: on("calendly"),
+      email: mensagens && resendConfigured(),
+      whatsapp: mensagens && on("evolution"),
+    };
   },
 });
 

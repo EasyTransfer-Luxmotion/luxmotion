@@ -35,6 +35,7 @@ import type * as disponibilidade from "../disponibilidade.js";
 import type * as driverApplications from "../driverApplications.js";
 import type * as drivers from "../drivers.js";
 import type * as emailVerification from "../emailVerification.js";
+import type * as emails from "../emails.js";
 import type * as equipa from "../equipa.js";
 import type * as estatistica from "../estatistica.js";
 import type * as events from "../events.js";
@@ -71,6 +72,8 @@ import type * as lib_convites from "../lib/convites.js";
 import type * as lib_corporateExperienceTranslations from "../lib/corporateExperienceTranslations.js";
 import type * as lib_crmLink from "../lib/crmLink.js";
 import type * as lib_displayedReviewStats from "../lib/displayedReviewStats.js";
+import type * as lib_emailTemplates from "../lib/emailTemplates.js";
+import type * as lib_evolution from "../lib/evolution.js";
 import type * as lib_frota from "../lib/frota.js";
 import type * as lib_funilEntrada from "../lib/funilEntrada.js";
 import type * as lib_funilEstado from "../lib/funilEstado.js";
@@ -156,6 +159,7 @@ import type * as veiculos from "../veiculos.js";
 import type * as vigilancia from "../vigilancia.js";
 import type * as webhooks from "../webhooks.js";
 import type * as weddingQuoteSubmissions from "../weddingQuoteSubmissions.js";
+import type * as whatsapp from "../whatsapp.js";
 
 import type {
   ApiFromModules,
@@ -191,6 +195,7 @@ declare const fullApi: ApiFromModules<{
   driverApplications: typeof driverApplications;
   drivers: typeof drivers;
   emailVerification: typeof emailVerification;
+  emails: typeof emails;
   equipa: typeof equipa;
   estatistica: typeof estatistica;
   events: typeof events;
@@ -227,6 +232,8 @@ declare const fullApi: ApiFromModules<{
   "lib/corporateExperienceTranslations": typeof lib_corporateExperienceTranslations;
   "lib/crmLink": typeof lib_crmLink;
   "lib/displayedReviewStats": typeof lib_displayedReviewStats;
+  "lib/emailTemplates": typeof lib_emailTemplates;
+  "lib/evolution": typeof lib_evolution;
   "lib/frota": typeof lib_frota;
   "lib/funilEntrada": typeof lib_funilEntrada;
   "lib/funilEstado": typeof lib_funilEstado;
@@ -312,6 +319,7 @@ declare const fullApi: ApiFromModules<{
   vigilancia: typeof vigilancia;
   webhooks: typeof webhooks;
   weddingQuoteSubmissions: typeof weddingQuoteSubmissions;
+  whatsapp: typeof whatsapp;
 }>;
 
 /**

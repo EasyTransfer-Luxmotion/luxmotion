@@ -130,6 +130,16 @@ export async function verifyWebhook(vendor: VendorKey, secret: string, headers: 
 export async function externalIdOf(vendor: VendorKey, headers: Headers, body: string): Promise<string> {
   const svix = headers.get("svix-id");
   if ((vendor === "cloudtalk" || vendor === "resend") && svix) return svix;
+  /* Evolution: a message has WhatsApp's own id (a retry, or the same
+     message sent again, carries it); updates fall to the hash. */
+  if (vendor === "evolution") {
+    try {
+      const j = JSON.parse(body) as { event?: unknown; data?: { key?: { id?: unknown } } };
+      if (typeof j.event === "string" && /messages[._]upsert/i.test(j.event) && typeof j.data?.key?.id === "string") return `upsert:${j.data.key.id}`;
+    } catch {
+      /* the hash below */
+    }
+  }
   if (vendor === "calendly") {
     try {
       const j = JSON.parse(body) as { event?: unknown; payload?: { uri?: unknown } };

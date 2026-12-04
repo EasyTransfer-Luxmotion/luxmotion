@@ -928,7 +928,7 @@ const CARGOS_INICIAIS: { nome: string; descricao: string; permissoes: Partial<Re
       veiculos: "ver",
       avaliacoes: "ver",
     },
-    capacidades: ["valores"],
+    capacidades: ["valores", "mensagens"],
   },
   {
     nome: "Operação",
@@ -944,7 +944,7 @@ const CARGOS_INICIAIS: { nome: string; descricao: string; permissoes: Partial<Re
       eventos: "ver",
       parcerias: "ver",
     },
-    capacidades: ["pagamentos", "documentos"],
+    capacidades: ["pagamentos", "documentos", "mensagens"],
   },
   {
     nome: "Financeiro",

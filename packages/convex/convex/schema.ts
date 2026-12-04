@@ -23,6 +23,9 @@ const amadeusFlightInfoValidator = v.object({
   rawFlightData: v.optional(v.any()),
 });
 
+/* What Resend reports about an email sent from the back-office. */
+const vEstadoEmail = v.union(v.literal("enviado"), v.literal("entregue"), v.literal("aberto"), v.literal("atrasado"), v.literal("devolvido"), v.literal("spam"));
+
 export default defineSchema({
   orders: defineTable({
     orderNumber: v.optional(v.string()),
@@ -2318,8 +2321,17 @@ export default defineSchema({
            Convex storage (never the Bunny CDN: it is public). */
         direcao: v.optional(v.union(v.literal("entrada"), v.literal("saida"))),
         gravacao: v.optional(v.id("_storage")),
+        /* An email sent from here: what Resend's webhooks said since
+           (delivered, bounced, marked as spam, opened). */
+        estado: v.optional(vEstadoEmail),
+        /* WhatsApp: the day's messages with that person, one line per
+           day so the history isn't a chat log. */
+        mensagens: v.optional(v.number()),
       }),
     ),
+    /* Files sent with an email, kept in the Convex storage (they can be a
+       proposal with prices: never the public CDN). */
+    anexos: v.optional(v.array(v.object({ nome: v.string(), ficheiro: v.id("_storage") }))),
     /* Email de quem fez, ou "sistema" quando a lead chegou do site. */
     por: v.string(),
     texto: v.optional(v.string()),
@@ -2327,7 +2339,33 @@ export default defineSchema({
   })
     .index("by_negocio", ["negocioId", "em"])
     /* As reuniões de todos os cartões, para o calendário (funis.calendario). */
-    .index("by_tipo", ["tipo", "em"]),
+    .index("by_tipo", ["tipo", "em"])
+    /* A Resend delivery report finds the email it is about; a WhatsApp
+       message finds the day's line it adds to. */
+    .index("by_externo", ["externo.id"]),
+  /*
+   * WhatsApp (Evolution API), by phone number: what came in and what was
+   * sent, from here or from the phone itself. The conversation is per
+   * number, not per card; the card's history gets one line a day.
+   */
+  whatsappMensagens: defineTable({
+    telefone: v.string(),
+    direcao: v.union(v.literal("entrada"), v.literal("saida")),
+    tipo: v.union(v.literal("texto"), v.literal("imagem"), v.literal("audio"), v.literal("video"), v.literal("documento"), v.literal("outro")),
+    texto: v.string(),
+    em: v.number(),
+    /* WhatsApp's id of the message (key.id): the webhook repeats what was
+       sent from here, and retries. */
+    externalId: v.string(),
+    estado: v.optional(v.union(v.literal("enviada"), v.literal("entregue"), v.literal("lida"), v.literal("falhou"))),
+    /* The team member who sent it from the back-office; the name the
+       person has on WhatsApp, for one who isn't a contact yet. */
+    por: v.optional(v.string()),
+    nome: v.optional(v.string()),
+    contactoId: v.optional(v.id("contactos")),
+  })
+    .index("by_telefone", ["telefone", "em"])
+    .index("by_external", ["externalId"]),
   /*
    * Organizações e contactos (contactos.ts): a base do CRM. Antes cada
    * formulário, encomenda e cartão guardava a sua cópia do nome, email e

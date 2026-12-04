@@ -19,7 +19,21 @@ export type ResendEmail = {
   html: string;
   text?: string;
   replyTo?: string;
+  /* Who on the team is writing: "Ana Costa · LuxMotion" in the inbox,
+     with RESEND_FROM's address (the only verified one). */
+  fromName?: string;
+  attachments?: { filename: string; content: string /* base64 */ }[];
 };
+
+/* RESEND_FROM with another display name, same address. */
+export function senderWithName(from: string, name: string | undefined): string {
+  if (!name) return from;
+  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(from);
+  const brand = m?.[1]?.trim() || "LuxMotion";
+  const address = m?.[2] ?? from.trim();
+  const clean = name.replace(/["<>\r\n]/g, "").trim().slice(0, 60);
+  return clean ? `"${clean} · ${brand}" <${address}>` : from;
+}
 
 export type ResendResult =
   | { ok: true; id?: string }
@@ -45,14 +59,15 @@ export async function sendEmail(email: ResendEmail): Promise<ResendResult> {
         "User-Agent": "luxmotion-convex",
       },
       body: JSON.stringify({
-        from: process.env.RESEND_FROM ?? RESEND_DEFAULT_FROM,
+        from: senderWithName(process.env.RESEND_FROM ?? RESEND_DEFAULT_FROM, email.fromName),
         to: email.to,
         subject: email.subject,
         html: email.html,
         text: email.text,
         reply_to: email.replyTo,
+        attachments: email.attachments?.length ? email.attachments : undefined,
       }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(email.attachments?.length ? 60_000 : 20_000),
     });
     if (r.ok) {
       const body = (await r.json().catch(() => null)) as { id?: string } | null;
