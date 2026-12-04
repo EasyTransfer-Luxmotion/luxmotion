@@ -62,8 +62,12 @@ export const VENDORS: readonly IntegrationVendor[] = [
     area: "telefonia",
     name: "CloudTalk",
     purpose: "Chamadas com gravação e resumo no cartão.",
-    where: ["«Ligar» em todo o back-office", "Histórico do cartão e do contacto", "Chamadas perdidas no Início e no sininho"],
-    notes: ["API só no plano Essential.", "Transcrição pede o add-on Conversation Intelligence."],
+    where: ["«Ligar» em todo o back-office", "Histórico do cartão, com resumo e gravação", "Chamadas perdidas no sininho"],
+    notes: [
+      "Cada pessoa liga pelo agente com o seu email.",
+      "No webhook, subscrever só o call.completed.",
+      "API no plano Essential; resumo com o add-on Conversation Intelligence.",
+    ],
     env: [
       { name: "CLOUDTALK_API_KEY_ID", label: "API Key ID" },
       { name: "CLOUDTALK_API_KEY_SECRET", label: "API Key Secret" },
@@ -77,8 +81,8 @@ export const VENDORS: readonly IntegrationVendor[] = [
     area: "agenda",
     name: "Calendly",
     purpose: "Marcações que voltam sozinhas ao cartão.",
-    where: ["«Enviar link de marcação» nos Orçamentos, Parcerias e Candidaturas", "Calendário e Início"],
-    notes: ["Webhooks em todos os planos."],
+    where: ["«Link de marcação» nos cartões", "Calendário e Início, com o link da chamada"],
+    notes: ["O token tem de ser de um administrador.", "O webhook regista-se aqui, com o botão em baixo."],
     env: [
       { name: "CALENDLY_TOKEN", label: "Personal access token" },
       { name: "CALENDLY_WEBHOOK_SIGNING_KEY", label: "Chave do webhook", optional: true },
@@ -195,8 +199,9 @@ export function statusOf(
   return check.ok ? "ligada" : "erro";
 }
 
-/* Raw webhook bodies are kept for debugging, cut to this, and dropped after
+/* Raw webhook bodies are what each reader parses (a call with its
+   transcript runs to tens of KB), and are dropped after
    RAW_RETENTION_MS (integrations.purgeRaw): they carry names, phones and
    message text. */
-export const RAW_MAX_CHARS = 20_000;
+export const RAW_MAX_CHARS = 200_000;
 export const RAW_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;

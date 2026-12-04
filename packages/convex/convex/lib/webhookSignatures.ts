@@ -125,10 +125,19 @@ export async function verifyWebhook(vendor: VendorKey, secret: string, headers: 
   }
 }
 
-/* A stable id per delivery, so a retried webhook is stored once. */
+/* A stable id per delivery, so a retried webhook is stored once. Calendly
+   has no delivery id: its docs name the invitee and the event instead. */
 export async function externalIdOf(vendor: VendorKey, headers: Headers, body: string): Promise<string> {
   const svix = headers.get("svix-id");
   if ((vendor === "cloudtalk" || vendor === "resend") && svix) return svix;
+  if (vendor === "calendly") {
+    try {
+      const j = JSON.parse(body) as { event?: unknown; payload?: { uri?: unknown } };
+      if (typeof j.event === "string" && typeof j.payload?.uri === "string") return `${j.event}:${j.payload.uri}`;
+    } catch {
+      /* not JSON: the hash below */
+    }
+  }
   const digest = await crypto.subtle.digest("SHA-256", enc.encode(body));
   return `sha256:${toHex(digest)}`;
 }

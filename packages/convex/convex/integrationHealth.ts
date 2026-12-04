@@ -3,6 +3,7 @@ import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { exigirAdminAccao } from "./lib/adminAccao";
 import { signRs256Jwt } from "./lib/rsaJwt";
+import { CloudtalkError, listAgents } from "./lib/cloudtalk";
 import { isVendorKey, missingEnv, VENDORS, type IntegrationVendor, type VendorKey } from "./lib/integrations";
 
 /*
@@ -49,13 +50,18 @@ async function refused(vendor: string, r: Response): Promise<CheckResult> {
 }
 
 const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
+  /* The Classic API: it is the one «Ligar» and the recordings use, and the
+     agents it lists are who can call from the back-office. */
   async cloudtalk() {
-    const auth = btoa(`${env("CLOUDTALK_API_KEY_ID")}:${env("CLOUDTALK_API_KEY_SECRET")}`);
-    const r = await call("https://api.cloudtalk.io/v1/numbers?limit=5", { headers: { Authorization: `Basic ${auth}` } });
-    if (!r.ok) return refused("A CloudTalk", r);
-    const j = (await r.json().catch(() => null)) as { data?: unknown[]; responseData?: { data?: unknown[] } } | null;
-    const n = (j?.data ?? j?.responseData?.data ?? []).length;
-    return { ok: true, detail: n ? `Ligada; ${n === 5 ? "5 ou mais" : n} números na conta.` : "Ligada; a conta não tem números." };
+    let agents;
+    try {
+      agents = await listAgents();
+    } catch (e) {
+      if (e instanceof CloudtalkError) return refused("A CloudTalk", new Response(e.body, { status: e.status }));
+      throw e;
+    }
+    if (!agents.length) return { ok: false, detail: "Ligada, mas a conta não tem agentes com email." };
+    return { ok: true, detail: `Ligada; ${agents.length} ${agents.length === 1 ? "agente" : "agentes"} (${agents.filter((a) => a.status === "online").length} online agora).` };
   },
 
   async calendly() {

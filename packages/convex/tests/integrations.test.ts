@@ -17,10 +17,15 @@ const ident = { subject: ADMIN, issuer: "test", tokenIdentifier: `test|${ADMIN}`
 
 let t: ReturnType<typeof makeTest>;
 beforeEach(() => {
+  /* recordEvent schedules each vendor's reader: with real timers it would
+     run after the test, on a backend already gone. These tests attach by
+     hand; cloudtalkCalendly.test.ts runs the readers. */
+  vi.useFakeTimers();
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   t = makeTest();
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });

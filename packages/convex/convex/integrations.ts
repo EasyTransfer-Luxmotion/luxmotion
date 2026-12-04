@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import { internalQuery, query } from "./_generated/server";
 import { internalMutation } from "./functions";
 import { exigirAdmin } from "./lib/admin";
-import { matchCrm } from "./lib/crmLink";
+import { attach, markEvent, vActivity } from "./lib/attach";
 import {
   INTEGRATION_AREAS,
   isVendorKey,
@@ -150,74 +150,54 @@ export const recordEvent = internalMutation({
       status: "received",
       raw: a.raw.slice(0, RAW_MAX_CHARS),
     });
+    /* Read after the webhook has been answered: the vendors wait 15 s at
+       most, and CloudTalk's reader downloads the recording. */
+    if (a.vendor === "cloudtalk") await ctx.scheduler.runAfter(0, internal.cloudtalk.onEvent, { eventId: id });
+    if (a.vendor === "calendly") await ctx.scheduler.runAfter(0, internal.calendly.onEvent, { eventId: id });
     return { duplicate: false, id };
   },
 });
 
-/*
- * Puts what an integration brought in on the right card: the readers of each
- * vendor (CloudTalk calls, Calendly bookings, WhatsApp messages) call this
- * with the phone or email they got. No contact → "unmatched", to be linked
- * by hand in the panel; never guessed.
- */
+/* For the readers (and the tests): lib/attach.ts does the work. */
 export const attachEvent = internalMutation({
   args: {
     eventId: v.id("integrationEvents"),
+    negocioId: v.optional(v.string()),
     who: v.object({ phone: v.optional(v.string()), email: v.optional(v.string()) }),
-    activity: v.object({
-      tipo: v.union(
-        v.literal("chamada"),
-        v.literal("email"),
-        v.literal("mensagem"),
-        v.literal("documento"),
-        v.literal("assinatura"),
-        v.literal("fatura"),
-        v.literal("reuniao"),
-      ),
-      texto: v.optional(v.string()),
-      em: v.number(),
-      reuniao: v.optional(
-        v.object({
-          estado: v.union(v.literal("marcada"), v.literal("realizada"), v.literal("remarcada"), v.literal("falta")),
-          quando: v.number(),
-          fim: v.optional(v.number()),
-          link: v.optional(v.string()),
-          externalId: v.optional(v.string()),
-        }),
-      ),
-      externo: v.object({ vendor: v.string(), id: v.string(), url: v.optional(v.string()), duracaoS: v.optional(v.number()) }),
-    }),
+    activity: vActivity,
   },
-  handler: async (ctx, { eventId, who, activity }) => {
-    const event = await ctx.db.get(eventId);
-    if (!event) return { status: "missing" as const };
-    if (event.status === "linked") return { status: "linked" as const };
-    const match = await matchCrm(ctx, who);
-    if (!match.negocioId) {
-      await ctx.db.patch(eventId, { status: "unmatched", contactoId: match.contactoId ?? undefined });
-      return { status: "unmatched" as const };
-    }
-    await ctx.db.insert("negocioAtividades", {
-      negocioId: match.negocioId,
-      tipo: activity.tipo,
-      por: isVendorKey(event.vendor) ? vendorOf(event.vendor).name : event.vendor,
-      texto: activity.texto?.slice(0, 20_000),
-      reuniao: activity.reuniao,
-      externo: activity.externo,
-      em: activity.em,
-    });
-    /* Same rule as funis.registarReuniao: the last one registered decides. */
-    if (activity.reuniao) {
-      const r = activity.reuniao;
-      await ctx.db.patch(match.negocioId, {
-        atualizadoEm: Date.now(),
-        proximaReuniao: r.estado === "marcada" || r.estado === "remarcada" ? r.quando : undefined,
-      });
-    } else {
-      await ctx.db.patch(match.negocioId, { atualizadoEm: Date.now() });
-    }
-    await ctx.db.patch(eventId, { status: "linked", contactoId: match.contactoId ?? undefined, negocioId: match.negocioId });
-    return { status: "linked" as const, negocioId: match.negocioId };
+  handler: async (ctx, a) => {
+    const r = await attach(ctx, a);
+    return { status: r.status, negocioId: r.negocioId };
+  },
+});
+
+/* What each vendor's reader concluded about an event it doesn't keep. */
+export const markEventStatus = internalMutation({
+  args: { eventId: v.id("integrationEvents"), status: v.union(v.literal("ignored"), v.literal("failed")), error: v.optional(v.string()) },
+  handler: async (ctx, { eventId, status, error }) => markEvent(ctx, eventId, status, error),
+});
+
+/* The raw body of one event, for its vendor's reader. */
+export const eventBody = internalQuery({
+  args: { eventId: v.id("integrationEvents") },
+  handler: async (ctx, { eventId }) => {
+    const e = await ctx.db.get(eventId);
+    return e ? { vendor: e.vendor, type: e.type, raw: e.raw ?? null, status: e.status } : null;
+  },
+});
+
+/*
+ * Which integrations the screens can use here: «Ligar» calls through
+ * CloudTalk and cards offer a Calendly link only where the variables are
+ * set; elsewhere (development, staging) the plain tel: link stays.
+ */
+export const available = query({
+  args: {},
+  handler: async (ctx) => {
+    await exigirAdmin(ctx, undefined, "ver");
+    const on = (key: "cloudtalk" | "calendly") => missingEnv(vendorOf(key)).length === 0;
+    return { cloudtalk: on("cloudtalk"), calendly: on("calendly") };
   },
 });
 

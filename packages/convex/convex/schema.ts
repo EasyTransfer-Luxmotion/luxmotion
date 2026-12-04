@@ -2291,16 +2291,19 @@ export default defineSchema({
       v.literal("assinatura"),
       v.literal("fatura"),
     ),
-    /* Uma reunião: marcada, realizada, remarcada ou falta, e para quando. */
+    /* Uma reunião: marcada, realizada, remarcada, falta ou cancelada, e
+       para quando. Cancelada só vem do Calendly: quem cancela é o cliente. */
     reuniao: v.optional(
       v.object({
-        estado: v.union(v.literal("marcada"), v.literal("realizada"), v.literal("remarcada"), v.literal("falta")),
+        estado: v.union(v.literal("marcada"), v.literal("realizada"), v.literal("remarcada"), v.literal("falta"), v.literal("cancelada")),
         quando: v.number(),
-        /* A meeting booked through Calendly: when it ends, the video link
-           and the Calendly event, so a cancellation finds it. */
+        /* A meeting booked through Calendly: when it ends, the video link,
+           the Calendly event (so a cancellation finds it) and the page where
+           it is rescheduled. */
         fim: v.optional(v.number()),
         link: v.optional(v.string()),
         externalId: v.optional(v.string()),
+        remarcarUrl: v.optional(v.string()),
       }),
     ),
     /* What an integration brought in: which vendor, its id there, and a link
@@ -2311,6 +2314,10 @@ export default defineSchema({
         id: v.string(),
         url: v.optional(v.string()),
         duracaoS: v.optional(v.number()),
+        /* A call: received or made, and the recording, copied to the
+           Convex storage (never the Bunny CDN: it is public). */
+        direcao: v.optional(v.union(v.literal("entrada"), v.literal("saida"))),
+        gravacao: v.optional(v.id("_storage")),
       }),
     ),
     /* Email de quem fez, ou "sistema" quando a lead chegou do site. */

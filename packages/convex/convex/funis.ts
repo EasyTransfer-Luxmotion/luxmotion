@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { boardFiltersActive, lisbonToday, matchesBoardFilters, periodStart, vBoardFilters } from "./lib/boardFilters";
 import { pageArgs, pageOf } from "./lib/list";
-import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
@@ -337,6 +337,24 @@ export const fechados = query({
   },
 });
 
+/* An activity as the history shows it. A call's recording is in the
+   Convex storage: its address is made here, for someone who may see the
+   card, and never stored. */
+function atividadeParaEcra(ctx: QueryCtx) {
+  return async (a: Doc<"negocioAtividades">) => {
+    const { gravacao, ...externo } = a.externo ?? { vendor: "", id: "" };
+    return {
+      id: a._id,
+      tipo: a.tipo,
+      por: a.por,
+      texto: a.texto ?? null,
+      em: a.em,
+      reuniao: a.reuniao ?? null,
+      externo: a.externo ? { ...externo, gravacaoUrl: gravacao ? await ctx.storage.getUrl(gravacao) : null } : null,
+    };
+  };
+}
+
 async function lerNegocio(ctx: QueryCtx, id: Id<"negocios">) {
   const n0 = await ctx.db.get(id);
   if (!n0) return null;
@@ -358,9 +376,19 @@ async function lerNegocio(ctx: QueryCtx, id: Id<"negocios">) {
     contactoId: n.contactoId ?? null,
     organizacaoId: n.organizacaoId ?? null,
     atualizadoEm: n.atualizadoEm,
-    atividades: atividades.map((a) => ({ id: a._id, tipo: a.tipo, por: a.por, texto: a.texto ?? null, em: a.em, reuniao: a.reuniao ?? null, externo: a.externo ?? null })),
+    atividades: await Promise.all(atividades.map(atividadeParaEcra(ctx))),
   };
 }
+
+/* For calendly.createLink: may this person act on the card, and who is it
+   for (the link is prefilled with their name and email). */
+export const paraLinkDeMarcacao = internalQuery({
+  args: { id: v.id("negocios") },
+  handler: async (ctx, { id }) => {
+    const { n } = await exigirNegocio(ctx, id, "editar");
+    return { nome: n.pessoa.nome, email: n.pessoa.email ?? null };
+  },
+});
 
 export const negocio = query({
   args: { id: v.id("negocios") },
@@ -667,6 +695,8 @@ export const apagar = mutation({
   handler: async (ctx, { id }) => {
     await exigirNegocio(ctx, id, "editar", "apagar");
     for (const a of await ctx.db.query("negocioAtividades").withIndex("by_negocio", (q) => q.eq("negocioId", id)).collect()) {
+      /* A call recording belongs to this card alone (cloudtalk.ts). */
+      if (a.externo?.gravacao) await ctx.storage.delete(a.externo.gravacao);
       await ctx.db.delete(a._id);
     }
     await ctx.db.delete(id);
@@ -849,6 +879,8 @@ export const reunioes = query({
       linhas.push({
         id: n._id as string,
         quando: n.proximaReuniao,
+        fim: ultima?.reuniao?.fim ?? null,
+        link: ultima?.reuniao?.link ?? null,
         estado: ultima?.reuniao?.estado ?? "marcada",
         nota: ultima?.texto ?? null,
         por: ultima?.por ?? null,
@@ -915,21 +947,52 @@ export const calendario = query({
       .query("negocioAtividades")
       .withIndex("by_tipo", (q) => q.eq("tipo", "reuniao"))
       .collect();
-    type Ev = { id: string; negocioId: Id<"negocios">; quando: number; estado: "marcada" | "realizada" | "remarcada" | "falta"; nota: string | null; por: string };
+    type Ev = {
+      id: string;
+      negocioId: Id<"negocios">;
+      quando: number;
+      estado: Doc<"negocioAtividades">["reuniao"] extends infer R ? (R extends { estado: infer E } ? E : never) : never;
+      nota: string | null;
+      por: string;
+      /* From Calendly: the real end, the call link, its id and where the
+         client reschedules. */
+      fim: number | null;
+      link: string | null;
+      externalId: string | null;
+      remarcarUrl: string | null;
+    };
     const porNegocio = new Map<string, Ev[]>();
     for (const a of registos) {
       if (!a.reuniao) continue;
       const lista = porNegocio.get(a.negocioId) ?? [];
-      const aberta = [...lista].reverse().find((e) => e.estado === "marcada" || e.estado === "remarcada");
-      const { estado, quando } = a.reuniao;
+      const r = a.reuniao;
+      const abertas = lista.filter((e) => e.estado === "marcada" || e.estado === "remarcada");
+      /* Calendly may have two bookings open on one card: a cancellation or
+         a reschedule goes to the one it names. */
+      const aberta = (r.externalId ? abertas.find((e) => e.externalId === r.externalId) : undefined) ?? abertas[abertas.length - 1];
       const nota = a.texto ?? null;
-      if (estado === "marcada" || !aberta) lista.push({ id: a._id, negocioId: a.negocioId, quando, estado, nota, por: a.por });
-      else Object.assign(aberta, { quando, estado, nota: nota ?? aberta.nota, por: a.por });
+      const externo = { fim: r.fim ?? null, link: r.link ?? null, externalId: r.externalId ?? null, remarcarUrl: r.remarcarUrl ?? null };
+      if (r.estado === "cancelada") {
+        if (aberta) aberta.estado = "cancelada";
+      } else if (r.estado === "marcada" || !aberta) {
+        lista.push({ id: a._id, negocioId: a.negocioId, quando: r.quando, estado: r.estado, nota, por: a.por, ...externo });
+      } else {
+        Object.assign(aberta, {
+          quando: r.quando,
+          estado: r.estado,
+          nota: nota ?? aberta.nota,
+          por: a.por,
+          /* «Realizada» by hand keeps the link and end Calendly gave it. */
+          ...(r.estado === "remarcada" ? externo : {}),
+        });
+      }
       porNegocio.set(a.negocioId, lista);
     }
     const linhas = [];
     for (const [negocioId, eventos] of porNegocio) {
-      const dentro = eventos.filter((e) => e.quando >= de && e.quando <= ate);
+      /* A cancelled meeting won't happen: off the calendar (the card's
+         history still says it was booked and cancelled). */
+      const dentro = eventos.filter((e) => e.estado !== "cancelada" && e.quando >= de && e.quando <= ate);
       if (!dentro.length) continue;
       const n = await ctx.db.get(negocioId as Id<"negocios">);
       if (!n || n.arquivadoEm) continue;
@@ -943,6 +1006,9 @@ export const calendario = query({
           id: e.id,
           negocioId: n._id as string,
           quando: e.quando,
+          fim: e.fim,
+          link: e.link,
+          remarcarUrl: e.remarcarUrl,
           estado: e.estado,
           nota: e.nota,
           por: e.por,
