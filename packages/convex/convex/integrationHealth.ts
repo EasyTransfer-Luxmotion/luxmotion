@@ -4,6 +4,7 @@ import { internal } from "./_generated/api";
 import { exigirAdminAccao } from "./lib/adminAccao";
 import { signRs256Jwt } from "./lib/rsaJwt";
 import { CloudtalkError, listAgents } from "./lib/cloudtalk";
+import { checkConnection as checkMoloni } from "./lib/moloniOn";
 import { isVendorKey, missingEnv, VENDORS, type IntegrationVendor, type VendorKey } from "./lib/integrations";
 
 /*
@@ -136,6 +137,11 @@ const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
     const info = (await u.json()) as { accounts?: { account_name?: string; is_default?: boolean }[] };
     const account = info.accounts?.find((a) => a.is_default) ?? info.accounts?.[0];
     return { ok: true, detail: `Ligada à conta «${account?.account_name ?? "sem nome"}» (${host.startsWith("account-d") ? "demo" : "produção"}).` };
+  },
+
+  /* The company, and that it has a series to invoice in. */
+  async moloni() {
+    return checkMoloni();
   },
 
   async evolution() {

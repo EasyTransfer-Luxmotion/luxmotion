@@ -948,9 +948,9 @@ const CARGOS_INICIAIS: { nome: string; descricao: string; permissoes: Partial<Re
   },
   {
     nome: "Financeiro",
-    descricao: "Vê as Finanças, as reservas, os pagamentos e as parcerias. Não altera nada.",
+    descricao: "Vê as Finanças, as reservas, os pagamentos e as parcerias, e emite faturas e notas de crédito. Não altera mais nada.",
     permissoes: { financas: "ver", reservas: "ver", parcerias: "ver", contactos: "ver", definicoes: "ver" },
-    capacidades: ["valores"],
+    capacidades: ["valores", "faturar"],
   },
 ];
 

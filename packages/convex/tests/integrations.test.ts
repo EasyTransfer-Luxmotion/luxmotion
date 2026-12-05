@@ -177,7 +177,8 @@ describe("putting an event on a card", () => {
 
 describe("panel and health checks", () => {
   test("statuses: parked, missing variables, not checked, ok, failing", () => {
-    expect(statusOf(vendorOf("moloni"), null)).toBe("parada");
+    expect(statusOf(vendorOf("instagram"), null)).toBe("parada");
+    expect(statusOf(vendorOf("moloni"), null)).toBe("porConfigurar");
     expect(statusOf(vendorOf("calendly"), null)).toBe("porConfigurar");
     vi.stubEnv("CALENDLY_TOKEN", "x");
     expect(statusOf(vendorOf("calendly"), null)).toBe("porVerificar");

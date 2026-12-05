@@ -1,6 +1,7 @@
 import { Triggers } from "convex-helpers/server/triggers";
 import { onCardChange, onContactChange, onOrderForContacts, onOrgChange } from "./contactFacts";
 import { sincronizarCandidatura } from "./candidaturasContactos";
+import { onOrderPaid } from "./invoicing";
 import type { DataModel } from "../_generated/dataModel";
 import { LEAD_TABLES, requestSearchText, searchTextOf, syncLeadFacts, syncAddonFacts, syncNewsletterFacts, syncOrderFacts } from "./orderFacts";
 
@@ -26,6 +27,8 @@ triggers.register("orders", async (ctx, change) => {
   if (related) await syncOrderFacts(ctx, related);
   /* The client's and organisation's numbers (lib/contactFacts.ts). */
   await onOrderForContacts(ctx, [change.oldDoc, o, related ? await ctx.db.get(related) : null]);
+  /* Paid: its invoice-receipt is queued (lib/invoicing.ts). */
+  await onOrderPaid(ctx, change.oldDoc, o);
 });
 
 triggers.register("contactos", async (ctx, change) => {

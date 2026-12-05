@@ -159,6 +159,11 @@ export const CAPACIDADES = [
     ajuda: "Marcar uma reserva como paga (dinheiro, transferência) e reenviar o aviso à operação.",
   },
   {
+    chave: "faturar",
+    titulo: "Emitir faturas",
+    ajuda: "Emitir à mão a fatura-recibo de uma reserva paga e a nota de crédito de uma cancelada, no Moloni ON. As faturas dos pagamentos saem sozinhas.",
+  },
+  {
     chave: "apagar",
     titulo: "Apagar registos",
     ajuda: "Apagar tours, eventos, pedidos, candidaturas, artigos, parcerias… Sem isto, edita mas não apaga.",

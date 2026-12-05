@@ -193,6 +193,9 @@ export default defineSchema({
     customerEmail: v.optional(v.string()),
     customerPhone: v.optional(v.string()),
     customerNif: v.optional(v.string()),
+    /* The name on the invoice when it is not the person's: the company of a
+       quote converted into bookings (funis.converterEmReservas). */
+    customerBillingName: v.optional(v.string()),
     bookedForAnotherPerson: v.optional(v.boolean()),
     passengerName: v.optional(v.string()),
     passengerEmail: v.optional(v.string()),
@@ -2233,6 +2236,39 @@ export default defineSchema({
     .index("by_organizacao", ["organizacaoId"]),
 
   /* O histórico de cada cartão: criado, mudou de etapa, notas, editado. */
+  /* Moloni ON documents (invoicing.ts): the invoice-receipt of each payment
+     and the credit notes that undo it. One payment, one invoice: the row
+     hangs on the order the payment was made on (the outbound of a round
+     trip, the transfer of experiences bought with it), and by_order finds it
+     before a second is made. */
+  invoices: defineTable({
+    orderId: v.id("orders"),
+    kind: v.union(v.literal("invoiceReceipt"), v.literal("creditNote")),
+    status: v.union(v.literal("pending"), v.literal("issued"), v.literal("failed")),
+    /* Made by the payment itself, or asked for in the back-office (by). */
+    automatic: v.boolean(),
+    by: v.optional(v.string()),
+    attempts: v.number(),
+    error: v.optional(v.string()),
+    /* Moloni's: the document, its number («FR A/12») and total, and the
+       customer it went to. */
+    documentId: v.optional(v.number()),
+    number: v.optional(v.string()),
+    total: v.optional(v.number()),
+    moloniCustomerId: v.optional(v.number()),
+    /* A credit note: the invoice it undoes, and why. */
+    invoiceId: v.optional(v.id("invoices")),
+    reason: v.optional(v.string()),
+    emailedTo: v.optional(v.string()),
+    emailedAt: v.optional(v.number()),
+    emailError: v.optional(v.string()),
+    createdAt: v.number(),
+    issuedAt: v.optional(v.number()),
+  })
+    .index("by_order", ["orderId", "kind"])
+    .index("by_status", ["status", "createdAt"])
+    .index("by_invoice", ["invoiceId"]),
+
   /* The last health check of each integration (integrationHealth.ts): one
      row per vendor, replaced each time. */
   integrationChecks: defineTable({

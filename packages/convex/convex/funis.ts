@@ -128,6 +128,9 @@ async function filtraveis(ctx: QueryCtx, n: Doc<"negocios">) {
     /* A booking created from a quote and not yet paid (spec 3.2: it must
        stand out in Operação). Cash is paid on the day: not flagged. */
     porPagar: false,
+    /* Paid, and its invoice-receipt failed (invoicing.ts): stands out on
+       the board until someone issues it. */
+    semFatura: false,
   };
   if (!n.origemId) return { ...base, ...vazio, tipoServico: tipoDoPedido(n) };
   if (n.origem === "orders") {
@@ -145,6 +148,14 @@ async function filtraveis(ctx: QueryCtx, n: Doc<"negocios">) {
       tipoServico: o ? await tipoDaEncomenda(ctx, o) : null,
       atraso: n.fechadoEm ? 0 : diasDeAtraso(viagem, lisbonToday()),
       porPagar: Boolean(o && o.paymentStatus !== "completed" && o.paymentMethod !== "cash" && o.status !== "cancelled"),
+      semFatura: Boolean(
+        o &&
+          o.paymentStatus === "completed" &&
+          (await ctx.db
+            .query("invoices")
+            .withIndex("by_order", (q) => q.eq("orderId", o._id).eq("kind", "invoiceReceipt"))
+            .collect()).some((r) => r.status === "failed"),
+      ),
     };
   }
   /* Pedidos e candidaturas: o parceiro por onde chegou e, nas candidaturas,
@@ -1222,6 +1233,16 @@ export const converterEmReservas = mutation({
     const origemId = n.origemId ? ctx.db.normalizeId(n.origem as "contactSubmissions", n.origemId) : null;
     const pedido = (origemId ? await ctx.db.get(origemId) : null) as { partnershipId?: Id<"partnerships">; partnershipName?: string } | null;
     const reservasFunil = await funilPorChave(ctx, "reservas");
+    /* Who the invoice goes to (invoicing.ts): the company, with its NIF,
+       when the quote has one; otherwise the person's. */
+    const org = n.organizacaoId ? await ctx.db.get(n.organizacaoId) : null;
+    const pessoa = n.contactoId ? await ctx.db.get(n.contactoId) : null;
+    const nifDaEmpresa = org?.nif?.trim();
+    const faturacao = nifDaEmpresa
+      ? { customerNif: nifDaEmpresa, customerBillingName: org!.nome }
+      : pessoa?.nif?.trim()
+        ? { customerNif: pessoa.nif.trim() }
+        : {};
 
     const ja = await ctx.db
       .query("orders")
@@ -1249,6 +1270,7 @@ export const converterEmReservas = mutation({
         customerName: n.pessoa.nome,
         customerEmail: n.pessoa.email,
         customerPhone: n.pessoa.telefone,
+        ...faturacao,
         partnershipId: pedido?.partnershipId,
         partnershipName: pedido?.partnershipName ?? "Easy Transfer",
         contactoId: n.contactoId,
