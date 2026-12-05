@@ -2777,6 +2777,12 @@
     "exploreJournal": "Explore the Journal",
     "backToHomepage": "BACK TO HOMEPAGE"
   },
+  "partnerUnpublished": {
+    "eyebrow": "Not available right now",
+    "titleMain": "Page not",
+    "titleAccent": "published",
+    "description": "The {name} page isn't published at the moment. In the meantime, you can book your transfer on our website."
+  },
   "aboutPage": {
     "hero": {
       "imageAlt": "Easy Transfer team",

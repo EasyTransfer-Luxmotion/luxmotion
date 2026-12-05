@@ -2692,6 +2692,12 @@
     "exploreJournal": "Journal entdecken",
     "backToHomepage": "ZURÜCK ZUR STARTSEITE"
   },
+  "partnerUnpublished": {
+    "eyebrow": "Derzeit nicht verfügbar",
+    "titleMain": "Seite nicht",
+    "titleAccent": "veröffentlicht",
+    "description": "Die Seite von {name} ist derzeit nicht veröffentlicht. Sie können Ihren Transfer inzwischen auf unserer Website buchen."
+  },
   "aboutPage": {
     "hero": {
       "imageAlt": "Easy Transfer Team",

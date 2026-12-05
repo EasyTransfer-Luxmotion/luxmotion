@@ -10,6 +10,9 @@ import { createNoIndexMetadata, createPageMetadata } from "@/lib/seo";
 import { buildBreadcrumbSchema, buildServiceSchema } from "@/lib/structured-data";
 import { resolvePartnershipLandingTemplate } from "@/lib/partnership-landing-templates";
 import { decodeReferralSlug } from "@/lib/partnership-slug";
+import { Header } from "@/components/new-landing-page/header";
+import { Footer } from "@/components/new-landing-page/footer";
+import { NotFoundContent } from "@/components/not-found-content";
 
 export default async function ReferralLandingPage({
   params,
@@ -24,13 +27,24 @@ export default async function ReferralLandingPage({
     slug: referral,
   });
 
-  if (!partnership || partnership.status === "inactive") {
+  if (!partnership) {
     notFound();
   }
   /* Um endereço antigo da parceria: o "kiss&tell" passou a "kiss-tell" e os
      links já impressos continuam a dar lá (lib/parceriaPorSlug.ts no Convex). */
   if (partnership.slug !== referral) {
     permanentRedirect(`/${locale}/${encodeURIComponent(partnership.slug)}`);
+  }
+  /* Not on the site (a draft, or taken down): its own screen, not the 404,
+     and no referral cookie. Still noindex (generateMetadata). */
+  if (partnership.status === "inactive") {
+    return (
+      <div className="min-h-screen bg-[#0D0D0D] flex flex-col">
+        <Header variant="light" />
+        <NotFoundContent unpublished={{ name: partnership.name, logoUrl: partnership.logoUrl }} />
+        <Footer />
+      </div>
+    );
   }
 
   const seoTitle =

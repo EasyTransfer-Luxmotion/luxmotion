@@ -2776,6 +2776,12 @@
     "exploreJournal": "Explorar o Journal",
     "backToHomepage": "VOLTAR À PÁGINA INICIAL"
   },
+  "partnerUnpublished": {
+    "eyebrow": "Indisponível de momento",
+    "titleMain": "Página não",
+    "titleAccent": "publicada",
+    "description": "A página de {name} não está publicada de momento. Entretanto, pode reservar o seu transfer no nosso site."
+  },
   "aboutPage": {
     "hero": {
       "imageAlt": "Equipa Easy Transfer",

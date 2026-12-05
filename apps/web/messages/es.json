@@ -2611,6 +2611,12 @@
     "exploreJournal": "Explorar el Journal",
     "backToHomepage": "VOLVER A INICIO"
   },
+  "partnerUnpublished": {
+    "eyebrow": "No disponible por ahora",
+    "titleMain": "Página no",
+    "titleAccent": "publicada",
+    "description": "La página de {name} no está publicada en este momento. Mientras tanto, puede reservar su traslado en nuestra web."
+  },
   "aboutPage": {
     "hero": {
       "imageAlt": "Equipo Easy Transfer",

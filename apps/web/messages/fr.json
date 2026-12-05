@@ -2595,6 +2595,12 @@
     "exploreJournal": "Explorer le Journal",
     "backToHomepage": "RETOUR À L'ACCUEIL"
   },
+  "partnerUnpublished": {
+    "eyebrow": "Indisponible pour le moment",
+    "titleMain": "Page non",
+    "titleAccent": "publiée",
+    "description": "La page de {name} n'est pas publiée pour le moment. En attendant, vous pouvez réserver votre transfert sur notre site."
+  },
   "aboutPage": {
     "hero": {
       "imageAlt": "Équipe Easy Transfer",

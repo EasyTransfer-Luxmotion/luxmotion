@@ -2595,6 +2595,12 @@
     "exploreJournal": "Ontdek het Journal",
     "backToHomepage": "TERUG NAAR HOMEPAGINA"
   },
+  "partnerUnpublished": {
+    "eyebrow": "Momenteel niet beschikbaar",
+    "titleMain": "Pagina niet",
+    "titleAccent": "gepubliceerd",
+    "description": "De pagina van {name} is momenteel niet gepubliceerd. Intussen kunt u uw transfer op onze website boeken."
+  },
   "aboutPage": {
     "hero": {
       "imageAlt": "Easy Transfer team",
