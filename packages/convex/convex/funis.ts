@@ -12,7 +12,7 @@ import { colocarNoFunil, entrarNoFunil, entrarReservaNoFunil } from "./lib/funil
 import { aplicarEtapaNaOrigem } from "./lib/funilEstado";
 import { ativarCarteira } from "./contactos";
 import type { TabelaLead } from "./lib/pipedriveMapa";
-import { exigirDocumentosValidados, zona } from "./candidaturas";
+import { arquivarNoDrive, exigirDocumentosValidados, zona } from "./candidaturas";
 import { tipoDaEncomenda, tipoDoPedido } from "./lib/tipoServico";
 import { categoriasDe, estadoDaDocumentacao, type Documentacao, type Tabela } from "./lib/avaliacao";
 
@@ -398,6 +398,13 @@ export async function cardForWriting(ctx: Ctx, id: Id<"negocios">) {
   return { n, nome: n.pessoa.nome, email: n.pessoa.email ?? null, telefone: n.pessoa.telefone ?? null };
 }
 
+/* The same check as the card's own screens, for documentos.ts and
+   assinaturas.ts: the card's funnel and the module of its origin. */
+export async function cardAccess(ctx: Ctx, id: Id<"negocios">, nivel: Nivel, capacidade?: Capacidade) {
+  const { n, funil, acesso } = await exigirNegocio(ctx, id, nivel, capacidade);
+  return { n, funil, acesso };
+}
+
 export const negocio = query({
   args: { id: v.id("negocios") },
   handler: async (ctx, { id }) => lerNegocio(ctx, id),
@@ -520,6 +527,7 @@ export const mover = mutation({
     /* An application turns «Ativo» only with its documents validated (spec 5.5). */
     if (mudaEtapa && funil.chave === "candidaturas" && destino.tipo === "ganho" && n.origemId) {
       await exigirDocumentosValidados(ctx, n.origem as Tabela, n.origemId);
+      await arquivarNoDrive(ctx, n._id, quem(acesso));
     }
     if (mudaEtapa) await aplicarEtapaNaOrigem(ctx, n, funil.etapas, etapaId, quem(acesso));
     /* Onboarding concluído: a parceria ganha entra na Carteira (contactos.ts). */

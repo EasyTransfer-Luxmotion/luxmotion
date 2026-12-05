@@ -157,6 +157,7 @@ export const recordEvent = internalMutation({
     if (a.vendor === "calendly") await ctx.scheduler.runAfter(0, internal.calendly.onEvent, { eventId: id });
     if (a.vendor === "resend") await ctx.scheduler.runAfter(0, internal.emails.onEvent, { eventId: id });
     if (a.vendor === "evolution") await ctx.scheduler.runAfter(0, internal.whatsapp.onEvent, { eventId: id });
+    if (a.vendor === "docusign") await ctx.scheduler.runAfter(0, internal.assinaturas.onEvent, { eventId: id });
     return { duplicate: false, id };
   },
 });
@@ -199,7 +200,7 @@ export const available = query({
   args: {},
   handler: async (ctx) => {
     await exigirAdmin(ctx, undefined, "ver");
-    const on = (key: "cloudtalk" | "calendly" | "evolution") => missingEnv(vendorOf(key)).length === 0;
+    const on = (key: "cloudtalk" | "calendly" | "evolution" | "googleDrive" | "docusign") => missingEnv(vendorOf(key)).length === 0;
     /* Writing to customers from here is a capability of its own: without
        it, «Email» and «WhatsApp» stay the computer's own. */
     const mensagens = temCapacidade(await lerAcesso(ctx), "mensagens");
@@ -208,6 +209,8 @@ export const available = query({
       calendly: on("calendly"),
       email: mensagens && resendConfigured(),
       whatsapp: mensagens && on("evolution"),
+      drive: on("googleDrive"),
+      docusign: on("docusign"),
     };
   },
 });

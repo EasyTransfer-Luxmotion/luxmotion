@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -7,7 +8,10 @@ import { acertarCartaoDaOrigem } from "./lib/funilEstado";
 import { safeStorageDelete } from "./lib/storage";
 import { enfileirarLead } from "./lib/pipedriveFila";
 import { avisarPedido } from "./lib/avisoPedido";
+import { docusignConfigured } from "./lib/docusign";
+import { driveConfigured } from "./lib/googleDrive";
 import {
+  CONTRATO,
   DOCUMENTOS,
   configAvaliacao,
   documentosPorValidar,
@@ -237,6 +241,10 @@ export const mudarEstado = mutation({
     await ctx.db.patch(nid, { status: estado, reviewedAt: Date.now() });
     /* O cartão no quadro das Candidaturas acompanha (lib/funilEstado.ts). */
     await acertarCartaoDaOrigem(ctx, TABELA[tipo], id, estado, quem.email ?? "");
+    if (estado === "approved") {
+      const card = await cartaoDaCandidatura(ctx, TABELA[tipo], id);
+      if (card) await arquivarNoDrive(ctx, card._id, quem.email ?? "");
+    }
     return { estado, grupo: grupoDe(estado) };
   },
 });
@@ -295,6 +303,48 @@ export async function exigirDocumentosValidados(ctx: QueryCtx, tabela: Tabela, i
   if (falta.length) {
     throw new ConvexError(`Falta validar: ${falta.join(", ")}. Valide os documentos na ficha antes de aprovar.`);
   }
+  const contrato = await estadoDoContrato(ctx, tabela, id, av);
+  if (contrato.exigido && !contrato.valido) {
+    throw new ConvexError(`Falta o ${CONTRATO.titulo.toLowerCase()} assinado: envie-o pelo DocuSign na ficha, ou valide-o se foi assinado em papel.`);
+  }
+}
+
+export async function cartaoDaCandidatura(ctx: QueryCtx, tabela: Tabela, id: string) {
+  return await ctx.db
+    .query("negocios")
+    .withIndex("by_origem", (q) => q.eq("origem", tabela).eq("origemId", id))
+    .first();
+}
+
+/* The service contract (lib/avaliacao.ts → CONTRATO): required only where
+   DocuSign is set up. Signed there, or validated by hand (signed on
+   paper). Read here, not from assinaturas.ts: that file imports funis.ts,
+   which imports this one. */
+async function estadoDoContrato(ctx: QueryCtx, tabela: Tabela, id: string, av: Doc<"avaliacoesCandidatura"> | null) {
+  const exigido = docusignConfigured();
+  const aMao = av?.documentos.find((d) => d.chave === CONTRATO.chave)?.estado ?? null;
+  const card = await cartaoDaCandidatura(ctx, tabela, id);
+  const enviados = card
+    ? await ctx.db
+        .query("assinaturas")
+        .withIndex("by_negocio", (q) => q.eq("negocioId", card._id))
+        .order("desc")
+        .take(20)
+    : [];
+  const contratos = enviados.filter((a) => a.tipo === "contrato");
+  const docusign = contratos.find((a) => a.estado === "assinado") ?? contratos[0] ?? null;
+  return {
+    exigido,
+    valido: docusign?.estado === "assinado" || aMao === "validado",
+    aMao,
+    docusign: docusign ? { estado: docusign.estado, em: docusign.atualizadoEm } : null,
+  };
+}
+
+/* An approved application's files are copied to Drive (documentos.ts):
+   deleting the application later deletes them here. */
+export async function arquivarNoDrive(ctx: MutationCtx, negocioId: Id<"negocios">, por: string) {
+  if (driveConfigured()) await ctx.scheduler.runAfter(0, internal.documentos.arquivarCandidatura, { negocioId, por });
 }
 
 /* The evaluation of one application: its documents with their state, the
@@ -326,6 +376,7 @@ export const avaliacao = query({
       pontuacao: nota,
       recomendacao: recomendacao(cfg, nota),
       limites: { aprovar: cfg.limiteAprovar, rever: cfg.limiteRever },
+      contrato: { titulo: CONTRATO.titulo, ...(await estadoDoContrato(ctx, tabela, id, av)) },
     };
   },
 });
@@ -358,7 +409,7 @@ export const validarDocumento = mutation({
   handler: async (ctx, { tipo, id, chave, estado }) => {
     const quem = await exigirAdmin(ctx, "candidaturas", "editar", "documentos");
     const tabela = TABELA[tipo];
-    if (!DOCUMENTOS[tabela].some((d) => d.chave === chave)) throw new ConvexError("Esse documento não existe nesta candidatura.");
+    if (chave !== CONTRATO.chave && !DOCUMENTOS[tabela].some((d) => d.chave === chave)) throw new ConvexError("Esse documento não existe nesta candidatura.");
     await gravarAvaliacao(ctx, tabela, id, quem.email ?? "", (a) => {
       a.documentos = [...a.documentos.filter((d) => d.chave !== chave), { chave, estado, por: quem.email ?? undefined, em: Date.now() }];
     });

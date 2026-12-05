@@ -25,6 +25,8 @@ const amadeusFlightInfoValidator = v.object({
 
 /* What Resend reports about an email sent from the back-office. */
 const vEstadoEmail = v.union(v.literal("enviado"), v.literal("entregue"), v.literal("aberto"), v.literal("atrasado"), v.literal("devolvido"), v.literal("spam"));
+/* A document sent for signature through DocuSign (lib/docusign.ts). */
+const vEstadoAssinatura = v.union(v.literal("enviado"), v.literal("visto"), v.literal("assinado"), v.literal("recusado"), v.literal("anulado"));
 
 export default defineSchema({
   orders: defineTable({
@@ -1668,6 +1670,8 @@ export default defineSchema({
       v.literal("mensagem"),
       /* An integration whose daily check failed (integrationHealth.ts). */
       v.literal("integracao"),
+      /* A document signed or refused (DocuSign). */
+      v.literal("documento"),
     ),
     titulo: v.string(),
     detalhe: v.optional(v.string()),
@@ -2327,6 +2331,8 @@ export default defineSchema({
         /* WhatsApp: the day's messages with that person, one line per
            day so the history isn't a chat log. */
         mensagens: v.optional(v.number()),
+        /* A document sent for signature (DocuSign): where it stands. */
+        assinatura: v.optional(vEstadoAssinatura),
       }),
     ),
     /* Files sent with an email, kept in the Convex storage (they can be a
@@ -2343,6 +2349,44 @@ export default defineSchema({
     /* A Resend delivery report finds the email it is about; a WhatsApp
        message finds the day's line it adds to. */
     .index("by_externo", ["externo.id"]),
+  /*
+   * Google Drive folders the back-office created (documentos.ts): one per
+   * contact, company and card, plus the top ones (Clientes, Parceiros,
+   * Candidaturas). Only the id is kept; the files are listed from Drive.
+   */
+  driveFolders: defineTable({
+    alvo: v.union(v.literal("raiz"), v.literal("contacto"), v.literal("organizacao"), v.literal("negocio")),
+    alvoId: v.string(),
+    folderId: v.string(),
+    url: v.string(),
+    nome: v.string(),
+    por: v.string(),
+    criadoEm: v.number(),
+  }).index("by_alvo", ["alvo", "alvoId"]),
+  /*
+   * Documents sent for signature through DocuSign (assinaturas.ts), from a
+   * card: a proposal, a partnership agreement or a driver's contract. The
+   * signed PDF goes to the card's Drive folder, or to the Convex storage
+   * where there is no Drive.
+   */
+  assinaturas: defineTable({
+    envelopeId: v.string(),
+    negocioId: v.id("negocios"),
+    tipo: v.union(v.literal("proposta"), v.literal("acordo"), v.literal("contrato")),
+    documento: v.string(),
+    signatario: v.object({ nome: v.string(), email: v.string() }),
+    estado: vEstadoAssinatura,
+    /* Why it was refused or taken back, as the signer or sender wrote it. */
+    motivo: v.optional(v.string()),
+    por: v.string(),
+    enviadoEm: v.number(),
+    atualizadoEm: v.number(),
+    assinadoEm: v.optional(v.number()),
+    ficheiro: v.optional(v.id("_storage")),
+    driveUrl: v.optional(v.string()),
+  })
+    .index("by_envelope", ["envelopeId"])
+    .index("by_negocio", ["negocioId", "enviadoEm"]),
   /*
    * WhatsApp (Evolution API), by phone number: what came in and what was
    * sent, from here or from the phone itself. The conversation is per

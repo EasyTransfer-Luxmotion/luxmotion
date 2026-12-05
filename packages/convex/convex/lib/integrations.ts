@@ -95,8 +95,8 @@ export const VENDORS: readonly IntegrationVendor[] = [
     area: "documentos",
     name: "Google Drive",
     purpose: "Uma pasta por cliente, pedido e parceiro.",
-    where: ["«Documentos» no contacto, orçamento e reserva", "Arquivo das candidaturas aprovadas"],
-    notes: ["Precisa de Google Workspace com Shared Drive."],
+    where: ["«Documentos» nos contactos, empresas e cartões", "Candidaturas aprovadas, arquivadas", "Cópias assinadas do DocuSign"],
+    notes: ["Precisa de Google Workspace com Shared Drive.", "A service account entra na Shared Drive como gestor de conteúdos."],
     env: [
       { name: "GOOGLE_SERVICE_ACCOUNT_JSON", label: "Chave JSON da service account" },
       { name: "GOOGLE_DRIVE_SHARED_DRIVE_ID", label: "Id da Shared Drive" },
@@ -110,7 +110,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
     name: "DocuSign",
     purpose: "Propostas e contratos para assinar.",
     where: ["Orçamentos: proposta", "Parcerias: acordo", "Candidaturas: contrato do motorista"],
-    notes: ["Produção pede conta paga e revisão de go-live."],
+    notes: ["Produção pede conta paga e revisão de go-live.", "Cada envio leva o seu webhook: basta a chave HMAC do Connect.", "Quem assina põe a assinatura onde o PDF a pede."],
     env: [
       { name: "DOCUSIGN_INTEGRATION_KEY", label: "Integration key" },
       { name: "DOCUSIGN_USER_ID", label: "User ID de quem envia" },

@@ -26,6 +26,7 @@ const vTipo = v.union(
   v.literal("chamada"),
   v.literal("mensagem"),
   v.literal("integracao"),
+  v.literal("documento"),
 );
 
 async function lidasDe(ctx: QueryCtx, conta: string) {
@@ -50,6 +51,8 @@ const MODULO_DO_TIPO: Record<Doc<"notificacoes">["tipo"], ModuloPermissao> = {
   /* Calls and messages belong to a contact's card. */
   chamada: "contactos",
   mensagem: "contactos",
+  /* A signed or refused document: whoever deals with contacts. */
+  documento: "contactos",
   /* An integration that stopped working (integrationHealth.ts). */
   integracao: "integracoes",
 };

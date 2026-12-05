@@ -761,7 +761,15 @@ export async function ativarCarteira(ctx: MutationCtx, n: Doc<"negocios">) {
   }
   const segmento = o.segmento ?? n.segmento ?? segmentoDaOrigem(n.origem, tipoParceiro) ?? undefined;
   const agora = Date.now();
-  await ctx.db.patch(o._id, { carteira: { estado: "ativacao", aceiteEm: agora }, estadoCarteira: "ativacao", segmento, atualizadoEm: agora });
+  /* An agreement signed through DocuSign (assinaturas.ts) dates the
+     acceptance; without one, the day it was won. */
+  const assinaturas = await ctx.db
+    .query("assinaturas")
+    .withIndex("by_negocio", (q) => q.eq("negocioId", n._id))
+    .order("desc")
+    .take(20);
+  const assinado = assinaturas.find((a) => a.tipo === "acordo" && a.estado === "assinado")?.assinadoEm;
+  await ctx.db.patch(o._id, { carteira: { estado: "ativacao", aceiteEm: assinado ?? agora }, estadoCarteira: "ativacao", segmento, atualizadoEm: agora });
 }
 
 /* ─── Migração ────────────────────────────────────────────────────────── */

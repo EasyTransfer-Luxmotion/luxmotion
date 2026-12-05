@@ -33,6 +33,11 @@ export const DOCUMENTOS: Record<Tabela, { chave: string; titulo: string; obrigat
   ],
 };
 
+/* Signed through DocuSign from the application's card (assinaturas.ts), not
+   uploaded by the applicant. Required to approve only where DocuSign is set
+   up; where it was signed on paper, it is validated by hand. */
+export const CONTRATO = { chave: "contratoServicos", titulo: "Contrato de prestação de serviços" } as const;
+
 export type EstadoDocumento = "recebido" | "validado" | "recusado";
 export type Documentacao = "completa" | "falta" | "validar";
 
