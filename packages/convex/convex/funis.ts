@@ -12,6 +12,7 @@ import { bookingOrders, colocarNoFunil, entrarNoFunil, entrarReservaNoFunil } fr
 import { chargedAmount, isCheckoutExperience } from "./lib/chargedAmount";
 import { aplicarEtapaNaOrigem } from "./lib/funilEstado";
 import { ativarCarteira } from "./contactos";
+import { normalizarTelefone } from "./lib/contactos";
 import { euros, type TabelaLead } from "./lib/pipedriveMapa";
 import { arquivarNoDrive, exigirDocumentosValidados, zona } from "./candidaturas";
 import { tipoDaEncomenda, tipoDoPedido } from "./lib/tipoServico";
@@ -116,6 +117,8 @@ async function filtraveis(ctx: QueryCtx, n: Doc<"negocios">) {
     anuncio: null as string | null,
     referencia: null as string | null,
     motorista: null as string | null,
+    /* The driver's WhatsApp on the booking: where the automations write. */
+    motoristaTelefone: null as string | null,
     parceiro: null as string | null,
     zonas: [] as string[],
     tipoParceiro: null as string | null,
@@ -145,6 +148,7 @@ async function filtraveis(ctx: QueryCtx, n: Doc<"negocios">) {
       anuncio: o?.adSource?.utmSource?.trim().toLowerCase() || null,
       referencia: o?.orderNumber ?? null,
       motorista: o?.motorista ?? null,
+      motoristaTelefone: o?.motoristaTelefone ?? null,
       parceiro: o?.partnershipName ?? null,
       tipoServico: o ? await tipoDaEncomenda(ctx, o) : null,
       atraso: n.fechadoEm ? 0 : diasDeAtraso(viagem, lisbonToday()),
@@ -472,17 +476,22 @@ export const telefoneDoMotorista = query({
   args: { nome: v.string() },
   handler: async (ctx, { nome }) => {
     await exigirAdmin(ctx, "reservas", "ver");
-    const alvo = nome.trim().toLocaleLowerCase("pt");
-    if (!alvo) return null;
-    /* Approved drivers only, by index: the table also holds every
-       application ever received. */
-    const aprovados = ctx.db.query("driverApplications").withIndex("by_status", (q) => q.eq("status", "approved"));
-    for await (const c of aprovados) {
-      if (c.fullName?.trim().toLocaleLowerCase("pt") === alvo) return c.whatsapp?.trim() || c.phone?.trim() || null;
-    }
-    return null;
+    return await phoneOfDriver(ctx, nome);
   },
 });
+
+/* An approved driver's WhatsApp, by their exact name. */
+async function phoneOfDriver(ctx: QueryCtx, nome: string): Promise<string | null> {
+  const alvo = nome.trim().toLocaleLowerCase("pt");
+  if (!alvo) return null;
+  /* Approved drivers only, by index: the table also holds every
+     application ever received. */
+  const aprovados = ctx.db.query("driverApplications").withIndex("by_status", (q) => q.eq("status", "approved"));
+  for await (const c of aprovados) {
+    if (c.fullName?.trim().toLocaleLowerCase("pt") === alvo) return c.whatsapp?.trim() || c.phone?.trim() || null;
+  }
+  return null;
+}
 
 /* ─── Cartões ─────────────────────────────────────────────────────────── */
 
@@ -577,8 +586,11 @@ export const mover = mutation({
  * motorista é o que essa passagem quer dizer. Vazio tira o motorista.
  */
 export const atribuirMotorista = mutation({
-  args: { id: v.id("negocios"), motorista: v.string() },
-  handler: async (ctx, { id, motorista }) => {
+  /* `telefone`: the driver's WhatsApp, when the back-office knows it; the
+     automations write to it (lib/automations). Without it, an approved
+     driver with the same name gives theirs. */
+  args: { id: v.id("negocios"), motorista: v.string(), telefone: v.optional(v.string()) },
+  handler: async (ctx, { id, motorista, telefone }) => {
     const { n, funil, acesso } = await exigirNegocio(ctx, id, "editar");
     if (n.origem !== "orders" || !n.origemId) throw new ConvexError("Só os serviços têm motorista.");
     const nome = motorista.trim().replace(/\s+/g, " ");
@@ -589,7 +601,9 @@ export const atribuirMotorista = mutation({
     const pernas = [ida];
     const volta = ida.relatedOrderId ? await ctx.db.get(ida.relatedOrderId) : null;
     if (volta) pernas.push(volta);
-    for (const o of pernas) await ctx.db.patch(o._id, { motorista: nome || undefined, updatedAt: agora });
+    if (telefone?.trim() && !normalizarTelefone(telefone)) throw new ConvexError("O telefone do motorista não parece válido.");
+    const tel = nome ? (normalizarTelefone(telefone) ?? normalizarTelefone(await phoneOfDriver(ctx, nome))) : undefined;
+    for (const o of pernas) await ctx.db.patch(o._id, { motorista: nome || undefined, motoristaTelefone: tel, updatedAt: agora });
 
     const abertas = funil.etapas.filter((e) => e.tipo === "aberta");
     const destino = nome && abertas[0]?.id === n.etapaId ? (funil.etapas.find((e) => e.id === "atribuido") ?? abertas[1]) : undefined;

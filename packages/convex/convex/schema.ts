@@ -4,6 +4,18 @@ import { vPricingSnapshot } from "./lib/pricingSnapshot";
 import { catalogTranslationsValidator } from "./lib/catalogTranslations";
 import { vPerna } from "./lib/vPerna";
 import { vPerfilMotorista } from "./lib/perfilMotorista";
+import {
+  vAudience,
+  vChannel,
+  vEvent,
+  vFilters,
+  vLanguage,
+  vRecipient,
+  vRunStatus,
+  vSubjectTable,
+  vTexts,
+  vTiming,
+} from "./lib/automations/validators";
 
 const amadeusFlightInfoValidator = v.object({
   carrier: v.optional(v.string()),
@@ -226,6 +238,13 @@ export default defineSchema({
        (funis.atribuirMotorista). Nome, não id: os motoristas vêm das
        candidaturas aprovadas e dos perfis do site, e pode ser alguém de fora. */
     motorista: v.optional(v.string()),
+    /* The driver's WhatsApp, saved with the name when they are assigned:
+       the automations write to it (lib/automations). Before this the
+       number was guessed from the name. */
+    motoristaTelefone: v.optional(v.string()),
+    /* The site language the booking was made in (pt en es fr de nl): the
+       automatic messages go in it. Old bookings don't have it. */
+    language: v.optional(v.string()),
     /* Quem reservou, como contacto (contactos.ts): liga a reserva às outras
        do mesmo cliente. Preenche-se quando é paga (funis.entrarReserva) e,
        nas antigas, com contactos:preencher. */
@@ -2558,4 +2577,101 @@ export default defineSchema({
     por: v.string(),
     em: v.number(),
   }).index("by_par", ["tipo", "a", "b"]),
+
+  /* ─── Automations hub (automations.ts, lib/automations) ───────────────── */
+
+  /* A message, in one channel, in up to six languages. `key` marks the ones
+     the back-office buttons also use (the confirmation, the driver's
+     messages): those can be edited but not deleted. */
+  messageTemplates: defineTable({
+    name: v.string(),
+    channel: vChannel,
+    audience: vAudience,
+    texts: vTexts,
+    key: v.optional(v.string()),
+    updatedAt: v.number(),
+    updatedBy: v.string(),
+  }).index("by_key", ["key"]),
+
+  /* One rule: this event, this moment, to this person, with this message. */
+  automations: defineTable({
+    name: v.string(),
+    event: vEvent,
+    recipient: vRecipient,
+    channel: vChannel,
+    templateId: v.id("messageTemplates"),
+    timing: vTiming,
+    filters: vFilters,
+    respectQuietHours: v.boolean(),
+    active: v.boolean(),
+    /* Nothing that happened before this is sent (no backlog when it is
+       switched on). */
+    activatedAt: v.optional(v.number()),
+    /* Bumped on every edit: a run queued under an older revision is
+       cancelled when it comes due. */
+    revision: v.number(),
+    seedKey: v.optional(v.string()),
+    updatedAt: v.number(),
+    updatedBy: v.string(),
+  })
+    .index("by_event_active", ["event", "active"])
+    .index("by_template", ["templateId"])
+    .index("by_seed", ["seedKey"]),
+
+  /* The outbox and the log: one row per automation, subject, moment and
+     channel. Rendered when it is sent, so the latest driver, time and
+     address go out; the text that went is kept. */
+  automationRuns: defineTable({
+    key: v.string(),
+    automationId: v.id("automations"),
+    revision: v.number(),
+    event: vEvent,
+    subjectTable: vSubjectTable,
+    subjectId: v.string(),
+    /* The booking (outbound leg) the run belongs to, for the booking's
+       sheet; the leg is subjectId. */
+    orderId: v.optional(v.id("orders")),
+    /* The pickup time the run was computed from: a new date queues new
+       runs and this one is cancelled. */
+    anchorStamp: v.string(),
+    recipient: vRecipient,
+    channel: vChannel,
+    dueAt: v.number(),
+    status: vRunStatus,
+    reason: v.optional(v.string()),
+    to: v.optional(v.string()),
+    /* Outside production every message goes to the test recipient. */
+    redirectedTo: v.optional(v.string()),
+    language: v.optional(vLanguage),
+    subject: v.optional(v.string()),
+    text: v.optional(v.string()),
+    attemptedAt: v.optional(v.number()),
+    externalId: v.optional(v.string()),
+    retryOf: v.optional(v.id("automationRuns")),
+    createdBy: v.optional(v.string()),
+  })
+    .index("by_key", ["key"])
+    .index("by_subject", ["subjectTable", "subjectId"])
+    .index("by_order", ["orderId"])
+    .index("by_automation", ["automationId"])
+    .index("by_status_due", ["status", "dueAt"])
+    .index("by_status", ["status"]),
+
+  /* One row. */
+  automationSettings: defineTable({
+    paused: v.boolean(),
+    quietHours: v.object({ from: v.string(), to: v.string() }),
+    operationEmails: v.array(v.string()),
+    operationWhatsapp: v.array(v.string()),
+    whatsappSpacingSeconds: v.number(),
+    /* Who signs the client messages («I am {remetente} from EasyTransfer»). */
+    senderName: v.optional(v.string()),
+    /* Where the review request sends the client (Google, the site). */
+    reviewUrl: v.optional(v.string()),
+    /* The next free WhatsApp slot (epoch ms): sends are spaced, Evolution
+       is not the official API and bursts get a number blocked. */
+    nextWhatsappAt: v.optional(v.number()),
+    updatedAt: v.number(),
+    updatedBy: v.string(),
+  }),
 });

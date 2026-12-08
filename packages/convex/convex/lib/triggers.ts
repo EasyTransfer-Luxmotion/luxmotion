@@ -2,6 +2,7 @@ import { Triggers } from "convex-helpers/server/triggers";
 import { onCardChange, onContactChange, onOrderForContacts, onOrgChange } from "./contactFacts";
 import { sincronizarCandidatura } from "./candidaturasContactos";
 import { onOrderPaid } from "./invoicing";
+import { onOrderChange, onPersonChange } from "./automations/engine";
 import type { DataModel } from "../_generated/dataModel";
 import { LEAD_TABLES, requestSearchText, searchTextOf, syncLeadFacts, syncAddonFacts, syncNewsletterFacts, syncOrderFacts } from "./orderFacts";
 
@@ -29,6 +30,9 @@ triggers.register("orders", async (ctx, change) => {
   await onOrderForContacts(ctx, [change.oldDoc, o, related ? await ctx.db.get(related) : null]);
   /* Paid: its invoice-receipt is queued (lib/invoicing.ts). */
   await onOrderPaid(ctx, change.oldDoc, o);
+  /* The automatic messages: paid, cancelled, moved, driver chosen
+     (lib/automations/engine.ts). */
+  await onOrderChange(ctx, change.oldDoc, o);
 });
 
 triggers.register("contactos", async (ctx, change) => {
@@ -49,6 +53,7 @@ for (const table of LEAD_TABLES) {
       if (d.searchText !== text) await ctx.innerDb.patch(change.id, { searchText: text });
     }
     await syncLeadFacts(ctx, table, change.oldDoc, change.newDoc);
+    await onPersonChange(ctx, table, change.oldDoc, change.newDoc);
   });
 }
 
@@ -65,5 +70,10 @@ triggers.register("newsletterSubscriptions", async (ctx, change) => {
 for (const tabela of ["driverApplications", "partnerApplications"] as const) {
   triggers.register(tabela, async (ctx, change) => {
     await sincronizarCandidatura(ctx, tabela, change.oldDoc, change.newDoc);
+    await onPersonChange(ctx, tabela, change.oldDoc, change.newDoc);
   });
 }
+
+triggers.register("partnerLeads", async (ctx, change) => {
+  await onPersonChange(ctx, "partnerLeads", change.oldDoc, change.newDoc);
+});

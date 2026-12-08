@@ -9,6 +9,14 @@
  */
 
 import type * as acesso from "../acesso.js";
+import type * as automations from "../automations.js";
+import type * as lib_automations_engine from "../lib/automations/engine.js";
+import type * as lib_automations_events from "../lib/automations/events.js";
+import type * as lib_automations_format from "../lib/automations/format.js";
+import type * as lib_automations_render from "../lib/automations/render.js";
+import type * as lib_automations_seeds from "../lib/automations/seeds.js";
+import type * as lib_automations_subjects from "../lib/automations/subjects.js";
+import type * as lib_automations_validators from "../lib/automations/validators.js";
 import type * as addonImages from "../addonImages.js";
 import type * as artigos from "../artigos.js";
 import type * as assinaturas from "../assinaturas.js";
@@ -177,6 +185,14 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   acesso: typeof acesso;
+  automations: typeof automations;
+  "lib/automations/engine": typeof lib_automations_engine;
+  "lib/automations/events": typeof lib_automations_events;
+  "lib/automations/format": typeof lib_automations_format;
+  "lib/automations/render": typeof lib_automations_render;
+  "lib/automations/seeds": typeof lib_automations_seeds;
+  "lib/automations/subjects": typeof lib_automations_subjects;
+  "lib/automations/validators": typeof lib_automations_validators;
   addonImages: typeof addonImages;
   artigos: typeof artigos;
   assinaturas: typeof assinaturas;

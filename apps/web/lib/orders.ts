@@ -104,6 +104,8 @@ export interface StartPaymentRequest {
   errorUrl?: string
   cancelUrl?: string
   language?: string
+  /** The site language (pt en es fr de nl), for the automatic messages. */
+  locale?: string
   expiryDays?: number
   description?: string
   useSandbox?: boolean

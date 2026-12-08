@@ -1,0 +1,854 @@
+import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { action, internalAction, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, mutation } from "./functions";
+import { exigirAdmin, lerAcesso } from "./lib/admin";
+import { exigirAdminAccao } from "./lib/adminAccao";
+import { normalizarEmail, normalizarTelefone } from "./lib/contactos";
+import { brandOf, renderEmail } from "./lib/emailTemplates";
+import { digitsOf, evolution, evolutionConfigured, EvolutionError, failureMessage } from "./lib/evolution";
+import { notificar } from "./lib/notificar";
+import { RESEND_DEFAULT_FROM, sendEmail } from "./lib/resend";
+import { DEFAULT_SETTINGS, emitEvent, readSettings } from "./lib/automations/engine";
+import { BOOKING_VARIABLES, eventDef, EVENTS, FORM_LABELS, isBookingEvent, PERSON_VARIABLES, RECIPIENT_LABELS } from "./lib/automations/events";
+import { lisbonClock, lisbonToEpoch } from "./lib/automations/format";
+import { checkTemplate, emptyRequired, fill, missingFor, pickText, plainForEmail, sampleValues } from "./lib/automations/render";
+import { SEED_AUTOMATIONS, SEED_TEMPLATES } from "./lib/automations/seeds";
+import {
+  bookingAddresses,
+  bookingLanguage,
+  bookingValues,
+  driverStamp,
+  isLisbonAirportPickup,
+  isPaid,
+  loadBooking,
+  loadPerson,
+  personAddresses,
+  personLanguage,
+  personValues,
+  type Settings,
+} from "./lib/automations/subjects";
+import {
+  LANGUAGES,
+  vAudience,
+  vChannel,
+  vEvent,
+  vFilters,
+  vLanguage,
+  vRecipient,
+  vRunStatus,
+  vTexts,
+  vTiming,
+  type Language,
+} from "./lib/automations/validators";
+
+/*
+ * The automations hub (Configurações → Automações): the messages that go
+ * out by themselves, by email and WhatsApp, along a booking, a request or
+ * an application. The engine is in lib/automations/engine.ts; this file is
+ * the delivery and what the back-office reads and writes.
+ *
+ * Outside production nothing reaches a client: unless AUTOMATIONS_LIVE is
+ * "true", every message goes to AUTOMATIONS_TEST_EMAIL /
+ * AUTOMATIONS_TEST_WHATSAPP, or is skipped. A test booking in staging
+ * must not write to the person whose email was used.
+ */
+
+const live = () => process.env.AUTOMATIONS_LIVE === "true";
+
+function testAddresses(channel: "email" | "whatsapp"): string[] {
+  const raw = channel === "email" ? process.env.AUTOMATIONS_TEST_EMAIL : process.env.AUTOMATIONS_TEST_WHATSAPP;
+  return (raw ?? "")
+    .split(",")
+    .map((x) => (channel === "email" ? normalizarEmail(x) : normalizarTelefone(x)))
+    .filter((x): x is string => Boolean(x));
+}
+
+/* ─── Delivery ────────────────────────────────────────────────────────── */
+
+const QUIET = (s: Settings, now: number): number | null => {
+  const t = lisbonClock(now).slice(11);
+  const { from, to } = s.quietHours;
+  if (from === to) return null;
+  const inside = from > to ? t >= from || t < to : t >= from && t < to;
+  if (!inside) return null;
+  const today = lisbonClock(now).slice(0, 10);
+  const end = lisbonToEpoch(`${today} ${to}`)!;
+  return end > now ? end : end + 86_400_000;
+};
+
+type Prepared =
+  | { kind: "send"; channel: "email" | "whatsapp"; to: string[]; subject?: string; text: string; html?: string }
+  | { kind: "done" };
+
+type Rendered =
+  | { ok: true; to: string[]; language: Language; subject?: string; text: string }
+  | { ok: false; status: "skipped" | "cancelled"; reason: string };
+
+/* Everything a run needs to go out, read now: does it still make sense,
+   to whom, in which language, with which text. */
+async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">, a: Doc<"automations">, s: Settings, now: number): Promise<Rendered> {
+  const template = await ctx.db.get(a.templateId);
+  if (!template) return { ok: false, status: "skipped", reason: "O modelo desta automação foi apagado." };
+  let language: Language;
+  let values: Record<string, string>;
+  let to: string[];
+  if (isBookingEvent(run.event)) {
+    const b = await loadBooking(ctx, run.subjectId as Id<"orders">);
+    if (!b) return { ok: false, status: "cancelled", reason: "A reserva já não existe." };
+    const { leg, outbound } = b;
+    if (run.event === "booking.cancelled") {
+      if (leg.status !== "cancelled") return { ok: false, status: "cancelled", reason: "A reserva já não está cancelada." };
+    } else if (run.event === "checkout.abandoned") {
+      if (outbound.paymentStatus === "completed") return { ok: false, status: "cancelled", reason: "O cliente acabou por pagar." };
+    } else if (!isPaid(leg)) {
+      return { ok: false, status: "cancelled", reason: leg.status === "cancelled" ? "A reserva foi cancelada." : "A reserva já não está paga." };
+    }
+    if (run.event === "booking.pickup" && leg.departureDate !== run.anchorStamp) return { ok: false, status: "cancelled", reason: "A hora da recolha mudou." };
+    if (run.event === "booking.driverAssigned" && driverStamp(leg) !== run.anchorStamp) return { ok: false, status: "cancelled", reason: "O motorista mudou." };
+    if (run.recipient === "driver" && !leg.motorista?.trim()) return { ok: false, status: "skipped", reason: "A reserva ainda não tem motorista." };
+    language = await bookingLanguage(ctx, b, run.recipient);
+    values = bookingValues(b, run.recipient, language, s, now);
+    to = bookingAddresses(b, run.recipient, run.channel, s);
+  } else {
+    const p = await loadPerson(ctx, run.subjectTable, run.subjectId);
+    if (!p) return { ok: false, status: "cancelled", reason: "O registo já não existe." };
+    if (run.event === "application.approved" && p.status !== "approved") return { ok: false, status: "cancelled", reason: "A candidatura já não está aprovada." };
+    language = personLanguage(p, run.recipient);
+    values = personValues(p, run.recipient, s);
+    to = personAddresses(p, run.recipient, run.channel, s);
+  }
+  if (!to.length) {
+    const what = run.channel === "email" ? "email" : "WhatsApp";
+    return { ok: false, status: "skipped", reason: `Sem ${what} de ${RECIPIENT_LABELS[run.recipient].toLowerCase()}.` };
+  }
+  const text = pickText(template.texts, language);
+  if (!text) return { ok: false, status: "skipped", reason: "O modelo não tem texto." };
+  const empty = emptyRequired(`${text.subject ?? ""}\n${text.body}`, values, eventDef(run.event).variables);
+  if (empty.length) {
+    const where = empty.some((d) => d.key === "remetente" || d.key === "link_avaliacao") ? " (Automações → Definições)" : "";
+    return { ok: false, status: "skipped", reason: `Falta ${empty.map((d) => `«${d.label}»`).join(", ")}${where}.` };
+  }
+  return {
+    ok: true,
+    to,
+    language: text.lang,
+    subject: run.channel === "email" ? fill(text.subject ?? "", values) : undefined,
+    text: fill(text.body, values),
+  };
+}
+
+export const prepare = internalMutation({
+  args: { runId: v.id("automationRuns"), slotted: v.optional(v.boolean()) },
+  handler: async (ctx, { runId, slotted }): Promise<Prepared> => {
+    const run = await ctx.db.get(runId);
+    /* Already sent, cancelled, or being sent by another call. */
+    if (!run || run.status !== "pending" || run.attemptedAt) return { kind: "done" };
+    const now = Date.now();
+    const s = await readSettings(ctx);
+    const a = await ctx.db.get(run.automationId);
+    const manual = Boolean(run.createdBy);
+    const stop = async (status: "skipped" | "cancelled", reason: string) => {
+      await ctx.db.patch(runId, { status, reason, attemptedAt: now });
+      return { kind: "done" } as const;
+    };
+    if (!a) return await stop("cancelled", "A automação foi apagada.");
+    /* A resend asked by hand goes even if the rule was switched off since. */
+    if (!manual && !a.active) return await stop("cancelled", "A automação foi desligada.");
+    if (!manual && a.revision !== run.revision) return await stop("cancelled", "A automação mudou depois de este envio entrar na fila.");
+    if (s.paused && !manual) return await stop("skipped", "As automações estavam em pausa.");
+
+    /* Not at night: the run waits for the end of the quiet hours. */
+    const quietEnd = a.respectQuietHours && !manual ? QUIET(s, now) : null;
+    if (quietEnd) {
+      await ctx.db.patch(runId, { dueAt: quietEnd });
+      await ctx.scheduler.runAt(quietEnd, internal.automations.deliver, { runId });
+      return { kind: "done" };
+    }
+
+    const r = await renderRun(ctx, run, a, s, now);
+    if (!r.ok) return await stop(r.status, r.reason);
+
+    /* WhatsApp one at a time, spaced: Evolution is not the official API
+       and a burst gets the number blocked. */
+    if (run.channel === "whatsapp" && !slotted) {
+      const spacing = (s.whatsappSpacingSeconds ?? DEFAULT_SETTINGS.whatsappSpacingSeconds) * 1000;
+      const slot = Math.max(now, s.nextWhatsappAt ?? 0);
+      const row = await ctx.db.query("automationSettings").first();
+      if (row) await ctx.db.patch(row._id, { nextWhatsappAt: slot + spacing * r.to.length });
+      else await ctx.db.insert("automationSettings", { ...DEFAULT_SETTINGS, nextWhatsappAt: slot + spacing * r.to.length, updatedAt: now, updatedBy: "sistema" });
+      if (slot > now + 1000) {
+        await ctx.db.patch(runId, { dueAt: slot });
+        await ctx.scheduler.runAt(slot, internal.automations.deliver, { runId, slotted: true });
+        return { kind: "done" };
+      }
+    }
+
+    let to = r.to;
+    let redirectedTo: string | undefined;
+    if (!live()) {
+      const test = testAddresses(run.channel);
+      if (!test.length) {
+        await ctx.db.patch(runId, { status: "skipped", reason: "Fora de produção, e sem destinatário de teste (AUTOMATIONS_TEST_EMAIL / _WHATSAPP).", to: r.to.join(", "), language: r.language, subject: r.subject, text: r.text, attemptedAt: now });
+        return { kind: "done" };
+      }
+      redirectedTo = test.join(", ");
+      to = test;
+    }
+    await ctx.db.patch(runId, { to: r.to.join(", "), redirectedTo, language: r.language, subject: r.subject, text: r.text, attemptedAt: now });
+    const html = run.channel === "email" ? renderEmail(plainForEmail(r.text), { brand: brandOf(process.env.RESEND_FROM ?? RESEND_DEFAULT_FROM) }).html : undefined;
+    return { kind: "send", channel: run.channel, to, subject: r.subject, text: r.text, html };
+  },
+});
+
+type SendResult = { ok: true; externalId?: string } | { ok: false; error: string };
+
+async function sendOn(p: { channel: "email" | "whatsapp"; to: string[]; subject?: string; text: string; html?: string }): Promise<SendResult> {
+  if (p.channel === "email") {
+    const r = await sendEmail({ to: p.to, subject: p.subject ?? "", html: p.html ?? p.text, text: plainForEmail(p.text) });
+    if (r.ok) return { ok: true, externalId: r.id };
+    return { ok: false, error: r.reason === "noKey" ? "O Resend não está ligado neste ambiente." : r.message };
+  }
+  if (!evolutionConfigured()) return { ok: false, error: "O WhatsApp não está ligado neste ambiente." };
+  const ids: string[] = [];
+  for (const phone of p.to) {
+    try {
+      const r = await evolution<{ key?: { id?: string } }>("/message/sendText/{instance}", {
+        method: "POST",
+        body: JSON.stringify({ number: digitsOf(phone), text: p.text }),
+      });
+      if (r?.key?.id) ids.push(r.key.id);
+    } catch (e) {
+      return { ok: false, error: e instanceof EvolutionError ? failureMessage(e) : e instanceof Error ? e.message : String(e) };
+    }
+  }
+  return { ok: true, externalId: ids.join(",") || undefined };
+}
+
+export const deliver = internalAction({
+  args: { runId: v.id("automationRuns"), slotted: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const p: Prepared = await ctx.runMutation(internal.automations.prepare, args);
+    if (p.kind !== "send") return null;
+    const r = await sendOn(p);
+    await ctx.runMutation(internal.automations.finish, { runId: args.runId, ok: r.ok, externalId: r.ok ? r.externalId : undefined, error: r.ok ? undefined : r.error });
+    return null;
+  },
+});
+
+export const finish = internalMutation({
+  args: { runId: v.id("automationRuns"), ok: v.boolean(), externalId: v.optional(v.string()), error: v.optional(v.string()) },
+  handler: async (ctx, a) => {
+    const run = await ctx.db.get(a.runId);
+    if (!run) return null;
+    if (a.ok) {
+      await ctx.db.patch(a.runId, { status: "sent", externalId: a.externalId, reason: undefined });
+      return null;
+    }
+    await ctx.db.patch(a.runId, { status: "failed", reason: a.error?.slice(0, 500) });
+    const automation = await ctx.db.get(run.automationId);
+    await notificar(ctx, {
+      chave: `automacao:${a.runId}`,
+      tipo: "mensagem",
+      titulo: `Mensagem automática não enviada: ${automation?.name ?? "automação"}`,
+      detalhe: a.error,
+      href: "/automacoes/envios?estado=failed",
+      tom: "aviso",
+    });
+    return null;
+  },
+});
+
+/* ─── Catalogue ───────────────────────────────────────────────────────── */
+
+export const catalog = query({
+  args: {},
+  handler: async (ctx) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    return {
+      events: EVENTS.map((e) => ({ ...e, recipients: e.recipients.map((r) => ({ key: r, label: RECIPIENT_LABELS[r] })) })),
+      forms: Object.entries(FORM_LABELS).map(([key, label]) => ({ key, label })),
+      languages: LANGUAGES,
+      variables: { booking: BOOKING_VARIABLES, person: PERSON_VARIABLES },
+      live: live(),
+      testEmail: testAddresses("email").join(", ") || null,
+      testWhatsapp: testAddresses("whatsapp").join(", ") || null,
+    };
+  },
+});
+
+/* ─── Automations ─────────────────────────────────────────────────────── */
+
+const DAY = 86_400_000;
+
+export const list = query({
+  args: {},
+  handler: async (ctx) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    const all = await ctx.db.query("automations").collect();
+    const since = Date.now() - 30 * DAY;
+    const rows = [];
+    for (const a of all) {
+      const template = await ctx.db.get(a.templateId);
+      /* The last 30 days of this rule, newest first, at most 500. */
+      const runs = await ctx.db
+        .query("automationRuns")
+        .withIndex("by_automation", (q) => q.eq("automationId", a._id).gte("_creationTime", since))
+        .order("desc")
+        .take(500);
+      rows.push({
+        ...a,
+        eventLabel: eventDef(a.event).label,
+        recipientLabel: RECIPIENT_LABELS[a.recipient],
+        templateName: template?.name ?? null,
+        sent30: runs.filter((r) => r.status === "sent").length,
+        failed30: runs.filter((r) => r.status === "failed").length,
+        pending: runs.filter((r) => r.status === "pending").length,
+        lastSentAt: runs.find((r) => r.status === "sent")?.attemptedAt ?? null,
+      });
+    }
+    return rows.sort((x, y) => EVENTS.findIndex((e) => e.key === x.event) - EVENTS.findIndex((e) => e.key === y.event) || x.name.localeCompare(y.name, "pt"));
+  },
+});
+
+const vAutomationInput = {
+  name: v.string(),
+  event: vEvent,
+  recipient: vRecipient,
+  channel: vChannel,
+  templateId: v.id("messageTemplates"),
+  timing: vTiming,
+  filters: vFilters,
+  respectQuietHours: v.boolean(),
+  active: v.boolean(),
+};
+
+async function checkAutomation(ctx: MutationCtx, a: { name: string; event: Doc<"automations">["event"]; recipient: Doc<"automations">["recipient"]; channel: "email" | "whatsapp"; templateId: Id<"messageTemplates">; timing: Doc<"automations">["timing"] }) {
+  const errors: Record<string, string> = {};
+  const def = eventDef(a.event);
+  if (!a.name.trim()) errors.name = "Dê um nome à automação.";
+  if (!def.recipients.includes(a.recipient)) errors.recipient = `«${def.label}» não escreve a ${RECIPIENT_LABELS[a.recipient].toLowerCase()}.`;
+  if (a.recipient === "driver" && a.channel === "email") errors.channel = "Os motoristas só recebem por WhatsApp.";
+  if (a.recipient === "partner" && a.channel === "whatsapp") errors.channel = "Os parceiros só recebem por email (o contacto da página).";
+  const t = a.timing;
+  if (!Number.isInteger(t.amount) || t.amount < 0) errors.timing = "O tempo tem de ser um número inteiro, zero ou mais.";
+  else if (t.amount * { minutes: 1, hours: 60, days: 1440 }[t.unit] > 60 * 24 * 90) errors.timing = "No máximo 90 dias.";
+  if (t.direction === "before" && !def.allowsBefore) errors.timing = "Só a recolha permite «antes».";
+  if (t.at && !/^([01]\d|2[0-3]):[0-5]\d$/.test(t.at)) errors.timing = "A hora tem de ser HH:MM.";
+  const template = await ctx.db.get(a.templateId);
+  if (!template) errors.templateId = "Escolha um modelo.";
+  else {
+    if (template.channel !== a.channel) errors.templateId = `O modelo é de ${template.channel === "email" ? "email" : "WhatsApp"}, e a automação de ${a.channel === "email" ? "email" : "WhatsApp"}.`;
+    const missing = missingFor(template.texts, def.variables);
+    if (missing.length) errors.templateId = `O modelo usa ${missing.map((k) => `{${k}}`).join(", ")}, que «${def.label}» não preenche.`;
+  }
+  if (Object.keys(errors).length) throw new ConvexError({ tipo: "validacao", erros: errors });
+}
+
+/* Changes that make what is already queued wrong. The text is not one of
+   them: runs are filled when they are sent. */
+const material = (x: Doc<"automations">, y: { event: string; recipient: string; channel: string; timing: unknown; filters: unknown }) =>
+  x.event !== y.event || x.recipient !== y.recipient || x.channel !== y.channel || JSON.stringify(x.timing) !== JSON.stringify(y.timing) || JSON.stringify(x.filters) !== JSON.stringify(y.filters);
+
+async function cancelQueued(ctx: MutationCtx, automationId: Id<"automations">, reason: string) {
+  const pending = await ctx.db
+    .query("automationRuns")
+    .withIndex("by_automation", (q) => q.eq("automationId", automationId))
+    .order("desc")
+    .take(2000);
+  for (const r of pending) if (r.status === "pending" && !r.createdBy) await ctx.db.patch(r._id, { status: "cancelled", reason });
+}
+
+/* Switched on, or changed while on: a pickup rule queues the trips already
+   booked. */
+async function afterActivation(ctx: MutationCtx, a: Doc<"automations">) {
+  if (a.active && a.event === "booking.pickup") await ctx.scheduler.runAfter(0, internal.automations.backfillPickup, { automationId: a._id, cursor: null });
+}
+
+export const save = mutation({
+  args: { id: v.optional(v.id("automations")), ...vAutomationInput },
+  handler: async (ctx, { id, ...a }) => {
+    const who = (await exigirAdmin(ctx, "automacoes", "editar")).email ?? "desconhecido";
+    await checkAutomation(ctx, a);
+    const now = Date.now();
+    const filters = Object.fromEntries(Object.entries(a.filters).filter(([, x]) => x !== undefined && !(Array.isArray(x) && !x.length)));
+    if (!id) {
+      const newId = await ctx.db.insert("automations", {
+        ...a,
+        name: a.name.trim(),
+        filters,
+        revision: 1,
+        activatedAt: a.active ? now : undefined,
+        updatedAt: now,
+        updatedBy: who,
+      });
+      await afterActivation(ctx, (await ctx.db.get(newId))!);
+      return newId;
+    }
+    const old = await ctx.db.get(id);
+    if (!old) throw new ConvexError("Esta automação já não existe.");
+    const changed = material(old, { ...a, filters });
+    const switchedOn = a.active && !old.active;
+    await ctx.db.patch(id, {
+      ...a,
+      name: a.name.trim(),
+      filters,
+      revision: changed ? old.revision + 1 : old.revision,
+      activatedAt: switchedOn ? now : old.activatedAt,
+      updatedAt: now,
+      updatedBy: who,
+    });
+    if (old.active && !a.active) await cancelQueued(ctx, id, "A automação foi desligada.");
+    else if (changed) await cancelQueued(ctx, id, "A automação foi alterada.");
+    if (switchedOn || (a.active && changed)) await afterActivation(ctx, (await ctx.db.get(id))!);
+    return id;
+  },
+});
+
+export const setActive = mutation({
+  args: { id: v.id("automations"), active: v.boolean() },
+  handler: async (ctx, { id, active }) => {
+    const who = (await exigirAdmin(ctx, "automacoes", "editar")).email ?? "desconhecido";
+    const a = await ctx.db.get(id);
+    if (!a) throw new ConvexError("Esta automação já não existe.");
+    if (a.active === active) return null;
+    if (active) await checkAutomation(ctx, a);
+    const now = Date.now();
+    await ctx.db.patch(id, { active, activatedAt: active ? now : a.activatedAt, updatedAt: now, updatedBy: who });
+    if (!active) await cancelQueued(ctx, id, "A automação foi desligada.");
+    else await afterActivation(ctx, (await ctx.db.get(id))!);
+    return null;
+  },
+});
+
+export const remove = mutation({
+  args: { id: v.id("automations") },
+  handler: async (ctx, { id }) => {
+    await exigirAdmin(ctx, "automacoes", "editar");
+    const a = await ctx.db.get(id);
+    if (!a) return null;
+    await cancelQueued(ctx, id, "A automação foi apagada.");
+    /* The sent runs stay in the history, pointing to a rule that is gone. */
+    await ctx.db.delete(id);
+    return null;
+  },
+});
+
+/* The paid legs with a pickup still ahead, one page at a time, queued for
+   one pickup rule. By the departure index: never the whole table. */
+export const backfillPickup = internalMutation({
+  args: { automationId: v.id("automations"), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { automationId, cursor }) => {
+    const a = await ctx.db.get(automationId);
+    if (!a?.active || a.event !== "booking.pickup") return null;
+    const from = lisbonClock(Date.now()).slice(0, 10);
+    const page = await ctx.db
+      .query("orders")
+      .withIndex("by_departure_date", (q) => q.gte("departureDate", from))
+      .paginate({ cursor, numItems: 100 });
+    for (const o of page.page) {
+      if (isPaid(o) && !o.transferOrderId) await emitEvent(ctx, "booking.pickup", { table: "orders", id: o._id }, { only: automationId });
+    }
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.automations.backfillPickup, { automationId, cursor: page.continueCursor });
+    return null;
+  },
+});
+
+/* The templates the booking's buttons copy (renderForOrder): their text
+   can change, but they cannot go. */
+const BUTTON_KEYS = new Set(["confirmation", "driverIntro", "driverIntroAirport", "driverService"]);
+const isButtonTemplate = (t: Doc<"messageTemplates">) => Boolean(t.key && BUTTON_KEYS.has(t.key));
+
+/* ─── Templates ───────────────────────────────────────────────────────── */
+
+export const templates = query({
+  args: {},
+  handler: async (ctx) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    const all = await ctx.db.query("messageTemplates").collect();
+    const rows = [];
+    for (const t of all) {
+      const usedBy = await ctx.db
+        .query("automations")
+        .withIndex("by_template", (q) => q.eq("templateId", t._id))
+        .collect();
+      rows.push({
+        ...t,
+        languages: LANGUAGES.filter((l) => t.texts[l]?.body.trim()),
+        usedBy: usedBy.map((a) => ({ id: a._id, name: a.name, active: a.active })),
+        button: isButtonTemplate(t),
+      });
+    }
+    return rows.sort((x, y) => x.name.localeCompare(y.name, "pt"));
+  },
+});
+
+export const saveTemplate = mutation({
+  args: { id: v.optional(v.id("messageTemplates")), name: v.string(), channel: vChannel, audience: vAudience, texts: vTexts },
+  handler: async (ctx, { id, ...t }) => {
+    const who = (await exigirAdmin(ctx, "automacoes", "editar")).email ?? "desconhecido";
+    /* Languages left blank are not kept. */
+    const texts = Object.fromEntries(
+      LANGUAGES.flatMap((l) => {
+        const x = t.texts[l];
+        if (!x?.body.trim()) return [];
+        return [[l, { body: x.body.replace(/\s+$/, ""), subject: t.channel === "email" ? x.subject?.trim() : undefined }]];
+      }),
+    );
+    const errors = checkTemplate({ ...t, texts });
+    if (id) {
+      const old = await ctx.db.get(id);
+      if (!old) throw new ConvexError("Este modelo já não existe.");
+      if (old.channel !== t.channel) errors.channel = "O canal de um modelo não muda: crie outro.";
+      /* A rule using it must still get every variable filled. */
+      const usedBy = await ctx.db
+        .query("automations")
+        .withIndex("by_template", (q) => q.eq("templateId", id))
+        .collect();
+      for (const a of usedBy) {
+        const missing = missingFor(texts, eventDef(a.event).variables);
+        if (missing.length) errors.texts = `«${a.name}» usa este modelo e não preenche ${missing.map((k) => `{${k}}`).join(", ")}.`;
+      }
+    }
+    if (Object.keys(errors).length) throw new ConvexError({ tipo: "validacao", erros: errors });
+    const now = Date.now();
+    if (id) {
+      await ctx.db.patch(id, { name: t.name.trim(), audience: t.audience, texts, updatedAt: now, updatedBy: who });
+      return id;
+    }
+    return await ctx.db.insert("messageTemplates", { name: t.name.trim(), channel: t.channel, audience: t.audience, texts, updatedAt: now, updatedBy: who });
+  },
+});
+
+export const removeTemplate = mutation({
+  args: { id: v.id("messageTemplates") },
+  handler: async (ctx, { id }) => {
+    await exigirAdmin(ctx, "automacoes", "editar");
+    const t = await ctx.db.get(id);
+    if (!t) return null;
+    if (isButtonTemplate(t)) throw new ConvexError("Este modelo também é usado pelos botões da reserva: pode mudar o texto, mas não apagá-lo.");
+    const used = await ctx.db
+      .query("automations")
+      .withIndex("by_template", (q) => q.eq("templateId", id))
+      .first();
+    if (used) throw new ConvexError(`A automação «${used.name}» usa este modelo: escolha-lhe outro antes de o apagar.`);
+    await ctx.db.delete(id);
+    return null;
+  },
+});
+
+/* The template filled with example values, for the editor's preview. */
+export const preview = query({
+  args: { channel: vChannel, texts: vTexts, language: vLanguage, kind: v.optional(v.union(v.literal("booking"), v.literal("person"))) },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    const values = { ...sampleValues(PERSON_VARIABLES), ...sampleValues(a.kind === "person" ? PERSON_VARIABLES : BOOKING_VARIABLES) };
+    const s = await readSettings(ctx as unknown as MutationCtx);
+    if (s.senderName) values.remetente = s.senderName;
+    if (s.reviewUrl) values.link_avaliacao = s.reviewUrl;
+    const t = pickText(a.texts, a.language);
+    if (!t) return null;
+    const text = fill(t.body, values);
+    return {
+      language: t.lang,
+      subject: a.channel === "email" ? fill(t.subject ?? "", values) : null,
+      text,
+      html: a.channel === "email" ? renderEmail(plainForEmail(text), { brand: brandOf(process.env.RESEND_FROM ?? RESEND_DEFAULT_FROM) }).html : null,
+    };
+  },
+});
+
+/* A test to whoever is editing: their email, or the phone they type. With
+   example values; not in the history. */
+export const sendTest = action({
+  args: { templateId: v.id("messageTemplates"), language: vLanguage, to: v.string() },
+  handler: async (ctx, a): Promise<null> => {
+    await exigirAdminAccao(ctx, "automacoes", "editar");
+    const t: Doc<"messageTemplates"> | null = await ctx.runQuery(internal.automations.templateById, { id: a.templateId });
+    if (!t) throw new ConvexError("Este modelo já não existe.");
+    const to = t.channel === "email" ? normalizarEmail(a.to) : normalizarTelefone(a.to);
+    if (!to) throw new ConvexError(t.channel === "email" ? "Esse email não parece válido." : "Esse número não parece válido.");
+    const values = { ...sampleValues(PERSON_VARIABLES), ...sampleValues(BOOKING_VARIABLES) };
+    const text = pickText(t.texts, a.language);
+    if (!text) throw new ConvexError("O modelo não tem texto.");
+    const body = fill(text.body, values);
+    const r = await sendOn({
+      channel: t.channel,
+      to: [to],
+      subject: `[Teste] ${fill(text.subject ?? t.name, values)}`,
+      text: t.channel === "whatsapp" ? `[Teste]\n\n${body}` : body,
+      html: t.channel === "email" ? renderEmail(plainForEmail(body), { brand: brandOf(process.env.RESEND_FROM ?? RESEND_DEFAULT_FROM) }).html : undefined,
+    });
+    if (!r.ok) throw new ConvexError(r.error);
+    return null;
+  },
+});
+
+export const templateById = internalQuery({
+  args: { id: v.id("messageTemplates") },
+  handler: async (ctx, { id }) => await ctx.db.get(id),
+});
+
+/* ─── The history ─────────────────────────────────────────────────────── */
+
+async function runRow(ctx: QueryCtx, r: Doc<"automationRuns">) {
+  const a = await ctx.db.get(r.automationId);
+  const order = r.orderId ? await ctx.db.get(r.orderId) : null;
+  return {
+    ...r,
+    automationName: a?.name ?? "(automação apagada)",
+    eventLabel: eventDef(r.event).label,
+    recipientLabel: RECIPIENT_LABELS[r.recipient],
+    orderNumber: order?.orderNumber ?? null,
+  };
+}
+
+/* The history, newest first, by page. Read by index up to SCAN rows: past
+   that the total is a floor («mais de 2000»), never the whole table. */
+const SCAN = 2000;
+
+export const runs = query({
+  args: {
+    status: v.optional(vRunStatus),
+    automationId: v.optional(v.id("automations")),
+    page: v.number(),
+    pageSize: v.number(),
+  },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    const pageSize = Math.min(Math.max(1, Math.floor(a.pageSize)), 100);
+    const base = a.automationId
+      ? ctx.db.query("automationRuns").withIndex("by_automation", (x) => x.eq("automationId", a.automationId!))
+      : a.status
+        ? ctx.db.query("automationRuns").withIndex("by_status", (x) => x.eq("status", a.status!))
+        : ctx.db.query("automationRuns");
+    const q = a.automationId && a.status ? base.filter((x) => x.eq(x.field("status"), a.status!)) : base;
+    const all = await q.order("desc").take(SCAN + 1);
+    const approximate = all.length > SCAN;
+    const total = Math.min(all.length, SCAN);
+    const pageCount = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
+    const rows = all.slice(page * pageSize, page * pageSize + pageSize);
+    return { linhas: await Promise.all(rows.map((r) => runRow(ctx, r))), total, approximate, page, pageCount, pageSize };
+  },
+});
+
+/* A booking's automatic messages, for its sheet: both legs. */
+export const forOrder = query({
+  args: { orderId: v.id("orders") },
+  handler: async (ctx, { orderId }) => {
+    await exigirAdmin(ctx, "reservas", "ver");
+    const o = await ctx.db.get(orderId);
+    if (!o) return [];
+    const ids = [orderId, ...(o.relatedOrderId ? [o.relatedOrderId] : [])];
+    const rows = [];
+    for (const id of ids) {
+      const rs = await ctx.db
+        .query("automationRuns")
+        .withIndex("by_subject", (q) => q.eq("subjectTable", "orders").eq("subjectId", id))
+        .collect();
+      for (const r of rs) rows.push(await runRow(ctx, r));
+    }
+    return rows.sort((x, y) => y.dueAt - x.dueAt);
+  },
+});
+
+/* Again, as a new run with every reference of the old one (a resend that
+   lost them was cancelled by its own check, in the project this came from). */
+export const resend = mutation({
+  args: { runId: v.id("automationRuns") },
+  handler: async (ctx, { runId }) => {
+    const who = (await exigirAdmin(ctx, "automacoes", "editar")).email ?? "desconhecido";
+    const r = await ctx.db.get(runId);
+    if (!r) throw new ConvexError("Este envio já não existe.");
+    if (r.status === "pending") throw new ConvexError("Este envio ainda está por sair.");
+    const a = await ctx.db.get(r.automationId);
+    if (!a) throw new ConvexError("A automação deste envio foi apagada.");
+    const tries = await ctx.db
+      .query("automationRuns")
+      .withIndex("by_key", (q) => q.gte("key", `${r.key}:retry:`).lt("key", `${r.key}:retry;`))
+      .collect();
+    const now = Date.now();
+    const id = await ctx.db.insert("automationRuns", {
+      key: `${r.key}:retry:${tries.length + 1}`,
+      automationId: r.automationId,
+      revision: a.revision,
+      event: r.event,
+      subjectTable: r.subjectTable,
+      subjectId: r.subjectId,
+      orderId: r.orderId,
+      anchorStamp: r.anchorStamp,
+      recipient: r.recipient,
+      channel: r.channel,
+      dueAt: now,
+      status: "pending",
+      retryOf: r._id,
+      createdBy: who,
+    });
+    await ctx.scheduler.runAfter(0, internal.automations.deliver, { runId: id });
+    return id;
+  },
+});
+
+/* ─── Settings ────────────────────────────────────────────────────────── */
+
+export const settings = query({
+  args: {},
+  handler: async (ctx) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    const row = await ctx.db.query("automationSettings").first();
+    const s = row ?? { ...DEFAULT_SETTINGS, senderName: undefined, reviewUrl: undefined, updatedAt: 0, updatedBy: "" };
+    return {
+      paused: s.paused,
+      quietHours: s.quietHours,
+      operationEmails: s.operationEmails,
+      operationWhatsapp: s.operationWhatsapp,
+      whatsappSpacingSeconds: s.whatsappSpacingSeconds,
+      senderName: s.senderName ?? "",
+      reviewUrl: s.reviewUrl ?? "",
+      updatedAt: s.updatedAt,
+      updatedBy: s.updatedBy,
+    };
+  },
+});
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export const saveSettings = mutation({
+  args: {
+    quietHours: v.object({ from: v.string(), to: v.string() }),
+    operationEmails: v.array(v.string()),
+    operationWhatsapp: v.array(v.string()),
+    whatsappSpacingSeconds: v.number(),
+    senderName: v.string(),
+    reviewUrl: v.string(),
+  },
+  handler: async (ctx, a) => {
+    const who = (await exigirAdmin(ctx, "automacoes", "editar")).email ?? "desconhecido";
+    const errors: Record<string, string> = {};
+    if (!HHMM.test(a.quietHours.from) || !HHMM.test(a.quietHours.to)) errors.quietHours = "As horas têm de ser HH:MM.";
+    const emails = a.operationEmails.map((e) => e.trim()).filter(Boolean);
+    const bad = emails.filter((e) => !normalizarEmail(e));
+    if (bad.length) errors.operationEmails = `Não parece um email: ${bad.join(", ")}.`;
+    const phones = a.operationWhatsapp.map((e) => e.trim()).filter(Boolean);
+    const badPhones = phones.filter((p) => !normalizarTelefone(p));
+    if (badPhones.length) errors.operationWhatsapp = `Não parece um telefone: ${badPhones.join(", ")}.`;
+    if (!Number.isInteger(a.whatsappSpacingSeconds) || a.whatsappSpacingSeconds < 5 || a.whatsappSpacingSeconds > 300) errors.whatsappSpacingSeconds = "Entre 5 e 300 segundos.";
+    const reviewUrl = a.reviewUrl.trim();
+    if (reviewUrl && !/^https:\/\/\S+$/.test(reviewUrl)) errors.reviewUrl = "O link tem de começar por https://.";
+    if (Object.keys(errors).length) throw new ConvexError({ tipo: "validacao", erros: errors });
+    const patch = {
+      quietHours: a.quietHours,
+      operationEmails: emails.map((e) => normalizarEmail(e)!),
+      operationWhatsapp: phones.map((p) => normalizarTelefone(p)!),
+      whatsappSpacingSeconds: a.whatsappSpacingSeconds,
+      senderName: a.senderName.trim() || undefined,
+      reviewUrl: reviewUrl || undefined,
+      updatedAt: Date.now(),
+      updatedBy: who,
+    };
+    const row = await ctx.db.query("automationSettings").first();
+    if (row) await ctx.db.patch(row._id, patch);
+    else await ctx.db.insert("automationSettings", { ...DEFAULT_SETTINGS, ...patch });
+    return null;
+  },
+});
+
+/* Everything stops at once: what comes due while paused is skipped (not
+   held: a reminder sent hours late is worse than none). */
+export const setPaused = mutation({
+  args: { paused: v.boolean() },
+  handler: async (ctx, { paused }) => {
+    const who = (await exigirAdmin(ctx, "automacoes", "editar")).email ?? "desconhecido";
+    const row = await ctx.db.query("automationSettings").first();
+    if (row) await ctx.db.patch(row._id, { paused, updatedAt: Date.now(), updatedBy: who });
+    else await ctx.db.insert("automationSettings", { ...DEFAULT_SETTINGS, paused, updatedAt: Date.now(), updatedBy: who });
+    return null;
+  },
+});
+
+/* ─── The booking's buttons ───────────────────────────────────────────── */
+
+const BUTTON_RECIPIENT = { confirmation: "client", driverIntro: "passenger", driverService: "driver" } as const;
+
+/* The text of a back-office button (confirmation, driver intro, the
+   driver's service), from the same template as the automation. Lines with
+   nothing to fill stay, for whoever sends it to type in. */
+export const renderForOrder = query({
+  args: {
+    orderId: v.id("orders"),
+    kind: v.union(v.literal("confirmation"), v.literal("driverIntro"), v.literal("driverService")),
+    language: v.optional(vLanguage),
+  },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "reservas", "ver");
+    const acesso = await lerAcesso(ctx);
+    const b = await loadBooking(ctx, a.orderId);
+    if (!b) return null;
+    const key = a.kind === "driverIntro" && isLisbonAirportPickup(b.leg) ? "driverIntroAirport" : a.kind;
+    const t = await ctx.db
+      .query("messageTemplates")
+      .withIndex("by_key", (q) => q.eq("key", key))
+      .first();
+    if (!t) return null;
+    const recipient = BUTTON_RECIPIENT[a.kind];
+    const suggested = await bookingLanguage(ctx, b, recipient);
+    const language = a.language ?? suggested;
+    const s = await readSettings(ctx as unknown as MutationCtx);
+    const values = bookingValues(b, recipient, language, s, Date.now());
+    /* Signed by whoever is operating, not the hub's default name. */
+    const me = (acesso.nome ?? "").trim().split(/\s+/)[0];
+    if (me) values.remetente = me;
+    const text = pickText(t.texts, language);
+    if (!text) return null;
+    return {
+      text: fill(text.body, values, { keepEmpty: true }),
+      language: text.lang,
+      suggested,
+      languages: LANGUAGES.filter((l) => t.texts[l]?.body.trim()),
+      airport: key === "driverIntroAirport",
+    };
+  },
+});
+
+/* ─── Seeds ───────────────────────────────────────────────────────────── */
+
+/* The starting templates and rules (lib/automations/seeds.ts), switched
+   off. Idempotent: what exists is left as it is.
+     npx convex run automations:seedDefaults '{}' */
+export const seedDefaults = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const ids = new Map<string, Id<"messageTemplates">>();
+    let templatesCreated = 0;
+    let automationsCreated = 0;
+    for (const t of SEED_TEMPLATES) {
+      const existing = await ctx.db
+        .query("messageTemplates")
+        .withIndex("by_key", (q) => q.eq("key", t.key))
+        .first();
+      if (existing) {
+        ids.set(t.key, existing._id);
+        continue;
+      }
+      ids.set(t.key, await ctx.db.insert("messageTemplates", { ...t, updatedAt: now, updatedBy: "sistema" }));
+      templatesCreated++;
+    }
+    for (const a of SEED_AUTOMATIONS) {
+      const existing = await ctx.db
+        .query("automations")
+        .withIndex("by_seed", (q) => q.eq("seedKey", a.seedKey))
+        .first();
+      if (existing) continue;
+      const { template, ...rest } = a;
+      await ctx.db.insert("automations", { ...rest, templateId: ids.get(template)!, active: false, revision: 1, updatedAt: now, updatedBy: "sistema" });
+      automationsCreated++;
+    }
+    if (!(await ctx.db.query("automationSettings").first())) {
+      await ctx.db.insert("automationSettings", { ...DEFAULT_SETTINGS, updatedAt: now, updatedBy: "sistema" });
+    }
+    return { templatesCreated, automationsCreated };
+  },
+});

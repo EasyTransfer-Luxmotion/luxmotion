@@ -112,6 +112,11 @@ const DEFINICAO = [
       { chave: "definicoes", titulo: "Definições do site", ajuda: "Barra de anúncio, antecedência, câmbios e números; e, na Frota, as Classes e os Preços dos transfers." },
       { chave: "escassez", titulo: "Escassez (Ultra)", ajuda: "Números da secção de disponibilidade da página Ultra-luxo." },
       {
+        chave: "automacoes",
+        titulo: "Automações",
+        ajuda: "As mensagens automáticas por email e WhatsApp: os modelos, quando sai cada uma e a quem, e o histórico do que foi enviado.",
+      },
+      {
         chave: "integracoes",
         titulo: "Integrações",
         ajuda: "O estado das ligações à CloudTalk, Calendly, Google Drive, DocuSign, Moloni, WhatsApp e Resend, e a verificação de cada uma.",

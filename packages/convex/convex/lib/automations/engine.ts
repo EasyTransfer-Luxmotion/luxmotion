@@ -1,0 +1,239 @@
+import { internal } from "../../_generated/api";
+import type { Doc, Id } from "../../_generated/dataModel";
+import type { MutationCtx } from "../../_generated/server";
+import { isBookingEvent } from "./events";
+import { lisbonClock, lisbonToEpoch } from "./format";
+import { bookingMatches, driverStamp, isPaid, loadBooking, loadPerson, personMatches, type Settings } from "./subjects";
+import type { AutomationEvent, SubjectTable, Timing } from "./validators";
+
+/*
+ * The engine of the automations hub.
+ *
+ * An event is emitted inside the transaction that caused it (a payment, a
+ * driver chosen, a form saved): the runs are written and scheduled there,
+ * so two deliveries of the same Stripe webhook can't queue two messages
+ * (the key is unique) and a write that fails queues nothing.
+ *
+ * Nothing is rendered here. A run says «this automation, this subject, at
+ * this moment»; the text is filled when it is sent (automations.deliver),
+ * after checking again that it still makes sense. Cancelling is mostly
+ * that check, so nothing depends on finding and cancelling scheduled jobs.
+ */
+
+export const DEFAULT_SETTINGS = {
+  paused: false,
+  quietHours: { from: "22:00", to: "08:00" },
+  operationEmails: [] as string[],
+  operationWhatsapp: [] as string[],
+  whatsappSpacingSeconds: 20,
+};
+
+export async function readSettings(ctx: { db: MutationCtx["db"] }): Promise<Settings> {
+  const row = await ctx.db.query("automationSettings").first();
+  return row ?? ({ ...DEFAULT_SETTINGS, updatedAt: 0, updatedBy: "sistema" } as unknown as Settings);
+}
+
+const UNIT_MS = { minutes: 60_000, hours: 3_600_000, days: 86_400_000 } as const;
+
+/* When a run is due: the anchor (the event, or the pickup) moved by the
+   timing. Whole days can be pinned to a Lisbon hour («1 day before, at
+   18:00»). */
+export function fireAtOf(anchor: number, t: Timing): number {
+  const sign = t.direction === "before" ? -1 : 1;
+  const moved = anchor + sign * t.amount * UNIT_MS[t.unit];
+  if (t.unit !== "days" || !t.at || !/^\d{2}:\d{2}$/.test(t.at)) return moved;
+  return lisbonToEpoch(`${lisbonClock(moved).slice(0, 10)} ${t.at}`) ?? moved;
+}
+
+/* A run whose moment passed by less than this still goes (a payment that
+   lands a few minutes late); later than this it is skipped. */
+const LATE_GRACE_MS = 15 * 60_000;
+
+type Subject = { table: SubjectTable; id: string };
+
+async function automationsFor(ctx: MutationCtx, event: AutomationEvent, only?: Id<"automations">): Promise<Doc<"automations">[]> {
+  if (only) {
+    const a = await ctx.db.get(only);
+    return a && a.active && a.event === event ? [a] : [];
+  }
+  return await ctx.db
+    .query("automations")
+    .withIndex("by_event_active", (q) => q.eq("event", event).eq("active", true))
+    .collect();
+}
+
+export async function emitEvent(
+  ctx: MutationCtx,
+  event: AutomationEvent,
+  subject: Subject,
+  opts: { only?: Id<"automations"> } = {},
+): Promise<number> {
+  const automations = await automationsFor(ctx, event, opts.only);
+  if (!automations.length) return 0;
+  const now = Date.now();
+  let queued = 0;
+
+  if (isBookingEvent(event)) {
+    const b = await loadBooking(ctx, subject.id as Id<"orders">);
+    if (!b) return 0;
+    /* An experience bought in the transfer checkout is part of that
+       booking: it has no messages of its own. */
+    if (b.leg.transferOrderId) return 0;
+    for (const a of automations) {
+      if (!bookingMatches(b, a.filters)) continue;
+      let anchor = now;
+      let stamp: string = event;
+      if (event === "booking.pickup") {
+        const pickup = lisbonToEpoch(b.leg.departureDate);
+        if (pickup === null) continue;
+        anchor = pickup;
+        stamp = b.leg.departureDate;
+      } else if (event === "booking.driverAssigned") {
+        stamp = driverStamp(b.leg);
+      }
+      const dueAt = fireAtOf(anchor, a.timing);
+      /* Turned on after this happened: no backlog. A pickup reminder for a
+         trip still ahead is not backlog. */
+      if (event !== "booking.pickup" && a.activatedAt && anchor < a.activatedAt) continue;
+      if (event === "booking.pickup" && anchor < now) continue;
+      queued += await queueRun(ctx, a, {
+        subject,
+        orderId: b.outbound._id,
+        stamp,
+        dueAt,
+        late: dueAt < now - LATE_GRACE_MS,
+      });
+    }
+    return queued;
+  }
+
+  const p = await loadPerson(ctx, subject.table, subject.id);
+  if (!p) return 0;
+  for (const a of automations) {
+    if (!personMatches(p, event, a.filters)) continue;
+    if (a.activatedAt && now < a.activatedAt) continue;
+    queued += await queueRun(ctx, a, { subject, stamp: event, dueAt: fireAtOf(now, a.timing), late: false });
+  }
+  return queued;
+}
+
+async function queueRun(
+  ctx: MutationCtx,
+  a: Doc<"automations">,
+  r: { subject: Subject; orderId?: Id<"orders">; stamp: string; dueAt: number; late: boolean },
+): Promise<number> {
+  const key = `${a._id}:${r.subject.id}:${r.stamp}:${a.channel}`;
+  const existing = await ctx.db
+    .query("automationRuns")
+    .withIndex("by_key", (q) => q.eq("key", key))
+    .first();
+  if (existing) return 0;
+  const id = await ctx.db.insert("automationRuns", {
+    key,
+    automationId: a._id,
+    revision: a.revision,
+    event: a.event,
+    subjectTable: r.subject.table,
+    subjectId: r.subject.id,
+    orderId: r.orderId,
+    anchorStamp: r.stamp,
+    recipient: a.recipient,
+    channel: a.channel,
+    dueAt: r.dueAt,
+    status: r.late ? "skipped" : "pending",
+    reason: r.late ? "A hora de envio já tinha passado quando a reserva entrou." : undefined,
+  });
+  if (!r.late) await ctx.scheduler.runAt(Math.max(r.dueAt, Date.now()), internal.automations.deliver, { runId: id });
+  return 1;
+}
+
+/* Pending runs of a subject that no longer make sense: cancelled now, so
+   the history says so at once (the send-time check would also catch them). */
+export async function cancelPending(
+  ctx: MutationCtx,
+  subject: Subject,
+  reason: string,
+  keep: (r: Doc<"automationRuns">) => boolean = () => false,
+): Promise<number> {
+  const runs = await ctx.db
+    .query("automationRuns")
+    .withIndex("by_subject", (q) => q.eq("subjectTable", subject.table).eq("subjectId", subject.id))
+    .collect();
+  let n = 0;
+  for (const r of runs) {
+    if (r.status !== "pending" || keep(r)) continue;
+    await ctx.db.patch(r._id, { status: "cancelled", reason });
+    n++;
+  }
+  return n;
+}
+
+/*
+ * The orders trigger (lib/triggers.ts): every change to a booking leg goes
+ * through here and becomes the events it means.
+ */
+export async function onOrderChange(ctx: MutationCtx, before: Doc<"orders"> | null, after: Doc<"orders"> | null) {
+  if (!after || after.transferOrderId) return;
+  const subject = { table: "orders" as const, id: after._id };
+  const wasPaid = before ? isPaid(before) : false;
+  const paidNow = isPaid(after);
+
+  /* Paid: the booking's messages (once, on the outbound) and each leg's
+     pickup reminders. */
+  if (paidNow && !wasPaid) {
+    const b = await loadBooking(ctx, after._id);
+    if (b && !b.isReturn) await emitEvent(ctx, "booking.paid", subject);
+    await emitEvent(ctx, "booking.pickup", subject);
+  }
+
+  /* Cancelled after being paid: what was waiting is cancelled, then the
+     cancellation's own messages. */
+  if (before && before.status !== "cancelled" && after.status === "cancelled" && before.paymentStatus === "completed") {
+    await cancelPending(ctx, subject, "A reserva foi cancelada.");
+    const b = await loadBooking(ctx, after._id);
+    if (b && !b.isReturn) await emitEvent(ctx, "booking.cancelled", subject);
+  }
+
+  /* The pickup moved: the reminders for the old time go, new ones come. */
+  if (before && paidNow && wasPaid && before.departureDate !== after.departureDate) {
+    await cancelPending(ctx, subject, "A hora da recolha mudou.", (r) => r.event !== "booking.pickup");
+    await emitEvent(ctx, "booking.pickup", subject);
+  }
+
+  /* Another driver: what was queued for the previous one is cancelled. */
+  if (before && driverStamp(before) !== driverStamp(after)) {
+    await cancelPending(ctx, subject, "O motorista mudou.", (r) => r.event !== "booking.driverAssigned");
+    if (after.motorista?.trim() && paidNow) {
+      const b = await loadBooking(ctx, after._id);
+      if (b && !b.isReturn) await emitEvent(ctx, "booking.driverAssigned", subject);
+    }
+  }
+
+  /* The payment failed or the Stripe session expired. */
+  if (after.paymentStatus === "failed" && before?.paymentStatus !== "failed") {
+    const b = await loadBooking(ctx, after._id);
+    if (b && !b.isReturn) await emitEvent(ctx, "checkout.abandoned", subject);
+  }
+}
+
+/* A request, a partner lead or an application: saved, or approved. */
+export async function onPersonChange(
+  ctx: MutationCtx,
+  table: SubjectTable,
+  before: { status?: string; origem?: string } | null,
+  after: { _id: string; status?: string; origem?: string } | null,
+) {
+  if (!after) return;
+  const subject = { table, id: after._id };
+  /* Typed in by the team in the back-office: no «we received your
+     application» to someone who never filled the form. */
+  const fromSite = after.origem !== "manual";
+  if (!before && fromSite) {
+    const event: AutomationEvent =
+      table === "partnerLeads" ? "partnerLead.received" : table === "driverApplications" || table === "partnerApplications" ? "application.received" : "request.received";
+    await emitEvent(ctx, event, subject);
+  }
+  if ((table === "driverApplications" || table === "partnerApplications") && after.status === "approved" && before?.status !== "approved") {
+    await emitEvent(ctx, "application.approved", subject);
+  }
+}

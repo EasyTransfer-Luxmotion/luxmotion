@@ -318,6 +318,29 @@ candidaturas e leads (`avisarPedido`), avaliações e a verificação diária.
 sino. A chave é única porque estes pontos repetem-se. Num ambiente novo:
 `npx convex run notificacoes:preencher '{"dias":7}'`.
 
+**Automações** (`automations.ts`, `lib/automations/`; ecrãs em
+Automações no dashboard): as mensagens que saem sozinhas por WhatsApp
+(Evolution) e email (Resend). Uma automação é evento + destinatário +
+momento + modelo; cada envio é uma linha em `automationRuns` com chave
+única, posta na fila **na mesma transação** da escrita que a dispara
+(`emitEvent`, chamado pelos gatilhos de `lib/triggers.ts`). Um evento novo
+entra no catálogo (`lib/automations/events.ts`) e emite-se por aí, nunca com
+um envio directo. O texto preenche-se **na hora de sair** e o envio volta a
+confirmar tudo (paga, não cancelada, a recolha e o motorista iguais): mudar
+a recolha ou o motorista cancela o que estava em fila e põe o novo.
+- **Só `AUTOMATIONS_LIVE=true` escreve a clientes, motoristas e parceiros**
+  (só produção a terá). Sem ela, tudo vai para `AUTOMATIONS_TEST_EMAIL` /
+  `AUTOMATIONS_TEST_WHATSAPP`, ou fica «Não enviado».
+- Num ambiente novo: `npx convex run automations:seedDefaults '{}'` (os
+  modelos e as automações de partida, **desligadas**; idempotente). Os
+  modelos com `key` são também os botões da ficha da reserva.
+- A língua: a do checkout (`orders.language`), a do contacto, o indicativo
+  do telefone, inglês. Motoristas, parceiros e operação em português.
+- **Antes de ligar a confirmação em produção**, desligar a que o n8n/SendGrid
+  envia ao cliente, ou o cliente recebe duas. Quando o «Pedido recebido»
+  estiver ligado em produção, o `sendPedido`
+  (`EASYTRANSFER_PEDIDO_WEBHOOK_URL`) sai.
+
 **Verificação diária das parcerias** (`vigilancia.ts`, 07:00 UTC): checkout
 sem carros ou endereço inválido vão para o sininho; o email só sai onde há
 `RESEND_API_KEY` (produção).

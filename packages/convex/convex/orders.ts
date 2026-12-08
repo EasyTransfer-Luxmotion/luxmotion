@@ -638,6 +638,8 @@ export const startPayment = internalMutation({
     /* Diferença pequena para o mínimo do servidor (ver startPaymentAction). */
     avisoPreco: v.optional(v.string()),
     pricingSnapshot: v.optional(vPricingSnapshot),
+    /* The site language (pt en es fr de nl): the automatic messages. */
+    locale: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     // Cash payments are automatically marked as paid
@@ -692,6 +694,9 @@ export const startPayment = internalMutation({
     }
     if (args.selectedCheckoutAddons !== undefined) {
       updates.selectedCheckoutAddons = args.selectedCheckoutAddons;
+    }
+    if (args.locale && /^(pt|en|es|fr|de|nl)$/.test(args.locale)) {
+      updates.language = args.locale;
     }
 
     console.log("[Orders] startPayment - Updating order:", {
@@ -1012,6 +1017,9 @@ export const startPaymentAction = action({
     errorUrl: v.optional(v.string()),
     cancelUrl: v.optional(v.string()),
     language: v.optional(v.string()),
+    /* The site language itself (`language` above is Stripe's, pt or en):
+       the automatic messages go in it. */
+    locale: v.optional(v.string()),
     // Opções para Multibanco
     expiryDays: v.optional(v.number()),
     description: v.optional(v.string()),
@@ -1112,6 +1120,7 @@ export const startPaymentAction = action({
       selectedCheckoutAddons: args.selectedCheckoutAddons,
       ...(avisoPreco && { avisoPreco }),
       pricingSnapshot: calculado.snapshot,
+      locale: args.locale,
     };
 
     console.log("[Orders] startPaymentAction - Updating outbound order with:", {
@@ -1144,6 +1153,7 @@ export const startPaymentAction = action({
         email: args.email,
         driverNotes: args.driverNotes,
         selectedCheckoutAddons: args.selectedCheckoutAddons,
+        locale: args.locale,
       };
 
       await ctx.runMutation(internal.orders.startPayment, returnPaymentUpdates);

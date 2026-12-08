@@ -402,6 +402,8 @@ export function PaymentStep({ onContinue, onBack }: PaymentStepProps) {
       errorUrl,
       cancelUrl,
       language: locale === "pt" ? "pt" : "en",
+      /* The site language itself: the automatic messages go in it. */
+      locale,
     }
 
     setIsSubmitting(true)

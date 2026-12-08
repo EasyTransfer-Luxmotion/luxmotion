@@ -1,0 +1,443 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { api, internal } from "../convex/_generated/api";
+import type { Doc, Id } from "../convex/_generated/dataModel";
+import { triggers } from "../convex/lib/triggers";
+import { lisbonClock } from "../convex/lib/automations/format";
+import { makeTest } from "./convex";
+
+/*
+ * The automations hub (convex/automations.ts, lib/automations): events
+ * queue runs in the same write, the runs check again when they are sent,
+ * and nothing reaches a client outside production.
+ */
+
+const ADMIN = "recovery@example.com";
+const admin = { subject: ADMIN, issuer: "test", tokenIdentifier: `test|${ADMIN}`, email: ADMIN, emailVerified: true, name: "Carolina Silva" };
+
+let t: ReturnType<typeof makeTest>;
+let sent: { url: string; body: Record<string, unknown> }[];
+
+beforeEach(async () => {
+  vi.stubEnv("ADMIN_EMAILS", ADMIN);
+  vi.stubEnv("AUTOMATIONS_LIVE", "true");
+  vi.stubEnv("RESEND_API_KEY", "re_test");
+  vi.stubEnv("EVOLUTION_API_URL", "https://evolution.example.com");
+  vi.stubEnv("EVOLUTION_API_KEY", "key");
+  vi.stubEnv("EVOLUTION_INSTANCE", "easytransfer");
+  sent = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      sent.push({ url: String(url), body });
+      const reply = String(url).includes("resend") ? { id: `re_${sent.length}` } : { key: { id: `wa_${sent.length}` } };
+      return new Response(JSON.stringify(reply), { status: 200, headers: { "Content-Type": "application/json" } });
+    }),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  t = makeTest();
+  await t.mutation(internal.automations.seedDefaults, {});
+  /* No quiet hours and the shortest spacing: the tests run at any hour. */
+  await asAdmin().mutation(api.automations.saveSettings, {
+    quietHours: { from: "00:00", to: "00:00" },
+    operationEmails: ["operacao@example.com"],
+    operationWhatsapp: [],
+    whatsappSpacingSeconds: 5,
+    senderName: "Carolina",
+    reviewUrl: "https://g.page/r/easytransfer/review",
+  });
+});
+
+afterEach(async () => {
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const asAdmin = () => t.withIdentity(admin);
+
+/* The settings as saveSettings takes them, with some changed. */
+async function changeSettings(patch: Record<string, unknown>) {
+  const { paused: _p, updatedAt: _u, updatedBy: _b, ...s } = await asAdmin().query(api.automations.settings, {});
+  await asAdmin().mutation(api.automations.saveSettings, { ...s, ...patch });
+}
+const write = <T,>(fn: (db: Parameters<Parameters<typeof t.run>[0]>[0]["db"]) => Promise<T>) => t.run(async (ctx) => fn(triggers.wrapDB(ctx).db));
+
+const lisbonDay = (offset = 0) => lisbonClock(Date.now() + offset * 86_400_000).slice(0, 10);
+
+async function automation(seedKey: string) {
+  return (await t.run((ctx) =>
+    ctx.db
+      .query("automations")
+      .withIndex("by_seed", (q) => q.eq("seedKey", seedKey))
+      .first(),
+  ))!;
+}
+
+async function turnOn(...seedKeys: string[]) {
+  for (const k of seedKeys) await asAdmin().mutation(api.automations.setActive, { id: (await automation(k))._id, active: true });
+}
+
+type OrderInput = Partial<Doc<"orders">>;
+
+/* A booking leg not yet paid. */
+async function booking(o: OrderInput = {}) {
+  return await write((db) =>
+    db.insert("orders", {
+      orderNumber: "ET100",
+      status: "pending",
+      paymentStatus: "pending",
+      paymentMethod: "ccard",
+      departure: { location: "Quinta Aimee Grace, Ericeira" },
+      arrival: { location: "Lisbon Airport" },
+      departureDate: `${lisbonDay(3)} 10:00`,
+      passengers: 2,
+      adults: 2,
+      children: 0,
+      isRoundTrip: false,
+      totalAmount: 70,
+      vehicleName: "Business Class Van",
+      customerName: "Aimee Azoulay",
+      customerEmail: "aimee@example.com",
+      customerPhone: "+447700900123",
+      createdAt: 0,
+      updatedAt: 0,
+      ...o,
+    } as never),
+  );
+}
+
+const pay = (id: Id<"orders">) => write((db) => db.patch(id, { paymentStatus: "completed", status: "paid" }));
+
+const runsOf = (orderId: Id<"orders">) =>
+  t.run((ctx) =>
+    ctx.db
+      .query("automationRuns")
+      .withIndex("by_subject", (q) => q.eq("subjectTable", "orders").eq("subjectId", orderId))
+      .collect(),
+  );
+
+const deliver = (runId: Id<"automationRuns">) => t.action(internal.automations.deliver, { runId });
+const run = (id: Id<"automationRuns">) => t.run((ctx) => ctx.db.get(id));
+
+describe("a paid booking", () => {
+  test("queues the confirmation now and the reminder for the eve at 18:00", async () => {
+    await turnOn("confirmation", "pickupReminder");
+    const id = await booking();
+    await pay(id);
+    const runs = await runsOf(id);
+    expect(runs.map((r) => r.event).sort()).toEqual(["booking.paid", "booking.pickup"]);
+    const reminder = runs.find((r) => r.event === "booking.pickup")!;
+    expect(reminder.status).toBe("pending");
+    expect(lisbonClock(reminder.dueAt)).toBe(`${lisbonDay(2)} 18:00`);
+
+    const confirmation = runs.find((r) => r.event === "booking.paid")!;
+    await deliver(confirmation._id);
+    const done = (await run(confirmation._id))!;
+    expect(done.status).toBe("sent");
+    expect(done.to).toBe("+447700900123");
+    /* A UK number and no language at checkout: English. */
+    expect(done.language).toBe("en");
+    expect(done.text).toContain("Hiii Aimee 👋, I am Carolina from EasyTransfer Ericeira");
+    expect(done.text).toContain("Total price: €70");
+    /* No driver yet: the lines are left out, not sent empty. */
+    expect(done.text).not.toContain("Driver name");
+    expect(sent.at(-1)!.url).toContain("/message/sendText/easytransfer");
+    expect(sent.at(-1)!.body.number).toBe("447700900123");
+  });
+
+  test("the language: the checkout's, then the phone's, then English", async () => {
+    await turnOn("confirmationEmail");
+    const es = await booking({ language: "es" } as OrderInput);
+    const de = await booking({ customerPhone: "+4915112345678" });
+    for (const id of [es, de]) await pay(id);
+    const [rEs] = await runsOf(es);
+    const [rDe] = await runsOf(de);
+    await deliver(rEs!._id);
+    await deliver(rDe!._id);
+    expect((await run(rEs!._id))!.subject).toBe("Su reserva ET100 está confirmada");
+    expect((await run(rDe!._id))!.language).toBe("de");
+  });
+
+  test("paid twice (Stripe delivers again) queues once", async () => {
+    await turnOn("confirmation");
+    const id = await booking();
+    await pay(id);
+    await write((db) => db.patch(id, { paymentStatus: "completed", updatedAt: 1 }));
+    expect(await runsOf(id)).toHaveLength(1);
+  });
+
+  test("an automation switched on after the payment sends nothing for it", async () => {
+    const id = await booking();
+    await pay(id);
+    await turnOn("confirmation");
+    expect(await runsOf(id)).toHaveLength(0);
+  });
+
+  test("a pickup rule switched on later queues the trips already booked", async () => {
+    const id = await booking();
+    await pay(id);
+    await turnOn("pickupReminder");
+    await t.finishInProgressScheduledFunctions();
+    await vi.advanceTimersByTimeAsync(0);
+    await t.finishInProgressScheduledFunctions();
+    const runs = await runsOf(id);
+    expect(runs.filter((r) => r.event === "booking.pickup" && r.status === "pending")).toHaveLength(1);
+  });
+});
+
+describe("what changes after it is queued", () => {
+  test("a new pickup time cancels the old reminder and queues another", async () => {
+    await turnOn("pickupReminder");
+    const id = await booking();
+    await pay(id);
+    await write((db) => db.patch(id, { departureDate: `${lisbonDay(5)} 09:30` }));
+    const runs = await runsOf(id);
+    expect(runs.map((r) => [r.status, r.anchorStamp]).sort()).toEqual([
+      ["cancelled", `${lisbonDay(3)} 10:00`],
+      ["pending", `${lisbonDay(5)} 09:30`],
+    ]);
+    expect(runs.find((r) => r.status === "cancelled")!.reason).toBe("A hora da recolha mudou.");
+  });
+
+  test("a cancelled booking cancels what was waiting and sends the cancellation", async () => {
+    await turnOn("pickupReminder", "bookingCancelled");
+    const id = await booking();
+    await pay(id);
+    await write((db) => db.patch(id, { status: "cancelled" }));
+    const runs = await runsOf(id);
+    expect(runs.find((r) => r.event === "booking.pickup")!.status).toBe("cancelled");
+    const c = runs.find((r) => r.event === "booking.cancelled")!;
+    await deliver(c._id);
+    expect((await run(c._id))!.subject).toBe("Your booking ET100 was cancelled");
+  });
+
+  test("the driver's message goes to the driver chosen, with David's format", async () => {
+    await turnOn("driverService");
+    const id = await booking({ paymentMethod: "cash" });
+    await pay(id);
+    await write((db) => db.patch(id, { motorista: "João Silva", motoristaTelefone: "+351911111111" }));
+    await write((db) => db.patch(id, { motorista: "Rui Costa", motoristaTelefone: "+351922222222" }));
+    const runs = (await runsOf(id)).filter((r) => r.event === "booking.driverAssigned");
+    expect(runs.map((r) => r.status).sort()).toEqual(["cancelled", "pending"]);
+    const current = runs.find((r) => r.status === "pending")!;
+    await deliver(current._id);
+    const done = (await run(current._id))!;
+    expect(done.to).toBe("+351922222222");
+    expect(done.text).toContain("*ET100*");
+    expect(done.text).toContain("Quando: *");
+    expect(done.text).toContain("da manhã*");
+    expect(done.text).toContain("Recolha: *Quinta Aimee Grace, Ericeira*");
+    expect(done.text).toContain("Pessoas: 2 (2 adultos, 0 crianças)");
+    expect(done.text).toContain("Cliente: Aimee Azoulay\n+447700900123");
+    expect(done.text).toContain("Cobrar ao cliente em dinheiro: *70 €*.");
+    /* No flight, no stops: those lines are not there. */
+    expect(done.text).not.toContain("Voo:");
+    expect(done.text).not.toContain("Paragens:");
+  });
+
+  test("the airport introduction only for a pickup at Lisbon airport", async () => {
+    await turnOn("driverIntro", "driverIntroAirport");
+    const airport = await booking({ departure: { location: "Lisbon Airport", placeId: "ChIJgwHZFkYyGQ0RRm0DWD6lZgo" } });
+    const hotel = await booking();
+    for (const id of [airport, hotel]) {
+      await pay(id);
+      await write((db) => db.patch(id, { motorista: "Rui Costa", motoristaTelefone: "+351922222222" }));
+    }
+    const a = (await runsOf(airport))[0]!;
+    const h = (await runsOf(hotel))[0]!;
+    await deliver(a._id);
+    await deliver(h._id);
+    /* The second WhatsApp waits for its slot (5 s after the first). */
+    expect((await run(h._id))!.status).toBe("pending");
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await run(a._id))!.text).toContain("The meeting point is:");
+    expect((await run(h._id))!.text).toContain("at Quinta Aimee Grace, Ericeira.");
+  });
+});
+
+describe("the safeguards", () => {
+  test("outside production it goes to the test recipient, or not at all", async () => {
+    vi.stubEnv("AUTOMATIONS_LIVE", "");
+    await turnOn("confirmationEmail");
+    const a = await booking();
+    await pay(a);
+    const [ra] = await runsOf(a);
+    await deliver(ra!._id);
+    expect((await run(ra!._id))!).toMatchObject({ status: "skipped", to: "aimee@example.com" });
+
+    vi.stubEnv("AUTOMATIONS_TEST_EMAIL", "teste@easytransfer.pt");
+    const b = await booking();
+    await pay(b);
+    const [rb] = await runsOf(b);
+    await deliver(rb!._id);
+    expect((await run(rb!._id))!).toMatchObject({ status: "sent", to: "aimee@example.com", redirectedTo: "teste@easytransfer.pt" });
+    expect(sent.at(-1)!.body.to).toEqual(["teste@easytransfer.pt"]);
+  });
+
+  test("paused: what comes due is skipped", async () => {
+    await turnOn("confirmation");
+    await asAdmin().mutation(api.automations.setPaused, { paused: true });
+    const id = await booking();
+    await pay(id);
+    const [r] = await runsOf(id);
+    await deliver(r!._id);
+    expect((await run(r!._id))!).toMatchObject({ status: "skipped", reason: "As automações estavam em pausa." });
+  });
+
+  test("quiet hours: the message waits for the morning", async () => {
+    await turnOn("confirmation");
+    const now = lisbonClock(Date.now()).slice(11);
+    const later = lisbonClock(Date.now() + 2 * 3_600_000).slice(11);
+    await changeSettings({ quietHours: { from: now, to: later } });
+    const id = await booking();
+    await pay(id);
+    const [r] = await runsOf(id);
+    await deliver(r!._id);
+    const waiting = (await run(r!._id))!;
+    expect(waiting.status).toBe("pending");
+    expect(waiting.dueAt).toBeGreaterThan(Date.now() + 3_600_000);
+    /* So the afterEach can finish what is scheduled. */
+    await changeSettings({ quietHours: { from: "00:00", to: "00:00" } });
+  });
+
+  test("a required value missing skips the message and says which", async () => {
+    await turnOn("reviewRequest");
+    await changeSettings({ reviewUrl: "" });
+    const id = await booking({ departureDate: `${lisbonDay(0)} 23:59` });
+    await pay(id);
+    const r = (await runsOf(id)).find((x) => x.event === "booking.pickup")!;
+    await deliver(r._id);
+    expect((await run(r._id))!.reason).toContain("«Link para avaliar (Definições)»");
+  });
+
+  test("a resend keeps every reference of the original", async () => {
+    await turnOn("confirmationEmail");
+    const id = await booking();
+    await pay(id);
+    const [r] = await runsOf(id);
+    await deliver(r!._id);
+    const again = await asAdmin().mutation(api.automations.resend, { runId: r!._id });
+    const copy = (await run(again))!;
+    expect(copy).toMatchObject({ retryOf: r!._id, subjectId: id, orderId: id, automationId: r!.automationId, event: "booking.paid", createdBy: ADMIN });
+    await deliver(again);
+    expect((await run(again))!.status).toBe("sent");
+  });
+
+  test("a template must not use what its event does not fill", async () => {
+    const tpl = await asAdmin().mutation(api.automations.saveTemplate, {
+      name: "Pedido",
+      channel: "email",
+      audience: "external",
+      texts: { pt: { subject: "Olá", body: "Olá {nome}, o seu voo {voo}" }, en: { subject: "Hi", body: "Hi {nome}, your flight {voo}" } },
+    });
+    await expect(
+      asAdmin().mutation(api.automations.save, {
+        name: "Pedido recebido",
+        event: "request.received",
+        recipient: "client",
+        channel: "email",
+        templateId: tpl,
+        timing: { amount: 0, unit: "minutes", direction: "after" },
+        filters: {},
+        respectQuietHours: false,
+        active: true,
+      }),
+    ).rejects.toThrow(/voo/);
+  });
+});
+
+const driverApplication = {
+  operatingZone: "Lisboa",
+  fullName: "Rui Costa",
+  email: "rui@example.com",
+  representativeEmail: "rui@example.com",
+  phone: "+351922222222",
+  whatsapp: "+351922222222",
+  languages: [],
+  referral: "",
+  vehicleCategory: "",
+  vehicleBrand: "",
+  vehicleModel: "",
+  vehiclePlate: "",
+  vehicleColor: "",
+  vehicleYear: "",
+  vehicleOwnership: "",
+  vehiclePassengerCapacity: "",
+  vehicleLuggageCapacity: "",
+  vehicleTvdeLicensed: "",
+  vehicleInteriorPhotoIds: [],
+  vehicleExteriorPhotoIds: [],
+  childSeatBaby: 0,
+  childSeatChild: 0,
+  childSeatBooster: 0,
+  surfboardRack: false,
+  amenities: [],
+  billingAccountHolder: "",
+  billingInvoiceName: "",
+  billingSwiftBic: "",
+  billingIban: "",
+  billingNif: "",
+  billingTaxOffice: "",
+  billingAddress: "",
+  availabilityDays: [],
+  availabilityShifts: [],
+  termsAccepted: true,
+  queuePosition: 1,
+  createdAt: 0,
+};
+
+describe("requests and applications", () => {
+  test("a wedding request gets its acknowledgement", async () => {
+    await turnOn("requestReceived");
+    const id = await write((db) =>
+      db.insert("weddingQuoteSubmissions", {
+        fullName: "Ana Costa",
+        email: "ana@example.com",
+        phone: "+351912345678",
+        createdAt: Date.now(),
+      } as never),
+    );
+    const runs = await t.run((ctx) =>
+      ctx.db
+        .query("automationRuns")
+        .withIndex("by_subject", (q) => q.eq("subjectTable", "weddingQuoteSubmissions").eq("subjectId", id))
+        .collect(),
+    );
+    expect(runs).toHaveLength(1);
+    await deliver(runs[0]!._id);
+    expect((await run(runs[0]!._id))!).toMatchObject({ status: "sent", language: "pt", subject: "Recebemos o seu pedido" });
+  });
+
+  test("an approved driver application", async () => {
+    await turnOn("applicationApproved");
+    const id = await write((db) =>
+      db.insert("driverApplications", {
+        ...driverApplication,
+        status: "reviewing",
+        origem: "manual",
+      } as never),
+    );
+    await write((db) => db.patch(id, { status: "approved" }));
+    const [r] = await t.run((ctx) =>
+      ctx.db
+        .query("automationRuns")
+        .withIndex("by_subject", (q) => q.eq("subjectTable", "driverApplications").eq("subjectId", id))
+        .collect(),
+    );
+    await deliver(r!._id);
+    expect((await run(r!._id))!).toMatchObject({ status: "sent", to: "rui@example.com", subject: "A sua candidatura foi aprovada" });
+  });
+});
+
+describe("the booking's buttons", () => {
+  test("the confirmation keeps the empty lines for the operation, signed by who is operating", async () => {
+    const id = await booking();
+    await pay(id);
+    const r = (await asAdmin().query(api.automations.renderForOrder, { orderId: id, kind: "confirmation", language: "pt" }))!;
+    expect(r.text).toContain("o meu nome é Carolina, da EasyTransfer Ericeira");
+    expect(r.text).toContain("Motorista: \n");
+    expect(r.suggested).toBe("en");
+  });
+});
