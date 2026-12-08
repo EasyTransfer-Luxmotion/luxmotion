@@ -14,6 +14,7 @@
  */
 
 import type { Doc } from "../_generated/dataModel";
+import { chargedAmount, isCheckoutExperience } from "./chargedAmount";
 
 /** As dez tabelas de formulário. O validador correspondente está em `pipedrive.ts`. */
 export type TabelaLead =
@@ -140,7 +141,7 @@ export function formatarData(valor: string | number | undefined): string | undef
   return montar(p.year!, p.month!, p.day!, p.hour, p.minute);
 }
 
-function euros(valor: number | undefined): string | undefined {
+export function euros(valor: number | undefined): string | undefined {
   if (valor === undefined) return undefined;
   // Cêntimos só quando os há: um orçamento de 12 000 não precisa de ",00", mas
   // um total de 360,5 tem de se ler "360,50".
@@ -505,7 +506,13 @@ export function mapearReservaPaga(encomendas: Doc<"orders">[]): NegocioPipedrive
     ? encurtar(principal.arrival.location, 45)
     : `${encurtar(principal.departure.location, 35)} → ${encurtar(principal.arrival.location, 35)}`;
 
-  const total = encomendas.reduce((soma, o) => soma + (o.totalAmount ?? 0), 0);
+  /* What the customer paid: the legs. The experiences bought in the checkout
+     are already inside them (lib/chargedAmount.ts); they are listed apart. */
+  const total = encomendas.reduce((soma, o) => soma + chargedAmount(o), 0);
+  const experiences = encomendas
+    .filter(isCheckoutExperience)
+    .map((o) => `${o.orderNumber ?? o._id} (${euros(o.totalAmount ?? 0)})`)
+    .join(", ");
   const extras = encomendas
     .flatMap((o) => [
       ...(o.selectedCheckoutAddons ?? []).map((a) => `${a.label} (${euros(a.price)})`),
@@ -541,6 +548,7 @@ export function mapearReservaPaga(encomendas: Doc<"orders">[]): NegocioPipedrive
       ["Modo", principal.sharingMode === "shared" ? "lugar partilhado" : undefined],
       ["Pagamento", principal.paymentMethod],
       ["Extras", extras],
+      ["Experiências (incluídas no total)", experiences],
       ["Total", euros(total)],
       ["Parceiro", principal.partnershipName],
     ]),

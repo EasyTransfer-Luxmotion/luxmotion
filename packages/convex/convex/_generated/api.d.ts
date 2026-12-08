@@ -68,6 +68,7 @@ import type * as lib_bunny from "../lib/bunny.js";
 import type * as lib_calendly from "../lib/calendly.js";
 import type * as lib_candidaturasContactos from "../lib/candidaturasContactos.js";
 import type * as lib_catalogTranslations from "../lib/catalogTranslations.js";
+import type * as lib_chargedAmount from "../lib/chargedAmount.js";
 import type * as lib_cloudtalk from "../lib/cloudtalk.js";
 import type * as lib_contactFacts from "../lib/contactFacts.js";
 import type * as lib_contactos from "../lib/contactos.js";
@@ -235,6 +236,7 @@ declare const fullApi: ApiFromModules<{
   "lib/calendly": typeof lib_calendly;
   "lib/candidaturasContactos": typeof lib_candidaturasContactos;
   "lib/catalogTranslations": typeof lib_catalogTranslations;
+  "lib/chargedAmount": typeof lib_chargedAmount;
   "lib/cloudtalk": typeof lib_cloudtalk;
   "lib/contactFacts": typeof lib_contactFacts;
   "lib/contactos": typeof lib_contactos;

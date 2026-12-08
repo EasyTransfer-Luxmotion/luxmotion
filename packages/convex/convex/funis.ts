@@ -8,10 +8,11 @@ import { internal } from "./_generated/api";
 import { exigirAdmin, lerAcesso, permite, temCapacidade, type Acesso } from "./lib/admin";
 import { chega, type Capacidade, type Nivel } from "./lib/permissoes";
 import { CHAVES_FUNIL, FUNIS, SEGMENTOS, eChaveFunil, moduloDoCartao, modulosDoFunil, segmentoDaOrigem, tituloDaOrigem, type ChaveFunil, type Etapa } from "./lib/funis";
-import { colocarNoFunil, entrarNoFunil, entrarReservaNoFunil } from "./lib/funilEntrada";
+import { bookingOrders, colocarNoFunil, entrarNoFunil, entrarReservaNoFunil } from "./lib/funilEntrada";
+import { chargedAmount, isCheckoutExperience } from "./lib/chargedAmount";
 import { aplicarEtapaNaOrigem } from "./lib/funilEstado";
 import { ativarCarteira } from "./contactos";
-import type { TabelaLead } from "./lib/pipedriveMapa";
+import { euros, type TabelaLead } from "./lib/pipedriveMapa";
 import { arquivarNoDrive, exigirDocumentosValidados, zona } from "./candidaturas";
 import { tipoDaEncomenda, tipoDoPedido } from "./lib/tipoServico";
 import { categoriasDe, estadoDaDocumentacao, type Documentacao, type Tabela } from "./lib/avaliacao";
@@ -797,6 +798,64 @@ export const entrarReserva = internalMutation({
     const outra = o.relatedOrderId ? await ctx.db.get(o.relatedOrderId) : null;
     const ida = outra && outra._creationTime < o._creationTime ? outra : o;
     return (await entrarReservaNoFunil(ctx, ida)) !== null;
+  },
+});
+
+/*
+ * One-off: the cards of paid bookings counted the experiences bought in the
+ * transfer checkout twice (lib/chargedAmount.ts) — 360 € on a card for 300 €
+ * paid. Sets the value, and the "Total" line of the note, to what was paid.
+ * Only a card whose value is still the wrong sum is touched: one edited by
+ * hand since keeps its value and is only counted.
+ *
+ * Dry run unless `apply`; one page per call. With `apply` it carries on by
+ * itself to the last page (the summary of each page is in the logs).
+ *   npx convex run funis:fixBookingCardValues '{}'
+ *   npx convex run funis:fixBookingCardValues '{"apply":true}'
+ */
+export const fixBookingCardValues = internalMutation({
+  args: { apply: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { apply, cursor }) => {
+    const page = await ctx.db
+      .query("negocios")
+      .withIndex("by_origem", (q) => q.eq("origem", "orders"))
+      .paginate({ cursor: cursor ?? null, numItems: 200 });
+    const fixes: { card: Id<"negocios">; title: string; from: number; to: number }[] = [];
+    let editedByHand = 0;
+    for (const card of page.page) {
+      const orderId = card.origemId ? ctx.db.normalizeId("orders", card.origemId) : null;
+      const outbound = orderId ? await ctx.db.get(orderId) : null;
+      if (!outbound) continue;
+      const orders = await bookingOrders(ctx, outbound);
+      if (!orders.some(isCheckoutExperience)) continue;
+      const wrong = orders.reduce((sum, o) => sum + (o.totalAmount ?? 0), 0);
+      const right = orders.reduce((sum, o) => sum + chargedAmount(o), 0);
+      if (Math.abs((card.valor ?? 0) - wrong) >= 0.005) {
+        if (Math.abs((card.valor ?? 0) - right) >= 0.005) editedByHand++;
+        continue;
+      }
+      fixes.push({ card: card._id, title: card.titulo, from: wrong, to: right });
+      if (!apply) continue;
+      const oldTotal = `Total: ${euros(wrong)}`;
+      await ctx.db.patch(card._id, {
+        valor: right || undefined,
+        ...(card.nota?.includes(oldTotal) ? { nota: card.nota.replace(oldTotal, `Total: ${euros(right)}`) } : {}),
+      });
+      await ctx.db.insert("negocioAtividades", {
+        negocioId: card._id,
+        tipo: "editado",
+        por: "sistema",
+        texto: `Valor corrigido de ${euros(wrong)} para ${euros(right)}: as experiências compradas no checkout estavam contadas duas vezes.`,
+        em: Date.now(),
+      });
+    }
+    console.log(
+      `[Funis] fixBookingCardValues${apply ? "" : " (dry run)"}: ${page.page.length} cards read, ${fixes.length} ${apply ? "fixed" : "to fix"}, ${editedByHand} edited by hand left alone.`,
+    );
+    if (apply && !page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.funis.fixBookingCardValues, { apply: true, cursor: page.continueCursor });
+    }
+    return { read: page.page.length, fixes, editedByHand, isDone: page.isDone, continueCursor: page.continueCursor };
   },
 });
 

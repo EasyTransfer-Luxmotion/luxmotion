@@ -14,7 +14,7 @@
  * candidatura, que o cartão abre.
  */
 
-import type { MutationCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { eOrigem, funilDaOrigem as chaveDaOrigem, type OrigemFunil } from "./funis";
 import { ligarContacto } from "./contactos";
@@ -218,13 +218,10 @@ export async function entrarNoFunil(
   });
 }
 
-/* Uma reserva paga: um cartão por pagamento, com a ida, a volta e os tours
-   vendidos em upsell juntos (como o webhook da operação os junta). */
-export async function entrarReservaNoFunil(
-  ctx: MutationCtx,
-  ida: Doc<"orders">,
-  extra: { criadoEm?: number; etapaAberta?: number } = {},
-): Promise<Id<"negocios"> | null> {
+/* The orders of one payment, as the operation webhook groups them: the
+   outbound first, then the return, then the experiences bought in the
+   checkout. */
+export async function bookingOrders(ctx: QueryCtx, ida: Doc<"orders">): Promise<Doc<"orders">[]> {
   const encomendas: Doc<"orders">[] = [ida];
   const volta = ida.relatedOrderId ? await ctx.db.get(ida.relatedOrderId) : null;
   if (volta) encomendas.push(volta);
@@ -233,6 +230,18 @@ export async function entrarReservaNoFunil(
     .withIndex("by_transfer_order", (q) => q.eq("transferOrderId", ida._id))
     .collect();
   encomendas.push(...tours);
+  return encomendas;
+}
+
+/* Uma reserva paga: um cartão por pagamento, com a ida, a volta e os tours
+   vendidos em upsell juntos (como o webhook da operação os junta). */
+export async function entrarReservaNoFunil(
+  ctx: MutationCtx,
+  ida: Doc<"orders">,
+  extra: { criadoEm?: number; etapaAberta?: number } = {},
+): Promise<Id<"negocios"> | null> {
+  const encomendas = await bookingOrders(ctx, ida);
+  const volta = encomendas.find((o) => o._id === ida.relatedOrderId) ?? null;
   const negocio = mapearReservaPaga(encomendas);
   if (!negocio) return null;
   const id = await colocarNoFunil(ctx, {

@@ -4,6 +4,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { GenericDatabaseReader, GenericDatabaseWriter } from "convex/server";
 import type { DataModel } from "../_generated/dataModel";
 import { applyStats, statsOf, type StoredContribution } from "./orderStats";
+import { chargedAmount } from "./chargedAmount";
 import { TIPO_DA_TABELA, estadoDe, grupoDe, resumo, type Qualquer } from "./requests";
 
 /*
@@ -107,10 +108,12 @@ export const isTour = (o: Doc<"orders">) => Boolean(o.tourBookingId) || (o.order
 export async function factsOf(ctx: Reader, o: Doc<"orders">): Promise<FactEntry[]> {
   const view = VIEW_OF[o.status];
   const slot = slotOf(view, o._id);
+  /* An experience bought in the transfer checkout is paid inside the legs. */
+  const money = chargedAmount(o);
   const out: FactEntry[] = [
     /* With the money of the services: Finanças → "Garantido" sums the paid
        trips still to happen (estatistica.resumoFinancas). */
-    { ns: ["trip", slot], key: o.departureDate, sum: view === "reservas" ? (o.totalAmount ?? 0) : 0 },
+    { ns: ["trip", slot], key: o.departureDate, sum: view === "reservas" ? money : 0 },
     { ns: ["created", slot], key: o._creationTime, sum: 0 },
     { ns: ["total", slot], key: o.totalAmount ?? 0, sum: 0 },
   ];
@@ -142,13 +145,13 @@ export async function factsOf(ctx: Reader, o: Doc<"orders">): Promise<FactEntry[
     if (!isReturn) out.push({ ns: ["svc", "reservas"], key: o.departureDate, sum: 0 });
     /* The client's and the organisation's bookings (lib/contactFacts.ts). */
     const leg = isReturn ? "r" : "o";
-    if (o.contactoId) out.push({ ns: ["contact", o.contactoId, leg], key: o._creationTime, sum: o.totalAmount ?? 0 });
-    if (o.organizacaoId) out.push({ ns: ["org", o.organizacaoId, leg], key: o._creationTime, sum: o.totalAmount ?? 0 });
+    if (o.contactoId) out.push({ ns: ["contact", o.contactoId, leg], key: o._creationTime, sum: money });
+    if (o.organizacaoId) out.push({ ns: ["org", o.organizacaoId, leg], key: o._creationTime, sum: money });
     /* The partner's numbers (parceiros.lista/detalhe): bookings count the
        outbound legs only, revenue both. Filed by the outbound's creation, the
        moment the partner sold it. */
     if (outbound.partnershipId) {
-      out.push({ ns: ["partner", outbound.partnershipId, isReturn ? "return" : "outbound"], key: outbound._creationTime, sum: o.totalAmount ?? 0 });
+      out.push({ ns: ["partner", outbound.partnershipId, isReturn ? "return" : "outbound"], key: outbound._creationTime, sum: money });
       if (!isReturn && isTour(o)) out.push({ ns: ["partner", outbound.partnershipId, "tour"], key: outbound._creationTime, sum: 0 });
     }
   }

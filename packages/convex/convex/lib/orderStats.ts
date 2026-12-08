@@ -1,5 +1,6 @@
 import type { GenericDatabaseReader, GenericDatabaseWriter } from "convex/server";
 import type { DataModel, Doc } from "../_generated/dataModel";
+import { chargedAmount } from "./chargedAmount";
 import { ESTADOS_DE_SERVICO, METODOS, SEM_METODO, SEM_PARCEIRO, local, origemNoEndereco, paraDia, parceiroDe } from "./orderLabels";
 
 /*
@@ -136,7 +137,9 @@ export async function statsOf(ctx: Reader, o: Doc<"orders">): Promise<Contributi
 
   /* The funnel, every status: started, cancelled, cancelled after paying. */
   const c = isReturn ? 0 : 1;
-  const valor = o.totalAmount ?? 0;
+  /* An experience bought in the transfer checkout counts as a service, but
+     its money is in the transfer legs (lib/chargedAmount.ts). */
+  const valor = chargedAmount(o);
   if (c) add("funil", `iniciados#${hash32(o._id) % FUNNEL_SHARDS}`, { n: 1 });
   if (c && o.status === "cancelled") add("funil", "canceladas", { n: 1 });
   if (o.status === "cancelled" && o.paymentStatus === "completed") add("funil", "perdas", { n: c, v: valor });
