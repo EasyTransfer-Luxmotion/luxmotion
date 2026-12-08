@@ -3,6 +3,7 @@ import { api, internal } from "../convex/_generated/api";
 import type { Doc, Id } from "../convex/_generated/dataModel";
 import { triggers } from "../convex/lib/triggers";
 import { lisbonClock } from "../convex/lib/automations/format";
+import { countsOf } from "../convex/lib/automations/counts";
 import { makeTest } from "./convex";
 
 /*
@@ -439,5 +440,85 @@ describe("the booking's buttons", () => {
     expect(r.text).toContain("o meu nome é Carolina, da EasyTransfer Ericeira");
     expect(r.text).toContain("Motorista: \n");
     expect(r.suggested).toBe("en");
+  });
+});
+
+describe("what the audit found", () => {
+  test("a pickup moved and moved back gets its reminder again", async () => {
+    await turnOn("pickupReminder");
+    const id = await booking();
+    await pay(id);
+    await write((db) => db.patch(id, { departureDate: `${lisbonDay(5)} 09:30` }));
+    await write((db) => db.patch(id, { departureDate: `${lisbonDay(3)} 10:00` }));
+    const runs = await runsOf(id);
+    /* The first key was taken by the cancelled run: the new one is «#2». */
+    const waiting = runs.filter((r) => r.status === "pending");
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]!.anchorStamp).toBe(`${lisbonDay(3)} 10:00`);
+    expect(waiting[0]!.key.endsWith("#2")).toBe(true);
+  });
+
+  test("a message about a trip that already happened is not sent", async () => {
+    await turnOn("driverService");
+    const past = lisbonClock(Date.now() - 2 * 3_600_000);
+    const id = await booking({ departureDate: past });
+    await pay(id);
+    await write((db) => db.patch(id, { motorista: "Rui Costa", motoristaTelefone: "+351922222222" }));
+    const [r] = (await runsOf(id)).filter((x) => x.event === "booking.driverAssigned");
+    await deliver(r!._id);
+    expect((await run(r!._id))!).toMatchObject({ status: "skipped", reason: "A recolha já tinha passado quando a mensagem ia sair." });
+    expect(sent).toHaveLength(0);
+  });
+
+  test("the list's counts follow the runs", async () => {
+    await turnOn("confirmationEmail");
+    const a = await automation("confirmationEmail");
+    const counts = () => t.run((ctx) => countsOf(ctx, a._id, 30));
+    const id = await booking();
+    await pay(id);
+    expect(await counts()).toMatchObject({ sent30: 0, failed30: 0, pending: 1, lastSentAt: null });
+    const [r] = await runsOf(id);
+    await deliver(r!._id);
+    const after = await counts();
+    expect(after).toMatchObject({ sent30: 1, failed30: 0, pending: 0 });
+    expect(after.lastSentAt).not.toBeNull();
+  });
+
+  test("one operation number failing still reaches the others, and says which", async () => {
+    await changeSettings({ operationWhatsapp: ["+351911111111", "+351922222222"] });
+    const tpl = await asAdmin().mutation(api.automations.saveTemplate, {
+      name: "Nova reserva",
+      channel: "whatsapp",
+      audience: "internal",
+      texts: { pt: { body: "Nova reserva {numero_reserva}" }, en: { body: "New booking {numero_reserva}" } },
+    });
+    await asAdmin().mutation(api.automations.save, {
+      name: "Aviso à operação",
+      event: "booking.paid",
+      recipient: "operation",
+      channel: "whatsapp",
+      templateId: tpl,
+      timing: { amount: 0, unit: "minutes", direction: "after" },
+      filters: {},
+      respectQuietHours: false,
+      active: true,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        sent.push({ url: String(url), body });
+        if (body.number === "351922222222") return new Response(JSON.stringify({ message: "not on WhatsApp" }), { status: 400 });
+        return new Response(JSON.stringify({ key: { id: `wa_${sent.length}` } }), { status: 200 });
+      }),
+    );
+    const id = await booking();
+    await pay(id);
+    const [r] = (await runsOf(id)).filter((x) => x.recipient === "operation");
+    await deliver(r!._id);
+    const done = (await run(r!._id))!;
+    expect(sent.map((s) => s.body.number)).toEqual(["351911111111", "351922222222"]);
+    expect(done.status).toBe("sent");
+    expect(done.reason).toContain("Não chegou a +351922222222");
   });
 });

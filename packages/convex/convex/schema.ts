@@ -2654,8 +2654,24 @@ export default defineSchema({
     .index("by_subject", ["subjectTable", "subjectId"])
     .index("by_order", ["orderId"])
     .index("by_automation", ["automationId"])
+    /* The history filtered by rule and state: by_automation plus a filter
+       scanned every run of a busy rule to find a page of «Falharam». */
+    .index("by_automation_status", ["automationId", "status"])
     .index("by_status_due", ["status", "dueAt"])
     .index("by_status", ["status"]),
+
+  /* What each automation did, kept by the trigger on automationRuns
+     (lib/automations/counts.ts) so the list never reads the runs. A row
+     per rule and Lisbon day for sent and failed; the row with day "" holds
+     what is waiting (of any age) and the last send. */
+  automationCounts: defineTable({
+    automationId: v.id("automations"),
+    day: v.string(),
+    sent: v.number(),
+    failed: v.number(),
+    pending: v.number(),
+    lastSentAt: v.optional(v.number()),
+  }).index("by_automation_day", ["automationId", "day"]),
 
   /* One row. */
   automationSettings: defineTable({

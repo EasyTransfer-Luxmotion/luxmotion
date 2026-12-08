@@ -84,10 +84,10 @@ export async function emitEvent(
       let anchor = now;
       let stamp: string = event;
       if (event === "booking.pickup") {
-        const pickup = lisbonToEpoch(b.leg.departureDate);
+        const pickup = lisbonToEpoch(b.when);
         if (pickup === null) continue;
         anchor = pickup;
-        stamp = b.leg.departureDate;
+        stamp = b.when;
       } else if (event === "booking.driverAssigned") {
         stamp = driverStamp(b.leg);
       }
@@ -122,12 +122,27 @@ async function queueRun(
   a: Doc<"automations">,
   r: { subject: Subject; orderId?: Id<"orders">; stamp: string; dueAt: number; late: boolean },
 ): Promise<number> {
-  const key = `${a._id}:${r.subject.id}:${r.stamp}:${a.channel}`;
-  const existing = await ctx.db
-    .query("automationRuns")
-    .withIndex("by_key", (q) => q.eq("key", key))
-    .first();
-  if (existing) return 0;
+  /*
+   * The same moment is queued once: a pending, sent or failed run with this
+   * key stops it (the triggers repeat, and a webhook may arrive twice). A
+   * cancelled or skipped one does not. Before, any run at all did: an
+   * automation switched off and on again (or given another hour) cancelled
+   * every pickup reminder and then found the keys taken and queued none;
+   * a pickup moved and moved back, or a driver swapped and swapped back,
+   * got no message. The next free key is `…#2`, `…#3`.
+   */
+  const base = `${a._id}:${r.subject.id}:${r.stamp}:${a.channel}`;
+  let key: string | null = null;
+  for (let n = 1; n <= 50 && key === null; n++) {
+    const candidate = n === 1 ? base : `${base}#${n}`;
+    const existing = await ctx.db
+      .query("automationRuns")
+      .withIndex("by_key", (q) => q.eq("key", candidate))
+      .first();
+    if (!existing) key = candidate;
+    else if (existing.status === "pending" || existing.status === "sent" || existing.status === "failed") return 0;
+  }
+  if (key === null) return 0;
   const id = await ctx.db.insert("automationRuns", {
     key,
     automationId: a._id,

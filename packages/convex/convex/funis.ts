@@ -602,7 +602,9 @@ export const atribuirMotorista = mutation({
     const volta = ida.relatedOrderId ? await ctx.db.get(ida.relatedOrderId) : null;
     if (volta) pernas.push(volta);
     if (telefone?.trim() && !normalizarTelefone(telefone)) throw new ConvexError("O telefone do motorista não parece válido.");
-    const tel = nome ? (normalizarTelefone(telefone) ?? normalizarTelefone(await phoneOfDriver(ctx, nome))) : undefined;
+    /* An empty `telefone` clears it: the lookup by name only fills in when
+       the back-office sent no phone at all. */
+    const tel = !nome ? undefined : telefone !== undefined ? (normalizarTelefone(telefone) ?? undefined) : (normalizarTelefone(await phoneOfDriver(ctx, nome)) ?? undefined);
     for (const o of pernas) await ctx.db.patch(o._id, { motorista: nome || undefined, motoristaTelefone: tel, updatedAt: agora });
 
     const abertas = funil.etapas.filter((e) => e.tipo === "aberta");

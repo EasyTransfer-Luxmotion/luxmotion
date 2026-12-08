@@ -5,6 +5,7 @@ import { action, internalAction, internalQuery, query, type MutationCtx, type Qu
 import { internalMutation, mutation } from "./functions";
 import { exigirAdmin, lerAcesso } from "./lib/admin";
 import { exigirAdminAccao } from "./lib/adminAccao";
+import { matchesSearch, pageArgs, pageOf } from "./lib/list";
 import { normalizarEmail, normalizarTelefone } from "./lib/contactos";
 import { brandOf, renderEmail } from "./lib/emailTemplates";
 import { digitsOf, evolution, evolutionConfigured, EvolutionError, failureMessage } from "./lib/evolution";
@@ -12,6 +13,7 @@ import { notificar } from "./lib/notificar";
 import { RESEND_DEFAULT_FROM, sendEmail } from "./lib/resend";
 import { DEFAULT_SETTINGS, emitEvent, readSettings } from "./lib/automations/engine";
 import { BOOKING_VARIABLES, eventDef, EVENTS, FORM_LABELS, isBookingEvent, PERSON_VARIABLES, RECIPIENT_LABELS } from "./lib/automations/events";
+import { countsOf, onRunChange } from "./lib/automations/counts";
 import { lisbonClock, lisbonToEpoch } from "./lib/automations/format";
 import { checkTemplate, emptyRequired, fill, missingFor, pickText, plainForEmail, sampleValues } from "./lib/automations/render";
 import { SEED_AUTOMATIONS, SEED_TEMPLATES } from "./lib/automations/seeds";
@@ -27,6 +29,7 @@ import {
   personAddresses,
   personLanguage,
   personValues,
+  type Booking,
   type Settings,
 } from "./lib/automations/subjects";
 import {
@@ -75,8 +78,21 @@ const QUIET = (s: Settings, now: number): number | null => {
   if (!inside) return null;
   const today = lisbonClock(now).slice(0, 10);
   const end = lisbonToEpoch(`${today} ${to}`)!;
-  return end > now ? end : end + 86_400_000;
+  if (end > now) return end;
+  /* Tomorrow's day, then its hour: adding 24 h sent the night's batch at
+     09:00 on the night the clocks go forward. Only reached between the
+     start and midnight, so 12 h later is tomorrow whatever the clocks do. */
+  const tomorrow = lisbonClock(now + 12 * 3_600_000).slice(0, 10);
+  return lisbonToEpoch(`${tomorrow} ${to}`) ?? end + 86_400_000;
 };
+
+/* A pickup automation set to some time after the trip (the review
+   request): the only booking message meant to go after the pickup. The
+   cancellation and the abandoned checkout are not about the trip time. */
+function sentAfterTrip(run: Doc<"automationRuns">, a: Doc<"automations">): boolean {
+  if (run.event === "booking.cancelled" || run.event === "checkout.abandoned") return true;
+  return run.event === "booking.pickup" && a.timing.direction === "after" && a.timing.amount > 0;
+}
 
 type Prepared =
   | { kind: "send"; channel: "email" | "whatsapp"; to: string[]; subject?: string; text: string; html?: string }
@@ -94,8 +110,10 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
   let language: Language;
   let values: Record<string, string>;
   let to: string[];
+  let booking: Booking | null = null;
   if (isBookingEvent(run.event)) {
     const b = await loadBooking(ctx, run.subjectId as Id<"orders">);
+    booking = b;
     if (!b) return { ok: false, status: "cancelled", reason: "A reserva já não existe." };
     const { leg, outbound } = b;
     if (run.event === "booking.cancelled") {
@@ -105,7 +123,14 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
     } else if (!isPaid(leg)) {
       return { ok: false, status: "cancelled", reason: leg.status === "cancelled" ? "A reserva foi cancelada." : "A reserva já não está paga." };
     }
-    if (run.event === "booking.pickup" && leg.departureDate !== run.anchorStamp) return { ok: false, status: "cancelled", reason: "A hora da recolha mudou." };
+    if (run.event === "booking.pickup" && b.when !== run.anchorStamp) return { ok: false, status: "cancelled", reason: "A hora da recolha mudou." };
+    /* A message about a trip that already happened is not sent (a driver
+       chosen at 23:00 for a 06:00 pickup, held by the quiet hours until
+       08:00). Only what is meant for after the trip goes after it. */
+    const pickupAt = lisbonToEpoch(b.when);
+    if (pickupAt !== null && pickupAt < now && !sentAfterTrip(run, a)) {
+      return { ok: false, status: "skipped", reason: "A recolha já tinha passado quando a mensagem ia sair." };
+    }
     if (run.event === "booking.driverAssigned" && driverStamp(leg) !== run.anchorStamp) return { ok: false, status: "cancelled", reason: "O motorista mudou." };
     if (run.recipient === "driver" && !leg.motorista?.trim()) return { ok: false, status: "skipped", reason: "A reserva ainda não tem motorista." };
     language = await bookingLanguage(ctx, b, run.recipient);
@@ -125,6 +150,11 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
   }
   const text = pickText(template.texts, language);
   if (!text) return { ok: false, status: "skipped", reason: "O modelo não tem texto." };
+  /* The template fell back to another language: the dates, «Ida e volta»
+     and the payment method in that one too, not German inside English. */
+  if (text.lang !== language) {
+    if (booking) values = bookingValues(booking, run.recipient, text.lang, s, now);
+  }
   const empty = emptyRequired(`${text.subject ?? ""}\n${text.body}`, values, eventDef(run.event).variables);
   if (empty.length) {
     const where = empty.some((d) => d.key === "remetente" || d.key === "link_avaliacao") ? " (Automações → Definições)" : "";
@@ -160,7 +190,14 @@ export const prepare = internalMutation({
     if (s.paused && !manual) return await stop("skipped", "As automações estavam em pausa.");
 
     /* Not at night: the run waits for the end of the quiet hours. */
-    const quietEnd = a.respectQuietHours && !manual ? QUIET(s, now) : null;
+    let quietEnd = a.respectQuietHours && !manual ? QUIET(s, now) : null;
+    /* Waiting would land after the pickup: a message the client needs
+       before the trip goes now, at night or not. */
+    if (quietEnd && isBookingEvent(run.event) && !sentAfterTrip(run, a)) {
+      const b = await loadBooking(ctx, run.subjectId as Id<"orders">);
+      const pickupAt = b ? lisbonToEpoch(b.when) : null;
+      if (pickupAt !== null && quietEnd > pickupAt - 30 * 60_000) quietEnd = null;
+    }
     if (quietEnd) {
       await ctx.db.patch(runId, { dueAt: quietEnd });
       await ctx.scheduler.runAt(quietEnd, internal.automations.deliver, { runId });
@@ -202,7 +239,7 @@ export const prepare = internalMutation({
   },
 });
 
-type SendResult = { ok: true; externalId?: string } | { ok: false; error: string };
+type SendResult = { ok: true; externalId?: string; warning?: string } | { ok: false; error: string };
 
 async function sendOn(p: { channel: "email" | "whatsapp"; to: string[]; subject?: string; text: string; html?: string }): Promise<SendResult> {
   if (p.channel === "email") {
@@ -211,7 +248,12 @@ async function sendOn(p: { channel: "email" | "whatsapp"; to: string[]; subject?
     return { ok: false, error: r.reason === "noKey" ? "O Resend não está ligado neste ambiente." : r.message };
   }
   if (!evolutionConfigured()) return { ok: false, error: "O WhatsApp não está ligado neste ambiente." };
+  /* Every number is tried. Stopping at the first failure marked the whole
+     run failed after the first numbers had it, and «Reenviar» wrote to
+     them again. */
   const ids: string[] = [];
+  const failed: string[] = [];
+  let lastError = "";
   for (const phone of p.to) {
     try {
       const r = await evolution<{ key?: { id?: string } }>("/message/sendText/{instance}", {
@@ -220,10 +262,12 @@ async function sendOn(p: { channel: "email" | "whatsapp"; to: string[]; subject?
       });
       if (r?.key?.id) ids.push(r.key.id);
     } catch (e) {
-      return { ok: false, error: e instanceof EvolutionError ? failureMessage(e) : e instanceof Error ? e.message : String(e) };
+      failed.push(phone);
+      lastError = e instanceof EvolutionError ? failureMessage(e) : e instanceof Error ? e.message : String(e);
     }
   }
-  return { ok: true, externalId: ids.join(",") || undefined };
+  if (failed.length === p.to.length) return { ok: false, error: lastError };
+  return { ok: true, externalId: ids.join(",") || undefined, warning: failed.length ? `Não chegou a ${failed.join(", ")}: ${lastError}` : undefined };
 }
 
 export const deliver = internalAction({
@@ -232,7 +276,7 @@ export const deliver = internalAction({
     const p: Prepared = await ctx.runMutation(internal.automations.prepare, args);
     if (p.kind !== "send") return null;
     const r = await sendOn(p);
-    await ctx.runMutation(internal.automations.finish, { runId: args.runId, ok: r.ok, externalId: r.ok ? r.externalId : undefined, error: r.ok ? undefined : r.error });
+    await ctx.runMutation(internal.automations.finish, { runId: args.runId, ok: r.ok, externalId: r.ok ? r.externalId : undefined, error: r.ok ? r.warning : r.error });
     return null;
   },
 });
@@ -242,18 +286,21 @@ export const finish = internalMutation({
   handler: async (ctx, a) => {
     const run = await ctx.db.get(a.runId);
     if (!run) return null;
+    /* Sent, but not to every number of the operation: sent, saying to
+       whom it did not go, and in the bell. */
     if (a.ok) {
-      await ctx.db.patch(a.runId, { status: "sent", externalId: a.externalId, reason: undefined });
-      return null;
+      await ctx.db.patch(a.runId, { status: "sent", externalId: a.externalId, reason: a.error?.slice(0, 500) });
+      if (!a.error) return null;
+    } else {
+      await ctx.db.patch(a.runId, { status: "failed", reason: a.error?.slice(0, 500) });
     }
-    await ctx.db.patch(a.runId, { status: "failed", reason: a.error?.slice(0, 500) });
     const automation = await ctx.db.get(run.automationId);
     await notificar(ctx, {
       chave: `automacao:${a.runId}`,
       tipo: "mensagem",
-      titulo: `Mensagem automática não enviada: ${automation?.name ?? "automação"}`,
+      titulo: `${a.ok ? "Mensagem automática não chegou a todos" : "Mensagem automática não enviada"}: ${automation?.name ?? "automação"}`,
       detalhe: a.error,
-      href: "/automacoes/envios?estado=failed",
+      href: `/automacoes/envios?abrir=${a.runId}`,
       tom: "aviso",
     });
     return null;
@@ -280,35 +327,66 @@ export const catalog = query({
 
 /* ─── Automations ─────────────────────────────────────────────────────── */
 
-const DAY = 86_400_000;
+const vEventGroup = v.union(v.literal("Viagem"), v.literal("Pedidos"), v.literal("Parcerias"), v.literal("Candidaturas"));
 
+/*
+ * The rules, by page, in the catalogue's order of events. The table is the
+ * back-office's own configuration (tens of rows), so it is read whole; the
+ * runs, which grow with every booking, are only counted for the page shown.
+ */
 export const list = query({
+  args: {
+    search: v.optional(v.string()),
+    group: v.optional(vEventGroup),
+    active: v.optional(v.boolean()),
+    ...pageArgs,
+  },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    const all = await ctx.db.query("automations").take(1000);
+    const order = (e: string) => EVENTS.findIndex((x) => x.key === e);
+    const templates = new Map<string, string>();
+    for (const t of await ctx.db.query("messageTemplates").take(1000)) templates.set(t._id, t.name);
+    const rows = all
+      .map((x) => ({
+        ...x,
+        eventLabel: eventDef(x.event).label,
+        group: eventDef(x.event).group,
+        recipientLabel: RECIPIENT_LABELS[x.recipient],
+        templateName: templates.get(x.templateId) ?? null,
+      }))
+      .filter((x) => (!a.group || x.group === a.group) && (a.active === undefined || x.active === a.active))
+      .filter((x) => matchesSearch(a.search, [x.name, x.eventLabel, x.recipientLabel, x.templateName]))
+      .sort((x, y) => order(x.event) - order(y.event) || x.name.localeCompare(y.name, "pt"));
+    const page = pageOf(rows, a);
+    return {
+      ...page,
+      rows: await Promise.all(page.rows.map(async (x) => ({ ...x, ...(await countsOf(ctx, x._id, 30)) }))),
+      counts: { all: all.length, active: all.filter((x) => x.active).length },
+    };
+  },
+});
+
+/* One rule, for its sheet: a link to it opens it whatever page it is on. */
+export const detail = query({
+  args: { id: v.id("automations") },
+  handler: async (ctx, { id }) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    return await ctx.db.get(id);
+  },
+});
+
+/* Names for the pickers (the history's filter, the editor's template). */
+export const options = query({
   args: {},
   handler: async (ctx) => {
     await exigirAdmin(ctx, "automacoes", "ver");
-    const all = await ctx.db.query("automations").collect();
-    const since = Date.now() - 30 * DAY;
-    const rows = [];
-    for (const a of all) {
-      const template = await ctx.db.get(a.templateId);
-      /* The last 30 days of this rule, newest first, at most 500. */
-      const runs = await ctx.db
-        .query("automationRuns")
-        .withIndex("by_automation", (q) => q.eq("automationId", a._id).gte("_creationTime", since))
-        .order("desc")
-        .take(500);
-      rows.push({
-        ...a,
-        eventLabel: eventDef(a.event).label,
-        recipientLabel: RECIPIENT_LABELS[a.recipient],
-        templateName: template?.name ?? null,
-        sent30: runs.filter((r) => r.status === "sent").length,
-        failed30: runs.filter((r) => r.status === "failed").length,
-        pending: runs.filter((r) => r.status === "pending").length,
-        lastSentAt: runs.find((r) => r.status === "sent")?.attemptedAt ?? null,
-      });
-    }
-    return rows.sort((x, y) => EVENTS.findIndex((e) => e.key === x.event) - EVENTS.findIndex((e) => e.key === y.event) || x.name.localeCompare(y.name, "pt"));
+    const automations = await ctx.db.query("automations").take(1000);
+    const templates = await ctx.db.query("messageTemplates").take(1000);
+    return {
+      automations: automations.map((x) => ({ id: x._id, name: x.name })).sort((x, y) => x.name.localeCompare(y.name, "pt")),
+      templates: templates.map((t) => ({ id: t._id, name: t.name, channel: t.channel })).sort((x, y) => x.name.localeCompare(y.name, "pt")),
+    };
   },
 });
 
@@ -462,25 +540,41 @@ const isButtonTemplate = (t: Doc<"messageTemplates">) => Boolean(t.key && BUTTON
 
 /* ─── Templates ───────────────────────────────────────────────────────── */
 
+async function templateRow(ctx: QueryCtx, t: Doc<"messageTemplates">) {
+  const usedBy = await ctx.db
+    .query("automations")
+    .withIndex("by_template", (q) => q.eq("templateId", t._id))
+    .take(100);
+  return {
+    ...t,
+    languages: LANGUAGES.filter((l) => t.texts[l]?.body.trim()),
+    usedBy: usedBy.map((a) => ({ id: a._id, name: a.name, active: a.active })),
+    button: isButtonTemplate(t),
+  };
+}
+
+/* The templates, by page, by name. Configuration too: read whole. */
 export const templates = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { search: v.optional(v.string()), channel: v.optional(vChannel), ...pageArgs },
+  handler: async (ctx, a) => {
     await exigirAdmin(ctx, "automacoes", "ver");
-    const all = await ctx.db.query("messageTemplates").collect();
-    const rows = [];
-    for (const t of all) {
-      const usedBy = await ctx.db
-        .query("automations")
-        .withIndex("by_template", (q) => q.eq("templateId", t._id))
-        .collect();
-      rows.push({
-        ...t,
-        languages: LANGUAGES.filter((l) => t.texts[l]?.body.trim()),
-        usedBy: usedBy.map((a) => ({ id: a._id, name: a.name, active: a.active })),
-        button: isButtonTemplate(t),
-      });
-    }
-    return rows.sort((x, y) => x.name.localeCompare(y.name, "pt"));
+    const all = await ctx.db.query("messageTemplates").take(1000);
+    const rows = all
+      .filter((t) => !a.channel || t.channel === a.channel)
+      .filter((t) => matchesSearch(a.search, [t.name, ...LANGUAGES.map((l) => t.texts[l]?.body)]))
+      .sort((x, y) => x.name.localeCompare(y.name, "pt"));
+    const page = pageOf(rows, a);
+    return { ...page, rows: await Promise.all(page.rows.map((t) => templateRow(ctx, t))), counts: { all: all.length } };
+  },
+});
+
+/* One template, for its sheet. */
+export const template = query({
+  args: { id: v.id("messageTemplates") },
+  handler: async (ctx, { id }) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    const t = await ctx.db.get(id);
+    return t ? await templateRow(ctx, t) : null;
   },
 });
 
@@ -618,12 +712,14 @@ export const runs = query({
   handler: async (ctx, a) => {
     await exigirAdmin(ctx, "automacoes", "ver");
     const pageSize = Math.min(Math.max(1, Math.floor(a.pageSize)), 100);
-    const base = a.automationId
-      ? ctx.db.query("automationRuns").withIndex("by_automation", (x) => x.eq("automationId", a.automationId!))
-      : a.status
-        ? ctx.db.query("automationRuns").withIndex("by_status", (x) => x.eq("status", a.status!))
-        : ctx.db.query("automationRuns");
-    const q = a.automationId && a.status ? base.filter((x) => x.eq(x.field("status"), a.status!)) : base;
+    const q =
+      a.automationId && a.status
+        ? ctx.db.query("automationRuns").withIndex("by_automation_status", (x) => x.eq("automationId", a.automationId!).eq("status", a.status!))
+        : a.automationId
+          ? ctx.db.query("automationRuns").withIndex("by_automation", (x) => x.eq("automationId", a.automationId!))
+          : a.status
+            ? ctx.db.query("automationRuns").withIndex("by_status", (x) => x.eq("status", a.status!))
+            : ctx.db.query("automationRuns");
     const all = await q.order("desc").take(SCAN + 1);
     const approximate = all.length > SCAN;
     const total = Math.min(all.length, SCAN);
@@ -631,6 +727,16 @@ export const runs = query({
     const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
     const rows = all.slice(page * pageSize, page * pageSize + pageSize);
     return { linhas: await Promise.all(rows.map((r) => runRow(ctx, r))), total, approximate, page, pageCount, pageSize };
+  },
+});
+
+/* One send, for its sheet: a link to it opens it whatever page it is on. */
+export const run = query({
+  args: { id: v.id("automationRuns") },
+  handler: async (ctx, { id }) => {
+    await exigirAdmin(ctx, "automacoes", "ver");
+    const r = await ctx.db.get(id);
+    return r ? await runRow(ctx, r) : null;
   },
 });
 
@@ -662,7 +768,12 @@ export const resend = mutation({
     const who = (await exigirAdmin(ctx, "automacoes", "editar")).email ?? "desconhecido";
     const r = await ctx.db.get(runId);
     if (!r) throw new ConvexError("Este envio já não existe.");
-    if (r.status === "pending") throw new ConvexError("Este envio ainda está por sair.");
+    /* Pending and started more than 10 minutes ago: the send died half
+       way (prepare wrote attemptedAt, deliver never finished) and nothing
+       else would ever pick it up. It can be resent; it is marked failed. */
+    const stuck = r.status === "pending" && r.attemptedAt !== undefined && Date.now() - r.attemptedAt > 10 * 60_000;
+    if (r.status === "pending" && !stuck) throw new ConvexError("Este envio ainda está por sair.");
+    if (stuck) await ctx.db.patch(r._id, { status: "failed", reason: "O envio ficou a meio e não chegou a confirmar-se." });
     const a = await ctx.db.get(r.automationId);
     if (!a) throw new ConvexError("A automação deste envio foi apagada.");
     const tries = await ctx.db
@@ -784,7 +895,11 @@ export const renderForOrder = query({
   handler: async (ctx, a) => {
     await exigirAdmin(ctx, "reservas", "ver");
     const acesso = await lerAcesso(ctx);
-    const b = await loadBooking(ctx, a.orderId);
+    let b = await loadBooking(ctx, a.orderId);
+    /* The confirmation is the whole booking, told from the outbound: from
+       the return leg's page it showed the return as the trip and left
+       «Regresso:» empty. */
+    if (b && a.kind === "confirmation" && b.isReturn) b = await loadBooking(ctx, b.outbound._id);
     if (!b) return null;
     const key = a.kind === "driverIntro" && isLisbonAirportPickup(b.leg) ? "driverIntroAirport" : a.kind;
     const t = await ctx.db
@@ -796,12 +911,13 @@ export const renderForOrder = query({
     const suggested = await bookingLanguage(ctx, b, recipient);
     const language = a.language ?? suggested;
     const s = await readSettings(ctx as unknown as MutationCtx);
-    const values = bookingValues(b, recipient, language, s, Date.now());
+    const text = pickText(t.texts, language);
+    if (!text) return null;
+    /* In the language the text is in (it may have fallen back to English). */
+    const values = bookingValues(b, recipient, text.lang, s, Date.now());
     /* Signed by whoever is operating, not the hub's default name. */
     const me = (acesso.nome ?? "").trim().split(/\s+/)[0];
     if (me) values.remetente = me;
-    const text = pickText(t.texts, language);
-    if (!text) return null;
     return {
       text: fill(text.body, values, { keepEmpty: true }),
       language: text.lang,
@@ -809,6 +925,28 @@ export const renderForOrder = query({
       languages: LANGUAGES.filter((l) => t.texts[l]?.body.trim()),
       airport: key === "driverIntroAirport",
     };
+  },
+});
+
+/* ─── Counts ──────────────────────────────────────────────────────────── */
+
+/*
+ * The list's counts, rebuilt from the runs (lib/automations/counts.ts). For
+ * a deployment whose runs predate the counts; the trigger keeps them after.
+ * The first call clears them, then one page of runs per call, by itself to
+ * the end. Idempotent.
+ *   npx convex run automations:rebuildCounts '{}'
+ */
+export const rebuildCounts = internalMutation({
+  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  handler: async (ctx, { cursor }) => {
+    if (cursor === undefined) {
+      for (const c of await ctx.db.query("automationCounts").take(4000)) await ctx.db.delete(c._id);
+    }
+    const page = await ctx.db.query("automationRuns").paginate({ cursor: cursor ?? null, numItems: 500 });
+    for (const r of page.page) await onRunChange(ctx, null, r);
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.automations.rebuildCounts, { cursor: page.continueCursor });
+    return { runs: page.page.length, isDone: page.isDone };
   },
 });
 

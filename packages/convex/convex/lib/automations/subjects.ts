@@ -50,6 +50,11 @@ export type Booking = {
   /* The other leg of a round trip. */
   other: Doc<"orders"> | null;
   partnership: Doc<"partnerships"> | null;
+  /* The leg's moment, "YYYY-MM-DD HH:mm". A tour order holds only the day
+     (tourBookings.buildOrderFromTourBooking); its time is on the tour
+     booking. Without it {hora} came out empty and dropped whole lines of
+     the confirmation and the reminder. */
+  when: string;
 };
 
 export async function loadBooking(ctx: Reader, legId: Id<"orders">): Promise<Booking | null> {
@@ -58,7 +63,14 @@ export async function loadBooking(ctx: Reader, legId: Id<"orders">): Promise<Boo
   const { isReturn, outbound } = await legOf(ctx, leg);
   const other = leg.relatedOrderId ? await ctx.db.get(leg.relatedOrderId) : null;
   const partnership = outbound.partnershipId ? await ctx.db.get(outbound.partnershipId) : null;
-  return { leg, outbound, isReturn, other, partnership };
+  return { leg, outbound, isReturn, other, partnership, when: await momentOf(ctx, leg) };
+}
+
+async function momentOf(ctx: Reader, leg: Doc<"orders">): Promise<string> {
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(leg.departureDate) || !leg.tourBookingId) return leg.departureDate;
+  const t = await ctx.db.get(leg.tourBookingId);
+  const m = /^(\d{1,2}):(\d{2})/.exec(t?.selectedTime?.trim() ?? "");
+  return m ? `${leg.departureDate.slice(0, 10)} ${m[1]!.padStart(2, "0")}:${m[2]}` : leg.departureDate;
 }
 
 export const isPaid = (o: Doc<"orders">) => o.paymentStatus === "completed" && o.status !== "cancelled";
@@ -165,9 +177,9 @@ export function bookingValues(b: Booking, recipient: Recipient, lang: Language, 
     telefone_cliente: traveller.phone,
     numero_reserva: leg.orderNumber ?? "",
     tipo_viagem: roundTrip ? `${t.round} · ${b.isReturn ? t.ret : t.outbound}` : t.oneWay,
-    data: formatDate(leg.departureDate, lang),
-    data_curta: formatShortDate(leg.departureDate),
-    hora: formatTime(leg.departureDate, lang),
+    data: formatDate(b.when, lang),
+    data_curta: formatShortDate(b.when),
+    hora: formatTime(b.when, lang),
     recolha: `${leg.departure.location}${leg.departure.terminal ? ` (terminal ${leg.departure.terminal})` : ""}`,
     destino: leg.arrival.location,
     paragens: (leg.stops ?? []).map((x) => x.location).join(" · "),

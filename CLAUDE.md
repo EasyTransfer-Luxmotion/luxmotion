@@ -21,6 +21,14 @@ Mudanças a ecrãs do admin fazem-se no repositório do dashboard. As funções 
 Convex continuam aqui, em `packages/convex`; o dashboard vai buscá-las ao
 branch com o nome do ambiente.
 
+As regras dos ecrãs estão no `CLAUDE.md` do dashboard. A que mais pesa aqui:
+**as listas do back-office são paginadas no servidor e nenhum ecrã nem folha
+faz scroll vertical**. Uma query de lista para o admin recebe `page` e
+`pageSize` (`pageArgs` de `lib/list.ts`) com os filtros e a pesquisa, e
+devolve só essa página e os totais (`pageOf`); um editor que abre um registo
+tem a sua query `detail`. Nunca uma query que devolva a tabela toda para o
+browser filtrar.
+
 ## Comandos
 
 ```bash
