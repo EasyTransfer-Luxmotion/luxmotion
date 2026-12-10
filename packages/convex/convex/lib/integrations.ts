@@ -49,7 +49,7 @@ export type IntegrationVendor = {
   docs: string;
 };
 
-export const VENDOR_KEYS = ["cloudtalk", "calendly", "googleDrive", "docusign", "moloni", "evolution", "instagram", "resend"] as const;
+export const VENDOR_KEYS = ["cloudtalk", "calendly", "googleDrive", "docusign", "moloni", "moloniOn", "evolution", "instagram", "resend"] as const;
 export type VendorKey = (typeof VENDOR_KEYS)[number];
 
 export function isVendorKey(x: string): x is VendorKey {
@@ -124,11 +124,35 @@ export const VENDORS: readonly IntegrationVendor[] = [
   {
     key: "moloni",
     area: "financeiro",
+    name: "Moloni",
+    purpose: "Fatura-recibo de cada pagamento e notas de crédito.",
+    where: ["Sai sozinha quando a reserva é paga, e vai por email ao cliente", "Reserva → Pagamento: fatura, PDF e nota de crédito", "Início: pagas sem fatura"],
+    notes: [
+      "Fatura um de cada vez: o Moloni ou o Moloni ON, o que estiver «Em uso».",
+      "O client id e o secret criam-se na área de programador do Moloni; a conta é a de um utilizador com acesso à empresa.",
+      "Mudar a palavra-passe desse utilizador obriga a mudá-la aqui.",
+      "O Moloni só envia o documento ao fechá-lo: o «Reenviar» vai pelo Resend, com o PDF.",
+      "Transfer e extras a 6%; tours, eventos e experiências a 23%.",
+    ],
+    env: [
+      { name: "MOLONI_CLIENT_ID", label: "Client id da aplicação" },
+      { name: "MOLONI_CLIENT_SECRET", label: "Client secret da aplicação" },
+      { name: "MOLONI_USERNAME", label: "Email do utilizador" },
+      { name: "MOLONI_PASSWORD", label: "Palavra-passe do utilizador" },
+      { name: "MOLONI_COMPANY_ID", label: "Id da empresa" },
+      { name: "MOLONI_DOCUMENT_SET_ID", label: "Série (por omissão, a da empresa)", optional: true },
+    ],
+    webhook: false,
+    docs: "https://www.moloni.pt/dev/",
+  },
+  {
+    key: "moloniOn",
+    area: "financeiro",
     name: "Moloni ON",
     purpose: "Fatura-recibo de cada pagamento e notas de crédito.",
     where: ["Sai sozinha quando a reserva é paga, e vai por email ao cliente", "Reserva → Pagamento: fatura, PDF e nota de crédito", "Início: pagas sem fatura"],
     notes: [
-      "É o Moloni ON, não o Moloni clássico.",
+      "Fatura um de cada vez: o Moloni ou o Moloni ON, o que estiver «Em uso».",
       "A empresa precisa do módulo «API Access»; a chave cria-se em Definições → API.",
       "Não há ambiente de testes: em development e staging, só com uma empresa de testes.",
       "Transfer e extras a 6%; tours, eventos e experiências a 23%.",

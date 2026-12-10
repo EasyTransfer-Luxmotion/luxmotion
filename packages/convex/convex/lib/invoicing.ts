@@ -1,11 +1,12 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { missingEnv, vendorOf } from "./integrations";
-import type { InvoiceCustomer, InvoiceLine } from "./moloniOn";
+import { activeProviderKey } from "./invoicingProviders";
+import type { InvoiceCustomer, InvoiceLine, ProviderKey } from "./invoicingShared";
 
 /*
- * What one payment is, for its invoice (invoicing.ts, lib/moloniOn.ts).
+ * What one payment is, for its invoice (invoicing.ts, and the program in
+ * use: lib/invoicingProviders.ts).
  *
  * A payment is made on one order and may pay for others: the return leg of a
  * round trip (the checkout charges both on the outbound) and the tours and
@@ -34,8 +35,13 @@ export async function invoiceRootOf(ctx: Reader, o: Doc<"orders">): Promise<Doc<
 
 export const isInvoiceRoot = async (ctx: Reader, o: Doc<"orders">) => (await invoiceRootOf(ctx, o))._id === o._id;
 
-export function moloniReady(): boolean {
-  return missingEnv(vendorOf("moloni")).length === 0;
+/* The program invoicing here, or null when none is configured. */
+export async function activeProvider(ctx: Reader): Promise<ProviderKey | null> {
+  const site = await ctx.db
+    .query("siteSettings")
+    .withIndex("by_key", (q) => q.eq("key", "global"))
+    .first();
+  return activeProviderKey(site?.invoicingProvider);
 }
 
 /* A Portuguese NIF: nine digits and the check digit. 999999990 is the tax
@@ -150,7 +156,7 @@ export function creditedOf(rows: Doc<"invoices">[]): Set<Id<"invoices">> {
 export async function queueInvoice(
   ctx: MutationCtx,
   rootId: Id<"orders">,
-  opts: { automatic: boolean; by?: string },
+  opts: { automatic: boolean; by?: string; provider: ProviderKey },
 ): Promise<Id<"invoices"> | null> {
   const all = await ctx.db
     .query("invoices")
@@ -168,10 +174,20 @@ export async function queueInvoice(
   const now = Date.now();
   let id: Id<"invoices">;
   if (failed) {
-    await ctx.db.patch(failed._id, { status: "pending", error: undefined, attempts: 0, by: opts.by, automatic: false });
+    /* Tried again in the program in use now: the failed one issued nothing. */
+    await ctx.db.patch(failed._id, { status: "pending", error: undefined, attempts: 0, by: opts.by, automatic: false, provider: opts.provider });
     id = failed._id;
   } else {
-    id = await ctx.db.insert("invoices", { orderId: rootId, kind: "invoiceReceipt", status: "pending", automatic: opts.automatic, by: opts.by, attempts: 0, createdAt: now });
+    id = await ctx.db.insert("invoices", {
+      orderId: rootId,
+      kind: "invoiceReceipt",
+      status: "pending",
+      provider: opts.provider,
+      automatic: opts.automatic,
+      by: opts.by,
+      attempts: 0,
+      createdAt: now,
+    });
   }
   await ctx.scheduler.runAfter(opts.automatic ? DELAY_MS : 0, internal.invoicing.issue, { invoiceId: id });
   return id;
@@ -180,9 +196,10 @@ export async function queueInvoice(
 /* From the orders trigger: the payment came in on this order. */
 export async function onOrderPaid(ctx: MutationCtx, before: Doc<"orders"> | null, after: Doc<"orders"> | null) {
   if (!after || after.paymentStatus !== "completed" || before?.paymentStatus === "completed") return;
-  if (!moloniReady()) return;
+  const provider = await activeProvider(ctx);
+  if (!provider) return;
   if (!(await isInvoiceRoot(ctx, after))) return;
   /* Zero (a quote converted with no value, a free leg): nothing to invoice. */
   if (!((after.totalAmount ?? 0) > 0) && !after.relatedOrderId) return;
-  await queueInvoice(ctx, after._id, { automatic: true });
+  await queueInvoice(ctx, after._id, { automatic: true, provider });
 }

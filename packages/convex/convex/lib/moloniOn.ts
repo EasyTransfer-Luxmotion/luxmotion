@@ -17,6 +17,21 @@
  * (errors[{field,msg}]); a bad key is HTTP 401.
  */
 
+import {
+  cents,
+  fold,
+  netOf,
+  paymentMethodName,
+  SERVICE_PRODUCTS,
+  type DocumentKind,
+  type InvoiceCustomer,
+  type InvoiceInput,
+  type InvoicingProvider,
+  type IssuedDocument,
+  type LineKind,
+  type Recipient,
+} from "./invoicingShared";
+
 const API = "https://api.molonion.pt/v1";
 const MEDIA = "https://mediaapi.moloni.org";
 const TIMEOUT = 30_000;
@@ -203,15 +218,6 @@ async function measurementUnitId(): Promise<number> {
   return unit.measurementUnitId;
 }
 
-/* One reusable service per kind of line («LUX-TRANSFER», «LUX-EXPERIENCIA»):
-   Moloni has no free-text lines, and plans cap the number of products. The
-   line's own name and summary say what was sold. */
-export const SERVICE_PRODUCTS = {
-  transfer: { reference: "LUX-TRANSFER", name: "Transfer privado", rate: 6 },
-  experience: { reference: "LUX-EXPERIENCIA", name: "Tour, evento ou experiência", rate: 23 },
-} as const;
-export type LineKind = keyof typeof SERVICE_PRODUCTS;
-
 async function productId(kind: LineKind): Promise<number> {
   const s = cache();
   const p = SERVICE_PRODUCTS[kind];
@@ -246,25 +252,6 @@ async function productId(kind: LineKind): Promise<number> {
   return id;
 }
 
-/* How it was paid, by the names Moloni ON gives its methods; created when
-   the company does not have it. */
-const PAYMENT_NAMES: Record<string, string> = {
-  ccard: "Cartão de crédito",
-  card: "Cartão de crédito",
-  link: "Cartão de crédito",
-  tpa: "Cartão de crédito",
-  mbway: "MB WAY",
-  mb: "Multibanco",
-  multibanco: "Multibanco",
-  cash: "Numerário",
-  dinheiro: "Numerário",
-  transferencia: "Transferência bancária",
-  transfer: "Transferência bancária",
-};
-export const paymentMethodName = (method: string | undefined) => PAYMENT_NAMES[(method ?? "").trim().toLowerCase()] ?? "Outro";
-
-const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
-
 async function paymentMethodId(method: string | undefined): Promise<number> {
   const s = cache();
   const name = paymentMethodName(method);
@@ -288,8 +275,6 @@ async function paymentMethodId(method: string | undefined): Promise<number> {
 }
 
 /* ─── Customers ───────────────────────────────────────────────────── */
-
-export type InvoiceCustomer = { name: string; nif?: string; email?: string; phone?: string };
 
 type CustomerRow = { customerId: number; vat?: string | null; email?: string | null };
 
@@ -333,13 +318,6 @@ async function customerId(c: InvoiceCustomer): Promise<number> {
 
 /* ─── Documents ───────────────────────────────────────────────────── */
 
-export type InvoiceLine = { kind: LineKind; name: string; summary?: string; gross: number };
-export type IssuedDocument = { documentId: number; number: string; total: number; customerId: number };
-
-/* Prices go in without VAT; ours include it (6% or 23% extracted, never
-   added). Four decimals keep each line's total to the cent. */
-export const netOf = (gross: number, rate: number) => Math.round((gross / (1 + rate / 100)) * 10_000) / 10_000;
-const cents = (x: number) => Math.round(x * 100) / 100;
 /* Moloni wants «Y-m-d H:i:s», in UTC, as the official plugin sends. */
 const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
@@ -347,7 +325,7 @@ type DocRead = { documentId: number; number: number | null; documentSetName: str
 const DOC_FIELDS = "documentId number documentSetName totalValue customerId";
 const numberOf = (d: DocRead) => `${d.documentSetName}/${d.number ?? "rascunho"}`;
 
-type Kind = "invoiceReceipt" | "creditNote";
+type Kind = DocumentKind;
 const OPS: Record<Kind, { create: string; insert: string; update: string; updateInput: string; del: string; read: string; pdf: string; token: string; mail: string }> = {
   invoiceReceipt: {
     create: "invoiceReceiptCreate",
@@ -395,16 +373,6 @@ async function createAndClose(kind: Kind, data: Record<string, unknown>, expecte
   );
   return unwrap(u[o.update], "Fechar o documento");
 }
-
-export type InvoiceInput = {
-  /* Our order number: «Our reference» on the document, and how it is found. */
-  reference: string;
-  customer: InvoiceCustomer;
-  lines: InvoiceLine[];
-  paymentMethod?: string;
-  paidAt: number;
-  notes?: string;
-};
 
 /* An invoice-receipt already made for this booking (not voided). A retry
    after a crash between Moloni's answer and ours finds it here instead of
@@ -522,7 +490,7 @@ export async function documentPdf(kind: Kind, documentId: number): Promise<{ byt
 }
 
 /* Moloni's own email, with the PDF attached. */
-export async function sendDocument(kind: Kind, documentId: number, to: { name?: string; email: string }, message: string): Promise<void> {
+export async function sendDocument(kind: Kind, documentId: number, to: Recipient, message: string): Promise<void> {
   const o = OPS[kind];
   const d = await gql<Record<string, boolean>>(
     `mutation($companyId: Int!, $documents: [Int]!, $mailData: MailData) { ${o.mail}(companyId: $companyId, documents: $documents, mailData: $mailData) }`,
@@ -530,3 +498,19 @@ export async function sendDocument(kind: Kind, documentId: number, to: { name?: 
   );
   if (d[o.mail] !== true) throw new MoloniError(422, "O Moloni ON não aceitou enviar o documento por email.");
 }
+
+export const moloniOnProvider: InvoicingProvider = {
+  key: "moloniOn",
+  name: "Moloni ON",
+  configured: moloniConfigured,
+  checkConnection,
+  /* Moloni ON does not email on closing: invoicing.email sends it after. */
+  issueInvoiceReceipt: (input) => issueInvoiceReceipt(input),
+  issueCreditNote: (invoiceDocumentId, reason) => issueCreditNote(invoiceDocumentId, reason),
+  documentPdf,
+  sendDocument,
+  failureMessage,
+  /* 0 is ours (a total that does not match, a missing tax), 422 Moloni's
+     validation: both wait for someone. */
+  isTransient: (e) => !(e instanceof MoloniError) || ![0, 401, 403, 422].includes(e.status),
+};

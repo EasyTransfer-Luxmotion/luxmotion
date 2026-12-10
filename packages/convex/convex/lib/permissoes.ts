@@ -119,7 +119,7 @@ const DEFINICAO = [
       {
         chave: "integracoes",
         titulo: "Integrações",
-        ajuda: "O estado das ligações à CloudTalk, Calendly, Google Drive, DocuSign, Moloni, WhatsApp e Resend, e a verificação de cada uma.",
+        ajuda: "O estado das ligações à CloudTalk, Calendly, Google Drive, DocuSign, Moloni, Moloni ON, WhatsApp e Resend, a verificação de cada uma e o programa que fatura.",
       },
     ],
   },
@@ -166,7 +166,7 @@ export const CAPACIDADES = [
   {
     chave: "faturar",
     titulo: "Emitir faturas",
-    ajuda: "Emitir à mão a fatura-recibo de uma reserva paga e a nota de crédito de uma cancelada, no Moloni ON. As faturas dos pagamentos saem sozinhas.",
+    ajuda: "Emitir à mão a fatura-recibo de uma reserva paga e a nota de crédito de uma cancelada, no Moloni ou no Moloni ON. As faturas dos pagamentos saem sozinhas.",
   },
   {
     chave: "apagar",

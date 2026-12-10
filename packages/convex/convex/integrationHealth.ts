@@ -4,7 +4,8 @@ import { internal } from "./_generated/api";
 import { exigirAdminAccao } from "./lib/adminAccao";
 import { signRs256Jwt } from "./lib/rsaJwt";
 import { CloudtalkError, listAgents } from "./lib/cloudtalk";
-import { checkConnection as checkMoloni } from "./lib/moloniOn";
+import { checkConnection as checkMoloni } from "./lib/moloni";
+import { checkConnection as checkMoloniOn } from "./lib/moloniOn";
 import { isVendorKey, missingEnv, VENDORS, type IntegrationVendor, type VendorKey } from "./lib/integrations";
 
 /*
@@ -142,6 +143,10 @@ const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
   /* The company, and that it has a series to invoice in. */
   async moloni() {
     return checkMoloni();
+  },
+
+  async moloniOn() {
+    return checkMoloniOn();
   },
 
   async evolution() {

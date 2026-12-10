@@ -692,6 +692,10 @@ export default defineSchema({
     // local results, someone already driving somewhere will happily add a stop
     // half an hour away.
     checkoutUpsellRadiusKm: v.optional(v.number()),
+    /* Which invoicing program issues the invoices here (Configurações →
+       Integrações): one at a time, never both. Absent: the only one
+       configured (lib/invoicingProviders.ts, activeProviderKey). */
+    invoicingProvider: v.optional(v.union(v.literal("moloni"), v.literal("moloniOn"))),
     /* The transfer pricing levers (lib/pricing.ts, PricingConfig). Missing
        keys take PRICING_DEFAULTS. `model` was the linear/banded switch:
        no longer written nor read. */
@@ -2255,8 +2259,8 @@ export default defineSchema({
     .index("by_organizacao", ["organizacaoId"]),
 
   /* O histórico de cada cartão: criado, mudou de etapa, notas, editado. */
-  /* Moloni ON documents (invoicing.ts): the invoice-receipt of each payment
-     and the credit notes that undo it. One payment, one invoice: the row
+  /* Invoicing documents (invoicing.ts), in Moloni or Moloni ON: the
+     invoice-receipt of each payment and the credit notes that undo it. One payment, one invoice: the row
      hangs on the order the payment was made on (the outbound of a round
      trip, the transfer of experiences bought with it), and by_order finds it
      before a second is made. */
@@ -2264,13 +2268,17 @@ export default defineSchema({
     orderId: v.id("orders"),
     kind: v.union(v.literal("invoiceReceipt"), v.literal("creditNote")),
     status: v.union(v.literal("pending"), v.literal("issued"), v.literal("failed")),
+    /* The program it is issued in (lib/invoicingProviders.ts): its credit
+       note, PDF and resend go there even after a switch. Absent: Moloni ON,
+       the only one before 2026-12-10. */
+    provider: v.optional(v.union(v.literal("moloni"), v.literal("moloniOn"))),
     /* Made by the payment itself, or asked for in the back-office (by). */
     automatic: v.boolean(),
     by: v.optional(v.string()),
     attempts: v.number(),
     error: v.optional(v.string()),
-    /* Moloni's: the document, its number («FR A/12») and total, and the
-       customer it went to. */
+    /* The program's: the document, its number («FR A/12») and total, and
+       the customer it went to. */
     documentId: v.optional(v.number()),
     number: v.optional(v.string()),
     total: v.optional(v.number()),

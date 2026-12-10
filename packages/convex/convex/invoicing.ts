@@ -1,20 +1,24 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalAction, internalQuery, query, type MutationCtx } from "./_generated/server";
+import { action, internalAction, internalQuery, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { exigirAdmin, lerAcesso, permite, temCapacidade } from "./lib/admin";
 import { exigirAdminAccao } from "./lib/adminAccao";
-import { creditedOf, invoiceRootOf, isValidNif, moloniReady, normalizeNif, planInvoice, queueInvoice } from "./lib/invoicing";
-import { documentPdf, failureMessage, issueCreditNote, issueInvoiceReceipt, MoloniError, sendDocument } from "./lib/moloniOn";
+import { activeProvider, creditedOf, invoiceRootOf, isValidNif, normalizeNif, planInvoice, queueInvoice } from "./lib/invoicing";
+import { PROVIDER_KEYS, PROVIDERS, providerOf } from "./lib/invoicingProviders";
+import type { InvoicingProvider, ProviderKey } from "./lib/invoicingShared";
 import { notificar } from "./lib/notificar";
+import { siteSettingsDefaults } from "./siteSettings";
 
 /*
- * Invoicing through Moloni ON (lib/moloniOn.ts). Since 2026-12-05 nobody
- * else invoices: when a payment comes in (Stripe, «Confirmar
- * pagamento», a quote converted as paid), the orders trigger queues the
- * invoice-receipt (lib/invoicing.ts, onOrderPaid) and `issue` makes it,
- * emails it to the customer and writes it on the booking's card.
+ * Invoicing, through Moloni or Moloni ON: one of them at a time, chosen in
+ * Integrações (lib/invoicingProviders.ts). Since 2026-12-05 nobody else
+ * invoices: when a payment comes in (Stripe, «Confirmar pagamento», a
+ * quote converted as paid), the orders trigger queues the invoice-receipt
+ * (lib/invoicing.ts, onOrderPaid) and `issue` makes it, emails it to the
+ * customer and writes it on the booking's card. Each document then stays
+ * with the program it was issued in.
  *
  * Failures that may pass (Moloni down, rate limit) are tried twice more;
  * the rest (an invalid NIF, totals that do not match) wait for someone, and
@@ -23,7 +27,7 @@ import { notificar } from "./lib/notificar";
 
 const RETRY_MS = [60_000, 10 * 60_000];
 
-const transient = (e: unknown) => !(e instanceof MoloniError) || ![0, 401, 403, 422].includes(e.status);
+const vProvider = v.union(v.literal("moloni"), v.literal("moloniOn"));
 
 const orderHref = (o: Doc<"orders">) => `/orders/${encodeURIComponent(o.orderNumber ?? o._id)}`;
 
@@ -60,29 +64,42 @@ export const issue = internalAction({
   handler: async (ctx, { invoiceId }) => {
     const r = await ctx.runQuery(internal.invoicing.planFor, { invoiceId });
     if (!r || r.invoice.status === "issued" || r.invoice.kind !== "invoiceReceipt") return;
-    if (!moloniReady()) {
-      await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: "O Moloni ON não está configurado neste ambiente.", final: true });
+    const provider = providerOf(r.invoice.provider);
+    if (!provider.configured()) {
+      await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: `O ${provider.name} não está configurado neste ambiente.`, final: true });
       return;
     }
     if (!r.plan) {
       await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: r.error ?? "Não foi possível preparar a fatura.", final: true });
       return;
     }
+    const { email: to, name } = r.plan.customer;
     let doc;
     try {
-      doc = await issueInvoiceReceipt(r.plan);
+      doc = await provider.issueInvoiceReceipt(r.plan, to ? { email: to, name } : undefined);
     } catch (e) {
-      const final = !transient(e) || r.invoice.attempts + 1 > RETRY_MS.length;
-      await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: failureMessage(e), final });
+      const final = !provider.isTransient(e) || r.invoice.attempts + 1 > RETRY_MS.length;
+      await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: provider.failureMessage(e), final });
       if (!final) await ctx.scheduler.runAfter(RETRY_MS[r.invoice.attempts]!, internal.invoicing.issue, { invoiceId });
       return;
     }
     await ctx.runMutation(internal.invoicing.recordIssued, { invoiceId, documentId: doc.documentId, number: doc.number, total: doc.total, moloniCustomerId: doc.customerId });
-    if (r.plan.customer.email) {
-      await ctx.runAction(internal.invoicing.email, { invoiceId, to: r.plan.customer.email, name: r.plan.customer.name });
-    }
+    await afterIssued(ctx, invoiceId, doc.emailedTo, to, name);
   },
 });
+
+/* Classic Moloni emails while closing the document; Moloni ON does not,
+   and gets it sent here. */
+async function afterIssued(
+  ctx: ActionCtx,
+  invoiceId: Id<"invoices">,
+  emailedTo: string | undefined,
+  to: string | undefined,
+  name: string | undefined,
+) {
+  if (emailedTo) await ctx.runMutation(internal.invoicing.recordEmail, { invoiceId, to: emailedTo, error: undefined });
+  else if (to) await ctx.runAction(internal.invoicing.email, { invoiceId, to, name });
+}
 
 export const email = internalAction({
   args: { invoiceId: v.id("invoices"), to: v.string(), name: v.optional(v.string()) },
@@ -92,11 +109,12 @@ export const email = internalAction({
     const what = invoice.kind === "creditNote" ? "a nota de crédito" : "a fatura-recibo";
     const whatEn = invoice.kind === "creditNote" ? "the credit note" : "the invoice-receipt";
     const message = `Segue em anexo ${what} da sua reserva.\n\nPlease find attached ${whatEn} for your booking.\n\nEasyTransfer Portugal`;
+    const provider = providerOf(invoice.provider);
     try {
-      await sendDocument(invoice.kind, invoice.documentId, { name, email: to }, message);
+      await provider.sendDocument(invoice.kind, invoice.documentId, { name, email: to }, message);
       await ctx.runMutation(internal.invoicing.recordEmail, { invoiceId, to, error: undefined });
     } catch (e) {
-      await ctx.runMutation(internal.invoicing.recordEmail, { invoiceId, to, error: failureMessage(e) });
+      await ctx.runMutation(internal.invoicing.recordEmail, { invoiceId, to, error: provider.failureMessage(e) });
     }
   },
 });
@@ -136,9 +154,9 @@ export const recordIssued = internalMutation({
       await ctx.db.insert("negocioAtividades", {
         negocioId: card._id,
         tipo: "fatura",
-        por: invoice.by ?? "Moloni ON",
+        por: invoice.by ?? providerOf(invoice.provider).name,
         texto: `${what} ${a.number} emitida (${a.total.toFixed(2).replace(".", ",")} €).${invoice.reason ? `\nMotivo: ${invoice.reason}` : ""}`,
-        externo: { vendor: "moloni", id: String(a.documentId) },
+        externo: { vendor: invoice.provider ?? "moloniOn", id: String(a.documentId) },
         em: now,
       });
     }
@@ -175,8 +193,12 @@ export const recordEmail = internalMutation({
 
 /* ─── From the back-office ────────────────────────────────────────── */
 
-function requireMoloni() {
-  if (!moloniReady()) throw new ConvexError("O Moloni ON não está configurado neste ambiente: veja Configurações → Integrações.");
+/* The program a document was issued in, which must still be set up here
+   to do anything more with it. */
+function requireConfigured(key: ProviderKey | undefined): InvoicingProvider {
+  const provider = providerOf(key);
+  if (!provider.configured()) throw new ConvexError(`Este documento foi emitido no ${provider.name}, que não está configurado neste ambiente: veja Configurações → Integrações.`);
+  return provider;
 }
 
 /* «Emitir fatura-recibo»: a paid booking whose invoice failed, or one paid
@@ -185,7 +207,8 @@ export const issueNow = mutation({
   args: { orderId: v.id("orders") },
   handler: async (ctx, { orderId }) => {
     await exigirAdmin(ctx, "reservas", "ver", "faturar");
-    requireMoloni();
+    const provider = await activeProvider(ctx);
+    if (!provider) throw new ConvexError("Nenhum programa de faturação está configurado neste ambiente: veja Configurações → Integrações.");
     const acesso = await lerAcesso(ctx);
     const order = await ctx.db.get(orderId);
     if (!order) throw new ConvexError("A reserva já não existe.");
@@ -196,7 +219,7 @@ export const issueNow = mutation({
     } catch (e) {
       throw new ConvexError(e instanceof Error ? e.message : String(e));
     }
-    const id = await queueInvoice(ctx, root._id, { automatic: false, by: acesso.email ?? undefined });
+    const id = await queueInvoice(ctx, root._id, { automatic: false, by: acesso.email ?? undefined, provider });
     if (!id) throw new ConvexError("Esta reserva já tem fatura-recibo.");
     return id;
   },
@@ -208,7 +231,6 @@ export const creditNote = mutation({
   args: { orderId: v.id("orders"), reason: v.string() },
   handler: async (ctx, { orderId, reason }) => {
     await exigirAdmin(ctx, "reservas", "ver", "faturar");
-    requireMoloni();
     const acesso = await lerAcesso(ctx);
     const motivo = reason.trim();
     if (motivo.length < 3) throw new ConvexError("Escreva o motivo da nota de crédito: fica no documento.");
@@ -228,13 +250,23 @@ export const creditNote = mutation({
           : "Esta reserva não tem fatura-recibo emitida: não há nada para creditar.",
       );
     }
+    /* Undone where it was made, whichever program is in use now. */
+    requireConfigured(invoice.provider);
     const notes = rows.filter((r) => r.kind === "creditNote" && r.invoiceId === invoice._id);
     /* One that failed is tried again, not left failing beside the new one. */
     const failed = notes[0];
     const fields = { status: "pending" as const, error: undefined, attempts: 0, by: acesso.email ?? undefined, reason: motivo.slice(0, 500) };
     const id = failed
       ? (await ctx.db.patch(failed._id, fields), failed._id)
-      : await ctx.db.insert("invoices", { ...fields, orderId: root._id, kind: "creditNote", automatic: false, invoiceId: invoice._id, createdAt: Date.now() });
+      : await ctx.db.insert("invoices", {
+          ...fields,
+          orderId: root._id,
+          kind: "creditNote",
+          provider: invoice.provider ?? "moloniOn",
+          automatic: false,
+          invoiceId: invoice._id,
+          createdAt: Date.now(),
+        });
     await ctx.scheduler.runAfter(0, internal.invoicing.issueCredit, { invoiceId: id });
     return id;
   },
@@ -250,16 +282,21 @@ export const issueCredit = internalAction({
       await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: "A fatura-recibo a creditar não está emitida.", final: true });
       return;
     }
+    const provider = providerOf(note.provider);
+    if (!provider.configured()) {
+      await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: `O ${provider.name} não está configurado neste ambiente.`, final: true });
+      return;
+    }
+    const customer = await ctx.runQuery(internal.invoicing.customerOf, { orderId: note.orderId });
     let doc;
     try {
-      doc = await issueCreditNote(invoice.documentId, note.reason ?? "Reserva cancelada");
+      doc = await provider.issueCreditNote(invoice.documentId, note.reason ?? "Reserva cancelada", customer?.email ? { email: customer.email, name: customer.name } : undefined);
     } catch (e) {
-      await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: failureMessage(e), final: true });
+      await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: provider.failureMessage(e), final: true });
       return;
     }
     await ctx.runMutation(internal.invoicing.recordIssued, { invoiceId, documentId: doc.documentId, number: doc.number, total: doc.total, moloniCustomerId: doc.customerId });
-    const order = await ctx.runQuery(internal.invoicing.customerOf, { orderId: note.orderId });
-    if (order?.email) await ctx.runAction(internal.invoicing.email, { invoiceId, to: order.email, name: order.name });
+    await afterIssued(ctx, invoiceId, doc.emailedTo, customer?.email ?? undefined, customer?.name);
   },
 });
 
@@ -277,11 +314,11 @@ export const resend = action({
   args: { invoiceId: v.id("invoices"), to: v.string() },
   handler: async (ctx, { invoiceId, to }) => {
     await exigirAdminAccao(ctx, "reservas", "ver", "faturar");
-    requireMoloni();
     const email = to.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ConvexError("Escreva um email válido.");
     const invoice = await ctx.runQuery(internal.invoicing.get, { invoiceId });
     if (!invoice?.documentId) throw new ConvexError("Este documento ainda não foi emitido.");
+    requireConfigured(invoice.provider);
     await ctx.runAction(internal.invoicing.email, { invoiceId, to: email });
     const after = await ctx.runQuery(internal.invoicing.get, { invoiceId });
     if (after?.emailError && after.emailedTo !== email) throw new ConvexError(after.emailError);
@@ -293,13 +330,13 @@ export const pdf = action({
   args: { invoiceId: v.id("invoices") },
   handler: async (ctx, { invoiceId }): Promise<{ bytes: ArrayBuffer; filename: string }> => {
     await exigirAdminAccao(ctx, "reservas", "ver", "valores");
-    requireMoloni();
     const invoice = await ctx.runQuery(internal.invoicing.get, { invoiceId });
     if (!invoice?.documentId) throw new ConvexError("Este documento ainda não foi emitido.");
+    const provider = requireConfigured(invoice.provider);
     try {
-      return await documentPdf(invoice.kind, invoice.documentId);
+      return await provider.documentPdf(invoice.kind, invoice.documentId);
     } catch (e) {
-      throw new ConvexError(failureMessage(e));
+      throw new ConvexError(provider.failureMessage(e));
     }
   },
 });
@@ -326,6 +363,51 @@ export const setBillingDetails = mutation({
   },
 });
 
+/* Integrações → «Usar este»: which program invoices from now on. Only one
+   that is configured here: choosing one without its variables would leave
+   paid bookings without an invoice. What was already issued stays where it
+   is (each document keeps its program). */
+export const setProvider = mutation({
+  args: { provider: vProvider },
+  handler: async (ctx, { provider }) => {
+    await exigirAdmin(ctx, "integracoes", "editar");
+    const chosen = PROVIDERS[provider];
+    if (!chosen.configured()) throw new ConvexError(`O ${chosen.name} não está configurado neste ambiente: faltam as variáveis.`);
+    const site = await ctx.db
+      .query("siteSettings")
+      .withIndex("by_key", (q) => q.eq("key", "global"))
+      .first();
+    if (site) await ctx.db.patch(site._id, { invoicingProvider: provider });
+    else await ctx.db.insert("siteSettings", { key: "global", minAdvanceBookingHours: siteSettingsDefaults.minAdvanceBookingHours, invoicingProvider: provider });
+    /* Invoices still waiting go out in the program chosen now. */
+    const pending = await ctx.db
+      .query("invoices")
+      .withIndex("by_status", (q) => q.eq("status", "pending"))
+      .take(200);
+    for (const r of pending) {
+      if (r.kind === "invoiceReceipt" && r.attempts === 0 && (r.provider ?? "moloniOn") !== provider) await ctx.db.patch(r._id, { provider });
+    }
+  },
+});
+
+/* For the Integrations panel: what was chosen and what invoices now. */
+export const providerChoice = query({
+  args: {},
+  handler: async (ctx) => {
+    await exigirAdmin(ctx, "integracoes", "ver");
+    const site = await ctx.db
+      .query("siteSettings")
+      .withIndex("by_key", (q) => q.eq("key", "global"))
+      .first();
+    return {
+      choice: site?.invoicingProvider ?? null,
+      active: await activeProvider(ctx),
+      canChoose: permite(await lerAcesso(ctx), "integracoes", "editar"),
+      providers: PROVIDER_KEYS.map((key) => ({ key, name: PROVIDERS[key].name, configured: PROVIDERS[key].configured() })),
+    };
+  },
+});
+
 /* ─── Reading ─────────────────────────────────────────────────────── */
 
 const vInvoiceView = v.object({
@@ -343,6 +425,8 @@ const vInvoiceView = v.object({
   emailError: v.union(v.string(), v.null()),
   createdAt: v.number(),
   issuedAt: v.union(v.number(), v.null()),
+  /* «Moloni», «Moloni ON»: where this document lives. */
+  providerName: v.string(),
 });
 
 /* The booking's «Fatura» line: its documents and what can be done. */
@@ -352,6 +436,8 @@ export const ofOrder = query({
     v.null(),
     v.object({
       configured: v.boolean(),
+      /* The program invoicing here now, as the screens name it. */
+      providerName: v.union(v.string(), v.null()),
       canInvoice: v.boolean(),
       paid: v.boolean(),
       /* The invoice is on another booking (the outbound of this return leg,
@@ -374,8 +460,10 @@ export const ofOrder = query({
       .withIndex("by_order", (q) => q.eq("orderId", root._id))
       .collect();
     const values = temCapacidade(acesso, "valores");
+    const active = await activeProvider(ctx);
     return {
-      configured: moloniReady(),
+      configured: !!active,
+      providerName: active ? PROVIDERS[active].name : null,
       canInvoice: temCapacidade(acesso, "faturar"),
       paid: root.paymentStatus === "completed",
       rootNumber: root._id === order._id ? null : (root.orderNumber ?? null),
@@ -399,6 +487,7 @@ export const ofOrder = query({
           emailError: r.emailError ?? null,
           createdAt: r.createdAt,
           issuedAt: r.issuedAt ?? null,
+          providerName: providerOf(r.provider).name,
         })),
     };
   },

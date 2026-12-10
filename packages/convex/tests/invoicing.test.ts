@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { isValidNif } from "../convex/lib/invoicing";
-import { netOf } from "../convex/lib/moloniOn";
+import { netOf } from "../convex/lib/invoicingShared";
+import { fakeMoloniOn } from "./fakeMoloni";
 import { makeTest } from "./convex";
 
 /*
@@ -16,14 +17,14 @@ const ADMIN = "recovery@example.com";
 const ident = { subject: ADMIN, issuer: "test", tokenIdentifier: `test|${ADMIN}`, email: ADMIN, emailVerified: true, name: "Ana Costa" };
 
 let t: ReturnType<typeof makeTest>;
-let moloni: ReturnType<typeof fakeMoloni>;
+let moloni: ReturnType<typeof fakeMoloniOn>;
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   vi.stubEnv("MOLONI_ON_API_KEY", "apik:1:secret");
   vi.stubEnv("MOLONI_ON_COMPANY_ID", "42");
-  moloni = fakeMoloni();
+  moloni = fakeMoloniOn();
   vi.stubGlobal("fetch", moloni.fetch);
   t = makeTest();
 });
@@ -36,120 +37,6 @@ afterEach(async () => {
 
 const as = () => t.withIdentity(ident);
 const settle = () => t.finishAllScheduledFunctions(vi.runAllTimers);
-
-type Line = { documentProductId: number; productId: number; name: string; summary?: string; price: number; qty: number; taxes: { taxId: number }[]; relatedDocumentId?: number; relatedDocumentProductId?: number };
-type Doc = { kind: "invoiceReceipt" | "creditNote"; documentId: number; number: number | null; status: number; customerId: number; totalValue: number; ourReference?: string; products: Line[]; payments?: unknown[]; relatedWith?: { relatedDocumentId: number; value: number }[]; notes?: string };
-
-function fakeMoloni() {
-  const TAX: Record<number, number> = { 106: 6, 123: 23 };
-  const customers: { customerId: number; vat?: string; email?: string; name: string }[] = [];
-  const products: { productId: number; reference: string }[] = [];
-  const methods: { paymentMethodId: number; name: string }[] = [];
-  const docs: Doc[] = [];
-  const mails: { kind: string; documents: number[]; to: string }[] = [];
-  let seq = 0;
-  let fail: { status: number; body: string } | null = null;
-  const ok = <T>(data: T) => ({ errors: [], data });
-
-  const totalOf = (lines: Line[]) =>
-    Math.round(lines.reduce((s, l) => s + Math.round(l.price * l.qty * (1 + (TAX[l.taxes[0]!.taxId] ?? 0) / 100) * 100) / 100, 0) * 100) / 100;
-
-  function handle(op: string, v: Record<string, any>): unknown {
-    switch (op) {
-      case "company":
-        return ok({ name: "Empresa de Testes", vat: "500000000" });
-      case "documentSets":
-        return ok([{ documentSetId: 7, name: "A", isDefault: true }]);
-      case "taxes": {
-        const rate = Number(v.options.filter.find((f: { field: string }) => f.field === "value").value);
-        return ok([{ taxId: rate === 6 ? 106 : 123, value: rate }]);
-      }
-      case "measurementUnits":
-        return ok([{ measurementUnitId: 1, name: "Unidade", abbreviation: "Un" }]);
-      case "products":
-        return ok(products.filter((p) => p.reference === v.options.filter[0].value));
-      case "productCreate": {
-        const p = { productId: 300 + products.length, reference: v.data.reference };
-        products.push(p);
-        return ok(p);
-      }
-      case "paymentMethods":
-        return ok(methods);
-      case "paymentMethodCreate": {
-        const m = { paymentMethodId: 500 + methods.length, name: v.data.name };
-        methods.push(m);
-        return ok(m);
-      }
-      case "customers": {
-        const f = v.options.filter[0];
-        return ok(customers.filter((c) => (f.field === "vat" ? c.vat === f.value : c.email === f.value)));
-      }
-      case "customerNextNumber":
-        return ok(`C${customers.length + 1}`);
-      case "customerCreate": {
-        const c = { customerId: 900 + customers.length, vat: v.data.vat, email: v.data.email, name: v.data.name };
-        customers.push(c);
-        return ok({ customerId: c.customerId });
-      }
-      case "invoiceReceipts":
-        return ok(docs.filter((d) => d.kind === "invoiceReceipt" && d.ourReference === v.options.search.value).map(read));
-      case "invoiceReceiptCreate":
-      case "creditNoteCreate": {
-        const kind = op === "creditNoteCreate" ? "creditNote" : "invoiceReceipt";
-        const lines: Line[] = v.data.products.map((p: Omit<Line, "documentProductId">, i: number) => ({ ...p, documentProductId: 7000 + docs.length * 10 + i }));
-        const d: Doc = {
-          kind,
-          documentId: 100 + docs.length,
-          number: null,
-          status: v.data.status,
-          customerId: v.data.customerId,
-          totalValue: totalOf(lines),
-          ourReference: v.data.ourReference,
-          products: lines,
-          payments: v.data.payments,
-          relatedWith: v.data.relatedWith,
-          notes: v.data.notes,
-        };
-        docs.push(d);
-        return ok(read(d));
-      }
-      case "invoiceReceiptUpdate":
-      case "creditNoteUpdate": {
-        const d = docs.find((x) => x.documentId === v.data.documentId)!;
-        d.status = v.data.status;
-        d.number = ++seq;
-        return ok(read(d));
-      }
-      case "invoiceReceipt":
-        return ok({ ...read(docs.find((x) => x.documentId === v.documentId)!), products: docs.find((x) => x.documentId === v.documentId)!.products });
-      case "invoiceReceiptSendMail":
-      case "creditNoteSendMail":
-        mails.push({ kind: op, documents: v.documents, to: v.mailData.to.email });
-        return true;
-      default:
-        throw new Error(`fake Moloni: ${op}`);
-    }
-  }
-  const read = (d: Doc) => ({ documentId: d.documentId, number: d.number, documentSetName: "A", totalValue: d.totalValue, customerId: d.customerId, status: d.status, ourReference: d.ourReference });
-
-  const fetchFn = vi.fn(async (url: string | URL, init?: RequestInit) => {
-    expect(String(url)).toBe("https://api.molonion.pt/v1");
-    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer apik:1:secret");
-    if (fail) return new Response(fail.body, { status: fail.status });
-    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, any> };
-    const op = /^\s*(?:query|mutation)[^{]*\{\s*(\w+)/.exec(query)![1]!;
-    return Response.json({ data: { [op]: handle(op, variables) } });
-  });
-  return {
-    fetch: fetchFn,
-    docs,
-    customers,
-    mails,
-    failWith: (status: number, body: string) => {
-      fail = { status, body };
-    },
-  };
-}
 
 async function newOrder({ n, total, ...o }: Partial<Record<string, unknown>> & { n: string; total: number }): Promise<Id<"orders">> {
   return await t.run(async (ctx) =>
