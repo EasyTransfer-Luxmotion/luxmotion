@@ -411,6 +411,8 @@ export async function getDepartureArrivalFromBooking(
   return { departure: fallbackDeparture, arrival: fallbackArrival };
 }
 
+const SITE_LANGUAGE = /^(pt|en|es|fr|de|nl)$/;
+
 /** Monta o documento para a tabela `orders` a partir de um tour booking pago. Mesmo schema que checkout normal (departure/arrival, paymentAmount, customerNif, departureDate = data do tour). */
 export function buildOrderFromTourBooking(
   booking: {
@@ -439,6 +441,7 @@ export function buildOrderFromTourBooking(
       subtotal: number;
     }>;
     addonsTotal?: number;
+    language?: string | null;
   },
   now: number,
   paymentMethod: string,
@@ -476,6 +479,7 @@ export function buildOrderFromTourBooking(
     ...(booking.pernas?.length && { pernas: booking.pernas }),
     ...(booking.selectedAddons?.length && { selectedAddons: booking.selectedAddons }),
     ...(booking.addonsTotal != null && booking.addonsTotal > 0 && { addonsTotal: booking.addonsTotal }),
+    ...(booking.language && { language: booking.language }),
     paymentMethod,
     paymentStatus: "completed" as const,
     createdAt: now,
@@ -518,11 +522,13 @@ export const startPayment = internalMutation({
     paymentRequestId: v.optional(v.string()),
     paymentEntity: v.optional(v.string()),
     paymentReference: v.optional(v.string()),
+    locale: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
     const isCash = args.method === "cash";
     await ctx.db.patch(args.bookingId, {
+      ...(args.locale && SITE_LANGUAGE.test(args.locale) && { language: args.locale }),
       paymentMethod: args.method,
       paymentStatus: isCash ? "completed" : "pending",
       totalAmount: args.totalAmount,
@@ -577,6 +583,10 @@ export const startPaymentAction = action({
     errorUrl: v.optional(v.string()),
     cancelUrl: v.optional(v.string()),
     language: v.optional(v.string()),
+    /* The site language itself (`language` above is Stripe's, pt or en):
+       the automatic messages go in it. Without it a tour customer got them
+       in the language guessed from the phone. */
+    locale: v.optional(v.string()),
   },
   handler: async (ctx, args): Promise<any> => {
     const booking = await ctx.runQuery(internal.tourBookings.getById, {
@@ -600,6 +610,7 @@ export const startPaymentAction = action({
     if (args.method === "cash") {
       const result = await ctx.runMutation(internal.tourBookings.startPayment, {
         bookingId: args.bookingId,
+        locale: args.locale,
         method: "cash",
         totalAmount,
       });
@@ -635,6 +646,7 @@ export const startPaymentAction = action({
     // Guardar método + referência Stripe no booking. O webhook confirma pelo metadata.
     await ctx.runMutation(internal.tourBookings.startPayment, {
       bookingId: args.bookingId,
+      locale: args.locale,
       method: args.method,
       totalAmount,
       paymentRequestId: session.paymentIntentId ?? session.sessionId,

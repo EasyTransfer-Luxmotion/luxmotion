@@ -247,6 +247,7 @@ function OrderSummarySidebar({
 
 export function TourCheckoutModal() {
   const t = useTranslations()
+  const locale = useLocale()
   const convex = useConvex()
   const { state, setStep, closeCheckout, setBookingId, updateContact, setTip, updateTotalAmount, updatePayment, isOpen } = useTourCheckout()
   const { currentStep, productType, tour, bookingData, bookingId, bookingNumber, contact, selectedPickup, tipPercent, tipAmount, totalAmount, payment, cardReturnResult } = state
@@ -488,7 +489,9 @@ export function TourCheckoutModal() {
         successUrl,
         errorUrl,
         cancelUrl,
-        language: "pt",
+        // Was always "pt": a foreign customer got Stripe's page in Portuguese.
+        language: locale === "pt" ? "pt" : "en",
+        locale,
       }) as any
 
       if (payment.method === "cash") {

@@ -1942,6 +1942,10 @@ export default defineSchema({
     customerEmail: v.string(),
     customerPhone: v.string(),
     customerNif: v.optional(v.string()),
+    /* The site language the tour was booked in (pt en es fr de nl). It
+       goes to the order when it is paid, and the automatic messages use it
+       from there. */
+    language: v.optional(v.string()),
     basePrice: v.number(),
     /* Comprou lugar partilhado ou o evento em privado? O preço sozinho não
        chega para o saber, e quem organiza precisa de agrupar os partilhados. */

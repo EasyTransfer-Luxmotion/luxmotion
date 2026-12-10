@@ -242,6 +242,8 @@ export const updatePaymentStatus = internalMutation({
             await ctx.db.insert("orders", {
               ...orderDoc,
               transferOrderId: order._id as Id<"orders">,
+              // Bought in the transfer's checkout: the same customer, the same language.
+              ...(order.language && { language: order.language }),
               /* `buildOrderFromTourBooking` põe aqui a data sem hora, que serve
                  a um tour com hora própria mas não a uma paragem: esta tem de
                  cair no mesmo instante da viagem para aparecer ao lado dela. */
