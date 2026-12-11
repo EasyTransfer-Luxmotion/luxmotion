@@ -12,16 +12,12 @@
  */
 
 export const INTEGRATION_AREAS = [
-  { id: "telefonia", title: "Telefonia" },
-  { id: "agenda", title: "Agenda" },
-  { id: "documentos", title: "Documentos" },
-  { id: "financeiro", title: "Financeiro" },
-  { id: "mensagens", title: "Mensagens" },
-  { id: "email", title: "Email e campanhas" },
-  { id: "pagamentos", title: "Pagamentos" },
-  { id: "ia", title: "IA" },
-  { id: "site", title: "Site" },
+  /* Four groups in the panel, not one per vendor kind: ten headings for
+     sixteen cards read as a list of headings. */
+  { id: "mensagens", title: "Mensagens e chamadas" },
+  { id: "pagamentos", title: "Pagamentos e faturação" },
   { id: "operacao", title: "Operação" },
+  { id: "site", title: "Site e conteúdos" },
 ] as const;
 
 export type IntegrationArea = (typeof INTEGRATION_AREAS)[number]["id"];
@@ -84,7 +80,7 @@ export function isVendorKey(x: string): x is VendorKey {
 export const VENDORS: readonly IntegrationVendor[] = [
   {
     key: "cloudtalk",
-    area: "telefonia",
+    area: "mensagens",
     name: "CloudTalk",
     purpose: "Chamadas com gravação e resumo no cartão.",
     where: ["«Ligar» em todo o back-office", "Histórico do cartão, com resumo e gravação", "Chamadas perdidas no sininho"],
@@ -103,7 +99,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
   },
   {
     key: "calendly",
-    area: "agenda",
+    area: "operacao",
     name: "Calendly",
     purpose: "Marcações que voltam sozinhas ao cartão.",
     where: ["«Link de marcação» nos cartões", "Calendário e Início, com o link da chamada"],
@@ -117,7 +113,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
   },
   {
     key: "googleDrive",
-    area: "documentos",
+    area: "operacao",
     name: "Google Drive",
     purpose: "Uma pasta por cliente, pedido e parceiro.",
     where: ["«Documentos» nos contactos, empresas e cartões", "Candidaturas aprovadas, arquivadas", "Cópias assinadas do DocuSign"],
@@ -131,7 +127,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
   },
   {
     key: "docusign",
-    area: "documentos",
+    area: "operacao",
     name: "DocuSign",
     purpose: "Propostas e contratos para assinar.",
     where: ["Orçamentos: proposta", "Parcerias: acordo", "Candidaturas: contrato do motorista"],
@@ -148,7 +144,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
   },
   {
     key: "moloni",
-    area: "financeiro",
+    area: "pagamentos",
     name: "Moloni",
     purpose: "Fatura-recibo de cada pagamento e notas de crédito.",
     where: ["Sai sozinha quando a reserva é paga, e vai por email ao cliente", "Reserva → Pagamento: fatura, PDF e nota de crédito", "Início: pagas sem fatura"],
@@ -172,7 +168,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
   },
   {
     key: "moloniOn",
-    area: "financeiro",
+    area: "pagamentos",
     name: "Moloni ON",
     purpose: "Fatura-recibo de cada pagamento e notas de crédito.",
     where: ["Sai sozinha quando a reserva é paga, e vai por email ao cliente", "Reserva → Pagamento: fatura, PDF e nota de crédito", "Início: pagas sem fatura"],
@@ -232,7 +228,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
   },
   {
     key: "resend",
-    area: "email",
+    area: "mensagens",
     name: "Resend",
     purpose: "Emails do back-office e campanhas.",
     where: ["Avisos à equipa", "«Email» com modelos e anexos", "Documentos em falta às candidaturas"],
@@ -261,7 +257,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
   },
   {
     key: "openai",
-    area: "ia",
+    area: "site",
     name: "OpenAI",
     purpose: "Traduções automáticas e artigos do blog.",
     where: ["Traduções dos conteúdos para as seis línguas", "Artigos e imagens do blog"],
