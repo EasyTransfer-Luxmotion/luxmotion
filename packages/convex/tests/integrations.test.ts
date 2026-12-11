@@ -177,13 +177,90 @@ describe("putting an event on a card", () => {
 
 describe("panel and health checks", () => {
   test("statuses: parked, missing variables, not checked, ok, failing", () => {
-    expect(statusOf(vendorOf("instagram"), null)).toBe("parada");
+    expect(statusOf(vendorOf("instagram"), null)).toBe("porConfigurar");
+    expect(statusOf(vendorOf("operationAlerts"), null)).toBe("porConfigurar");
+    vi.stubEnv("EASYTRANSFER_ORDER_WEBHOOK_URL", "https://n8n.example/x");
+    /* Never asked (a test request would alert the team): only «set». */
+    expect(statusOf(vendorOf("operationAlerts"), null)).toBe("definida");
     expect(statusOf(vendorOf("moloni"), null)).toBe("porConfigurar");
     expect(statusOf(vendorOf("calendly"), null)).toBe("porConfigurar");
     vi.stubEnv("CALENDLY_TOKEN", "x");
     expect(statusOf(vendorOf("calendly"), null)).toBe("porVerificar");
     expect(statusOf(vendorOf("calendly"), { ok: true })).toBe("ligada");
     expect(statusOf(vendorOf("calendly"), { ok: false })).toBe("erro");
+  });
+
+  test("Instagram: the feed's account answers, the token's scopes say whether messages can be answered; the token never shows", async () => {
+    vi.stubEnv("INSTAGRAM_ACCESS_TOKEN", "EAAsecret");
+    vi.stubEnv("INSTAGRAM_ACCOUNT_ID", "1784");
+    let scopes = ["instagram_basic", "instagram_manage_messages"];
+    const seen: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: URL | string) => {
+        const u = new URL(String(input));
+        seen.push(u.pathname);
+        if (u.pathname.endsWith("/debug_token")) return Response.json({ data: { scopes } });
+        return Response.json({ username: "luxmotion.tours", media_count: 163 });
+      }),
+    );
+    const check = async () => {
+      await t.withIdentity(ident).action(api.integrationHealth.checkNow, { vendor: "instagram" });
+      return t.run((ctx) => ctx.db.query("integrationChecks").withIndex("by_vendor", (q) => q.eq("vendor", "instagram")).first());
+    };
+    let row = await check();
+    expect(row).toMatchObject({ ok: true });
+    expect(row?.detail).toContain("Ligada a @luxmotion.tours (163 publicações).");
+    expect(row?.detail).toContain("faltam o App Secret");
+    expect(seen).toContain("/v21.0/1784");
+
+    vi.stubEnv("META_APP_SECRET", "s");
+    vi.stubEnv("INSTAGRAM_WEBHOOK_VERIFY_TOKEN", "v");
+    expect((await check())?.detail).toContain("o token pode responder");
+    scopes = ["instagram_basic"];
+    expect((await check())?.detail).toContain("não tem instagram_manage_messages");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error: { message: "Error validating access token", type: "OAuthException" } }, { status: 400 })),
+    );
+    row = await check();
+    expect(row).toMatchObject({ ok: false });
+    expect(row?.detail).toContain("Error validating access token");
+    expect(row?.detail).not.toContain("EAAsecret");
+  });
+
+  test("the production vendors: each check reads without writing, and says what refused", async () => {
+    const cases: { vendor: string; env: Record<string, string>; ok: unknown; detail: string; host: string }[] = [
+      { vendor: "stripe", env: { STRIPE_SECRET_KEY: "sk_test_1", STRIPE_WEBHOOK_SECRET: "whsec_1" }, ok: { object: "balance" }, detail: "Ligada (modo de teste).", host: "api.stripe.com" },
+      { vendor: "openai", env: { OPENAI_API_KEY: "sk-1" }, ok: { data: [{ id: "gpt-5" }] }, detail: "Ligada; modelo de texto «gpt-5».", host: "api.openai.com" },
+      { vendor: "bunny", env: { BUNNY_STORAGE_ZONE: "z", BUNNY_STORAGE_PASSWORD: "p", BUNNY_CDN_URL: "https://z.b-cdn.net" }, ok: [], detail: "Ligada à storage zone «z»; CDN em https://z.b-cdn.net.", host: "storage.bunnycdn.com" },
+      { vendor: "amadeus", env: { AMADEUS_CLIENT_ID: "a", AMADEUS_CLIENT_SECRET: "b" }, ok: { access_token: "t" }, detail: "Ligada.", host: "api.amadeus.com" },
+      { vendor: "featurable", env: {}, ok: { reviews: [{}, {}] }, detail: "Ligada; 2 avaliações no widget.", host: "featurable.com" },
+      { vendor: "googleMaps", env: { GOOGLE_MAPS_API_KEY: "k" }, ok: { status: "OK", results: [{}] }, detail: "Ligada; a geocodificação responde.", host: "maps.googleapis.com" },
+    ];
+    for (const c of cases) {
+      for (const [k, x] of Object.entries(c.env)) vi.stubEnv(k, x);
+      const hosts: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: URL | string, init?: RequestInit) => {
+          hosts.push(new URL(String(input)).host);
+          expect(init?.method ?? "GET").toBe(c.vendor === "amadeus" ? "POST" : "GET");
+          return Response.json(c.ok);
+        }),
+      );
+      await t.withIdentity(ident).action(api.integrationHealth.checkNow, { vendor: c.vendor });
+      const row = await t.run((ctx) => ctx.db.query("integrationChecks").withIndex("by_vendor", (q) => q.eq("vendor", c.vendor)).first());
+      expect(row, c.vendor).toMatchObject({ ok: true, detail: c.detail });
+      expect(hosts, c.vendor).toEqual([c.host]);
+    }
+
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { message: "Invalid API Key provided" } }, { status: 401 })));
+    await t.withIdentity(ident).action(api.integrationHealth.checkNow, { vendor: "stripe" });
+    const row = await t.run((ctx) => ctx.db.query("integrationChecks").withIndex("by_vendor", (q) => q.eq("vendor", "stripe")).first());
+    expect(row).toMatchObject({ ok: false });
+    expect(row?.detail).toContain("401");
   });
 
   test("the panel needs the Integrações permission and never shows a secret", async () => {
@@ -212,7 +289,9 @@ describe("panel and health checks", () => {
     row = await t.run((ctx) => ctx.db.query("integrationChecks").first());
     expect(row).toMatchObject({ vendor: "resend", ok: false });
     expect(row?.detail).toContain("401");
-    const bell = await t.run((ctx) => ctx.db.query("notificacoes").collect());
+    /* Featurable has no required variable, so it is checked too (and fails
+       against this fake): only Resend's line is this test's. */
+    const bell = (await t.run((ctx) => ctx.db.query("notificacoes").collect())).filter((n) => n.href?.endsWith("=resend"));
     expect(bell).toHaveLength(1);
     expect(bell[0]).toMatchObject({ tipo: "integracao", tom: "aviso", href: "/integracoes?integracao=resend" });
   });

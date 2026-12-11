@@ -3,7 +3,7 @@ import { query } from "./_generated/server"
 import { mutation } from "./functions"
 import { internal } from "./_generated/api"
 import { resolveReferral } from "./lib/referral"
-import { enfileirarLead } from "./lib/pipedriveFila"
+import { enfileirarLead } from "./lib/leadQueue"
 import { avisarPedido } from "./lib/avisoPedido"
 import { exigirAdmin } from "./lib/admin";
 

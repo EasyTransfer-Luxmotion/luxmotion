@@ -1,0 +1,307 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { api, internal } from "../convex/_generated/api";
+import type { Id } from "../convex/_generated/dataModel";
+import { stripQuoted } from "../convex/lib/quotedText";
+import { verifyMeta } from "../convex/lib/webhookSignatures";
+import { makeTest } from "./convex";
+
+/*
+ * Conversas (the unibox): every channel into its thread once, replies only
+ * by the thread's channel, and the list read from the aggregate.
+ */
+
+const ADMIN = "recovery@example.com";
+const ident = { subject: ADMIN, issuer: "test", tokenIdentifier: `test|${ADMIN}`, email: ADMIN, emailVerified: true, name: "Admin" };
+const ACCOUNT = "17841400000000000";
+const PAGE = "1130000000";
+
+let t: ReturnType<typeof makeTest>;
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubEnv("ADMIN_EMAILS", ADMIN);
+  t = makeTest();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+const enc = new TextEncoder();
+async function metaSignature(secret: string, body: string) {
+  const k = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, enc.encode(body));
+  return `sha256=${[...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+async function settle() {
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+}
+
+describe("Meta's webhook", () => {
+  test("the signature: accepted over the body as sent, and over its \\u-escaped form; refused when changed", async () => {
+    const body = '{"text":"Olá, é para amanhã"}';
+    const escaped = '{"text":"Ol\\u00e1, \\u00e9 para amanh\\u00e3"}';
+    expect(await verifyMeta("app-secret", new Headers({ "x-hub-signature-256": await metaSignature("app-secret", body) }), body)).toBe(true);
+    /* Meta signed the escaped form; the body reached us with UTF-8 accents. */
+    expect(await verifyMeta("app-secret", new Headers({ "x-hub-signature-256": await metaSignature("app-secret", escaped) }), body)).toBe(true);
+    expect(await verifyMeta("app-secret", new Headers({ "x-hub-signature-256": await metaSignature("app-secret", body) }), body.replace("amanhã", "hoje"))).toBe(false);
+    expect(await verifyMeta("app-secret", new Headers({ "x-hub-signature-256": await metaSignature("other", body) }), body)).toBe(false);
+  });
+
+  test("the handshake answers the challenge only with the verify token", async () => {
+    vi.stubEnv("INSTAGRAM_WEBHOOK_VERIFY_TOKEN", "verify-me");
+    const ok = await t.fetch("/integrations/instagram?hub.mode=subscribe&hub.verify_token=verify-me&hub.challenge=12345", { method: "GET" });
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toBe("12345");
+    expect((await t.fetch("/integrations/instagram?hub.mode=subscribe&hub.verify_token=nope&hub.challenge=1", { method: "GET" })).status).toBe(403);
+  });
+});
+
+describe("Instagram Direct", () => {
+  beforeEach(() => {
+    vi.stubEnv("META_APP_SECRET", "app-secret");
+    vi.stubEnv("INSTAGRAM_ACCESS_TOKEN", "EAAsystem");
+    vi.stubEnv("INSTAGRAM_ACCOUNT_ID", ACCOUNT);
+  });
+
+  const sent: { url: string; body: any }[] = [];
+  function graph() {
+    sent.length = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: URL | string, init?: RequestInit) => {
+        const u = new URL(String(input));
+        if (u.pathname.endsWith("/me/accounts"))
+          return Response.json({ data: [{ id: PAGE, access_token: "PAGE-TOKEN", instagram_business_account: { id: ACCOUNT } }] });
+        if (u.pathname.endsWith("/IGSID-1")) return Response.json({ name: "Ana Costa", username: "ana.costa", profile_pic: "https://cdn.example/ana.jpg" });
+        if (u.host === "cdn.example") return new Response(new Blob(["jpg"], { type: "image/jpeg" }));
+        if (u.pathname.endsWith(`/${PAGE}/messages`)) {
+          sent.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+          return Response.json({ recipient_id: "IGSID-1", message_id: `mid.out.${sent.length}` });
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+  }
+
+  async function post(messaging: object[]) {
+    const body = JSON.stringify({ object: "instagram", entry: [{ id: ACCOUNT, time: 1, messaging }] });
+    const r = await t.fetch("/integrations/instagram", { method: "POST", body, headers: new Headers({ "x-hub-signature-256": await metaSignature("app-secret", body) }) });
+    await settle();
+    return r;
+  }
+  const dm = (mid: string, text: string, at = Date.now(), o: object = {}) => ({ sender: { id: "IGSID-1" }, recipient: { id: ACCOUNT }, timestamp: at, message: { mid, text, ...o } });
+
+  test("a DM: its thread with the person's name, @ and photo, once; the bell; a page reply from the app comes in as ours", async () => {
+    graph();
+    expect((await post([dm("mid.1", "Olá! Fazem tours a Sintra?")])).status).toBe(204);
+    await post([dm("mid.1", "Olá! Fazem tours a Sintra?")]);
+    await post([{ sender: { id: ACCOUNT }, recipient: { id: "IGSID-1" }, timestamp: Date.now(), message: { mid: "mid.2", text: "Sim, todos os dias.", is_echo: true } }]);
+
+    const as = t.withIdentity(ident);
+    const list = await as.query(api.conversations.list, { page: 0, pageSize: 20, channel: "instagram" });
+    expect(list.rows).toHaveLength(1);
+    expect(list.rows[0]).toMatchObject({ name: "Ana Costa", username: "ana.costa", handle: "IGSID-1", lastDirection: "out" });
+    expect(list.rows[0]!.avatar).toBeTruthy();
+    const { messages } = await as.query(api.conversations.messages, { id: list.rows[0]!.id });
+    expect(messages.map((m) => [m.direction, m.text, m.by])).toEqual([
+      ["in", "Olá! Fazem tours a Sintra?", null],
+      ["out", "Sim, todos os dias.", "Instagram"],
+    ]);
+    const bell = await t.run((ctx) => ctx.db.query("notificacoes").collect());
+    expect(bell).toHaveLength(1);
+    expect(bell[0]).toMatchObject({ tipo: "mensagem", titulo: "Instagram · Ana Costa", href: `/conversas?conversa=${list.rows[0]!.id}` });
+  });
+
+  test("a bad signature stores nothing", async () => {
+    const body = JSON.stringify({ object: "instagram", entry: [] });
+    const r = await t.fetch("/integrations/instagram", { method: "POST", body, headers: new Headers({ "x-hub-signature-256": "sha256=00" }) });
+    expect(r.status).toBe(401);
+    expect(await t.run((ctx) => ctx.db.query("integrationEvents").collect())).toHaveLength(0);
+  });
+
+  test("replies: as RESPONSE within 24 h, as HUMAN_AGENT up to 7 days, refused after; «seen» marks it read", async () => {
+    graph();
+    const now = Date.now();
+    await post([dm("mid.1", "Olá", now - 60_000)]);
+    const as = t.withIdentity(ident);
+    const [row] = (await as.query(api.conversations.list, { page: 0, pageSize: 20 })).rows;
+    const id = row!.id;
+
+    await as.action(api.conversations.send, { id, text: "Bom dia Ana!" });
+    expect(sent[0]!.url).toContain(`/${PAGE}/messages?access_token=PAGE-TOKEN`);
+    expect(sent[0]!.body).toEqual({ recipient: { id: "IGSID-1" }, message: { text: "Bom dia Ana!" }, messaging_type: "RESPONSE" });
+
+    await t.run((ctx) => ctx.db.patch(id, { lastInboundAt: now - 3 * 24 * 60 * 60 * 1000 }));
+    expect((await as.query(api.conversations.detail, { id }))!.replyWindow).toBe("humanAgent");
+    await as.action(api.conversations.send, { id, text: "Ainda precisa?" });
+    expect(sent[1]!.body).toMatchObject({ messaging_type: "MESSAGE_TAG", tag: "HUMAN_AGENT" });
+
+    await t.run((ctx) => ctx.db.patch(id, { lastInboundAt: now - 8 * 24 * 60 * 60 * 1000 }));
+    await expect(as.action(api.conversations.send, { id, text: "Olá?" })).rejects.toThrow("até 7 dias");
+    expect(sent).toHaveLength(2);
+
+    await post([{ sender: { id: "IGSID-1" }, recipient: { id: ACCOUNT }, timestamp: Date.now() + 1000, read: { mid: "mid.out.2" } }]);
+    const { messages } = await as.query(api.conversations.messages, { id });
+    expect(messages.filter((m) => m.direction === "out").map((m) => m.status)).toEqual(["read", "read"]);
+  });
+});
+
+describe("email replies", () => {
+  beforeEach(() => {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("RESEND_WEBHOOK_SECRET", `whsec_${btoa("a-test-secret-of-some-length")}`);
+    vi.stubEnv("RESEND_INBOUND_DOMAIN", "respostas.example.com");
+  });
+
+  async function svixHeaders(body: string, id: string) {
+    const ts = Math.floor(Date.now() / 1000);
+    const k = await crypto.subtle.importKey("raw", enc.encode("a-test-secret-of-some-length"), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(`${id}.${ts}.${body}`)))));
+    return new Headers({ "svix-id": id, "svix-timestamp": String(ts), "svix-signature": `v1,${sig}` });
+  }
+
+  test("the quoted part goes, in the languages the customers write in", () => {
+    expect(stripQuoted("Sim, confirmo.\n\nEm qua., 10/12/2026 às 10:00, LuxMotion <noreply@x.pt> escreveu:\n> Bom dia")).toBe("Sim, confirmo.");
+    expect(stripQuoted("Yes please.\n\nOn Wed, Dec 10, 2026 at 10:00 AM LuxMotion <noreply@x.pt>\nwrote:\n> Hi")).toBe("Yes please.");
+    expect(stripQuoted("D'accord.\n-----Message d'origine-----\nDe: x")).toBe("D'accord.");
+    expect(stripQuoted("Obrigado\n-- \nAna\n+351 912")).toBe("Obrigado");
+  });
+
+  test("a reply finds its thread by the address token, without the quoted part, and the attachment", async () => {
+    const thread = await t.withIdentity(ident).mutation(api.conversations.open, { channel: "email", handle: "Ana@Example.com" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: URL | string) => {
+        const u = new URL(String(input));
+        if (u.pathname === "/emails/receiving/rcv-1")
+          return Response.json({
+            from: "Ana Costa <ana.pessoal@example.org>",
+            to: [`r+${thread}@respostas.example.com`],
+            subject: "Re: O seu transfer",
+            text: "Pode ser às 9h.\n\nOn Tue, Dec 9, 2026 LuxMotion wrote:\n> A que horas?",
+          });
+        if (u.pathname === "/emails/receiving/rcv-1/attachments") return Response.json({ data: [{ filename: "voo.pdf", content_type: "application/pdf", download_url: "https://files.example/voo.pdf", size: 3 }] });
+        if (u.host === "files.example") return new Response(new Blob(["pdf"], { type: "application/pdf" }));
+        return new Response("nope", { status: 404 });
+      }),
+    );
+    const body = JSON.stringify({ type: "email.received", data: { email_id: "rcv-1" } });
+    expect((await t.fetch("/integrations/resend", { method: "POST", body, headers: await svixHeaders(body, "msg_in_1") })).status).toBe(204);
+    await settle();
+
+    const as = t.withIdentity(ident);
+    const { messages } = await as.query(api.conversations.messages, { id: thread });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ direction: "in", kind: "email", text: "Pode ser às 9h.", subject: "Re: O seu transfer" });
+    expect(messages[0]!.media).toMatchObject([{ mime: "application/pdf", name: "voo.pdf" }]);
+    expect((await as.query(api.conversations.list, { page: 0, pageSize: 20, channel: "email" })).total).toBe(1);
+  });
+
+  test("a reply from here goes by email only, with the token in the reply address and «Re:»", async () => {
+    const calls: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: URL | string, init?: RequestInit) => {
+        calls.push(JSON.parse(String(init?.body)));
+        return Response.json({ id: "email-out-1" });
+      }),
+    );
+    const id = await t.run(async (ctx) =>
+      ctx.db.insert("conversations", {
+        channel: "email", handle: "ana@example.com", status: "open", lastMessageAt: 1, lastInboundAt: 1, unread: true, preview: "", lastDirection: "in", subject: "Transfer de sábado", searchText: "ana@example.com",
+      }),
+    );
+    await t.withIdentity(ident).action(api.conversations.send, { id, text: "Confirmado." });
+    expect(calls[0]).toMatchObject({ to: ["ana@example.com"], subject: "Re: Transfer de sábado", reply_to: `r+${id}@respostas.example.com` });
+    const row = await t.run((ctx) => ctx.db.get(id));
+    expect(row).toMatchObject({ unread: false, lastDirection: "out" });
+  });
+});
+
+describe("calls", () => {
+  test("a CloudTalk call is a message in the number's thread", async () => {
+    const eventId = await t.run((ctx) => ctx.db.insert("integrationEvents", { vendor: "cloudtalk", externalId: "e1", type: "call.completed", receivedAt: 1, status: "received" }));
+    const call = {
+      callId: "c-1", direction: "entrada" as const, externalNumber: "+351 912 345 678", startedAt: 1_000, endedAt: 61_000, talkingTime: 60,
+      voicemail: false, missed: false, recorded: false, agentEmail: "op@example.com", agentName: "Op", summary: "Quer ir ao aeroporto.", notes: [],
+    };
+    await t.mutation(internal.cloudtalk.saveCall, { eventId, call });
+    await t.mutation(internal.cloudtalk.saveCall, { eventId, call });
+    const as = t.withIdentity(ident);
+    const [row] = (await as.query(api.conversations.list, { page: 0, pageSize: 20, channel: "phone" })).rows;
+    expect(row).toMatchObject({ handle: "+351912345678", preview: "Chamada · 1:00" });
+    const { messages } = await as.query(api.conversations.messages, { id: row!.id });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ kind: "call", call: { durationS: 60, summary: "Quer ir ao aeroporto." } });
+    await expect(as.action(api.conversations.send, { id: row!.id, text: "olá" })).rejects.toThrow("As chamadas não se respondem por escrito");
+  });
+});
+
+describe("the list", () => {
+  async function seed(n: number, channel: "whatsapp" | "instagram", o: { unread?: boolean; assignedTo?: string } = {}) {
+    for (let i = 0; i < n; i++) {
+      await t.mutation(internal.conversations.mirrorOut, { channel: channel === "instagram" ? "whatsapp" : channel, to: `+3519100000${String(i).padStart(2, "0")}`, text: `m${i}`, by: ADMIN });
+    }
+    return o;
+  }
+
+  test("pages, totals and tab counts come from the aggregate; unread, mine and search filter", async () => {
+    await seed(12, "whatsapp");
+    const as = t.withIdentity(ident);
+    let r = await as.query(api.conversations.list, { page: 0, pageSize: 5 });
+    expect(r).toMatchObject({ total: 12, pageCount: 3 });
+    expect(r.counts).toMatchObject({ all: 12, whatsapp: 12, instagram: 0 });
+    /* Newest first: the last one written is on top, and the pages don't overlap. */
+    const p0 = r.rows.map((x) => x.id);
+    const p2 = (await as.query(api.conversations.list, { page: 2, pageSize: 5 })).rows.map((x) => x.id);
+    expect(p2).toHaveLength(2);
+    expect(p0.some((id) => p2.includes(id))).toBe(false);
+
+    const first = r.rows[0]!.id as Id<"conversations">;
+    await as.mutation(api.conversations.markUnread, { id: first });
+    await as.mutation(api.conversations.assign, { id: r.rows[1]!.id, to: null });
+    expect((await as.query(api.conversations.list, { page: 0, pageSize: 5, unread: true })).total).toBe(1);
+    expect(await as.query(api.conversations.unreadCount, {})).toBe(1);
+    await as.mutation(api.conversations.markRead, { id: first });
+    expect(await as.query(api.conversations.unreadCount, {})).toBe(0);
+
+    await as.mutation(api.conversations.assign, { id: first, to: ADMIN });
+    r = await as.query(api.conversations.list, { page: 0, pageSize: 5, mine: true });
+    expect(r.rows.map((x) => x.id)).toEqual([first]);
+
+    await as.mutation(api.conversations.setStatus, { id: first, status: "closed" });
+    expect((await as.query(api.conversations.list, { page: 0, pageSize: 50, status: "open" })).total).toBe(11);
+
+    const found = await as.query(api.conversations.list, { page: 0, pageSize: 5, search: "910000007" });
+    expect(found.rows.map((x) => x.handle)).toEqual(["+351910000007"]);
+  });
+
+  test("nobody without access reads it; the counter answers 0 instead of failing", async () => {
+    const stranger = t.withIdentity({ ...ident, email: "x@example.com", tokenIdentifier: "test|x" });
+    await expect(stranger.query(api.conversations.list, { page: 0, pageSize: 5 })).rejects.toThrow();
+    expect(await stranger.query(api.conversations.unreadCount, {})).toBe(0);
+  });
+});
+
+describe("the WhatsApp migration", () => {
+  test("copies the old messages into threads, once", async () => {
+    await t.run(async (ctx) => {
+      for (const [i, direcao] of (["entrada", "saida", "entrada"] as const).entries())
+        await ctx.db.insert("whatsappMensagens", { telefone: "+351912345678", direcao, tipo: "texto", texto: `t${i}`, em: 1000 + i, externalId: `W${i}`, ...(direcao === "saida" && { estado: "lida" as const, por: ADMIN }) });
+    });
+    await t.mutation(internal.conversations.migrateWhatsapp, {});
+    await settle();
+    await t.mutation(internal.conversations.migrateWhatsapp, {});
+    await settle();
+    const as = t.withIdentity(ident);
+    const [row] = (await as.query(api.conversations.list, { page: 0, pageSize: 5 })).rows;
+    const { messages } = await as.query(api.conversations.messages, { id: row!.id });
+    expect(messages.map((m) => [m.direction, m.text, m.status])).toEqual([
+      ["in", "t0", null],
+      ["out", "t1", "read"],
+      ["in", "t2", null],
+    ]);
+  });
+});

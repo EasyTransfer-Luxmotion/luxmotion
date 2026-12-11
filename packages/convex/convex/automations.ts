@@ -10,6 +10,7 @@ import { normalizarEmail, normalizarTelefone } from "./lib/contactos";
 import { brandOf, renderEmail } from "./lib/emailTemplates";
 import { digitsOf, evolution, evolutionConfigured, EvolutionError, failureMessage } from "./lib/evolution";
 import { notificar } from "./lib/notificar";
+import { inboundAddress } from "./conversations";
 import { RESEND_DEFAULT_FROM, sendEmail } from "./lib/resend";
 import { DEFAULT_SETTINGS, emitEvent, readSettings } from "./lib/automations/engine";
 import { BOOKING_VARIABLES, eventDef, EVENTS, FORM_LABELS, isBookingEvent, PERSON_VARIABLES, RECIPIENT_LABELS } from "./lib/automations/events";
@@ -239,12 +240,14 @@ export const prepare = internalMutation({
   },
 });
 
-type SendResult = { ok: true; externalId?: string; warning?: string } | { ok: false; error: string };
+/* Each recipient it reached and the id the vendor gave it: mirrored into
+   that person's thread in Conversas, where the delivery updates find it. */
+type SendResult = { ok: true; externalId?: string; warning?: string; sent: { to: string; externalId?: string }[] } | { ok: false; error: string };
 
-async function sendOn(p: { channel: "email" | "whatsapp"; to: string[]; subject?: string; text: string; html?: string }): Promise<SendResult> {
+async function sendOn(p: { channel: "email" | "whatsapp"; to: string[]; subject?: string; text: string; html?: string; replyTo?: string }): Promise<SendResult> {
   if (p.channel === "email") {
-    const r = await sendEmail({ to: p.to, subject: p.subject ?? "", html: p.html ?? p.text, text: plainForEmail(p.text) });
-    if (r.ok) return { ok: true, externalId: r.id };
+    const r = await sendEmail({ to: p.to, subject: p.subject ?? "", html: p.html ?? p.text, text: plainForEmail(p.text), replyTo: p.replyTo });
+    if (r.ok) return { ok: true, externalId: r.id, sent: p.to.map((to) => ({ to, externalId: p.to.length === 1 ? r.id : undefined })) };
     return { ok: false, error: r.reason === "noKey" ? "O Resend não está ligado neste ambiente." : r.message };
   }
   if (!evolutionConfigured()) return { ok: false, error: "O WhatsApp não está ligado neste ambiente." };
@@ -252,6 +255,7 @@ async function sendOn(p: { channel: "email" | "whatsapp"; to: string[]; subject?
      run failed after the first numbers had it, and «Reenviar» wrote to
      them again. */
   const ids: string[] = [];
+  const sent: { to: string; externalId?: string }[] = [];
   const failed: string[] = [];
   let lastError = "";
   for (const phone of p.to) {
@@ -261,13 +265,14 @@ async function sendOn(p: { channel: "email" | "whatsapp"; to: string[]; subject?
         body: JSON.stringify({ number: digitsOf(phone), text: p.text }),
       });
       if (r?.key?.id) ids.push(r.key.id);
+      sent.push({ to: phone, externalId: r?.key?.id });
     } catch (e) {
       failed.push(phone);
       lastError = e instanceof EvolutionError ? failureMessage(e) : e instanceof Error ? e.message : String(e);
     }
   }
   if (failed.length === p.to.length) return { ok: false, error: lastError };
-  return { ok: true, externalId: ids.join(",") || undefined, warning: failed.length ? `Não chegou a ${failed.join(", ")}: ${lastError}` : undefined };
+  return { ok: true, externalId: ids.join(",") || undefined, warning: failed.length ? `Não chegou a ${failed.join(", ")}: ${lastError}` : undefined, sent };
 }
 
 export const deliver = internalAction({
@@ -275,7 +280,24 @@ export const deliver = internalAction({
   handler: async (ctx, args) => {
     const p: Prepared = await ctx.runMutation(internal.automations.prepare, args);
     if (p.kind !== "send") return null;
-    const r = await sendOn(p);
+    /* One recipient: the reply comes back into their thread
+       (emailInbound.ts) instead of to the sender address. */
+    let replyTo: string | undefined;
+    if (p.channel === "email" && p.to.length === 1) {
+      const [threadId] = await ctx.runMutation(internal.conversations.ensureThreads, { channel: "email", handles: p.to });
+      replyTo = (threadId && inboundAddress(threadId)) || undefined;
+    }
+    const r = await sendOn({ ...p, replyTo });
+    if (r.ok)
+      for (const s of r.sent)
+        await ctx.runMutation(internal.conversations.mirrorOut, {
+          channel: p.channel,
+          to: s.to,
+          text: p.text,
+          subject: p.subject,
+          externalId: s.externalId,
+          by: `automation:${args.runId}`,
+        });
     await ctx.runMutation(internal.automations.finish, { runId: args.runId, ok: r.ok, externalId: r.ok ? r.externalId : undefined, error: r.ok ? r.warning : r.error });
     return null;
   },

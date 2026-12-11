@@ -81,7 +81,7 @@ Três, um branch por cada:
 
 Cada ambiente precisa do **seu** deployment de Convex. Não partilhar a base de
 dados de produção com staging: as mutations gravam a sério, e um teste de
-reserva em staging mandaria email ao cliente, criaria negócio no Pipedrive e
+reserva em staging mandaria email ao cliente, criaria cartão no funil e
 avisaria a operação.
 
 Os três vivem **no mesmo projecto Convex, `luxmotion`** (equipa
@@ -317,6 +317,38 @@ principal) e `partnerMode` — `all` (todos os parceiros; cada um ainda o pode
 esconder na sua Frota, `veiculosEscondidos`), `some` (`partnerIds`) ou
 `none`. O `partnershipId` (dono único, «Associado a») é o formato antigo, lido
 como «só esse parceiro». Não se copiam carros para parceiros.
+
+**Conversas** (a unibox: `conversations.ts`, `lib/conversations.ts`; ecrã
+Operação → Conversas no dashboard). Um fio por canal e por pessoa —
+WhatsApp, Instagram Direct, email recebido e as chamadas do CloudTalk. Os SMS
+ainda não, porque falta confirmar a API do CloudTalk.
+- **Um canal novo entra por `recordMessage`**, que deduplica pelo id do
+  fornecedor (`externalId`). **Todo o envio grava esse id**, também os das
+  automações e do «Email» (`conversations.mirrorOut`): é por ele que os
+  «entregue/lida» encontram a mensagem.
+- A lista e os contadores vêm do agregado `orderFacts`, nos namespaces
+  `["conv", canal, estado, porLer, atribuída]`, mantidos pelo gatilho de
+  `conversations`. Escrever nessa tabela fora das mutations de `./functions`
+  deixa os números errados.
+- Ficheiros, fotografias de perfil e gravações vão para o storage do Convex,
+  nunca para o Bunny: os links da Meta e da Evolution expiram, e a CDN é
+  pública.
+- **Instagram**: o mesmo token do feed (utilizador de sistema da app «EasyTransfer
+  x Impact», que não expira) responde pela página do Facebook ligada à conta
+  (`/me/accounts` → token da página). Precisa de `META_APP_SECRET` (a assinatura
+  `X-Hub-Signature-256`, aceite também com os acentos escapados `\uXXXX`) e de
+  `INSTAGRAM_WEBHOOK_VERIFY_TOKEN` (o GET da Meta em `/integrations/instagram`).
+  No painel da Meta, subscrever `messages`, `messaging_seen` e `message_echoes`.
+  Responde-se até 24 h depois da última mensagem da pessoa; até 7 dias como
+  `HUMAN_AGENT`; depois disso é recusado.
+- **Email**: com `RESEND_INBOUND_DOMAIN`, o que sai de um fio leva
+  `reply_to: r+<id da conversa>@domínio`, e a resposta volta como
+  `email.received` (`emailInbound.ts`) sem a parte citada. Sem a variável, as
+  respostas vão para quem enviou, como antes.
+- Num ambiente que ainda tenha a `whatsappMensagens`: correr
+  `npx convex run conversations:migrateWhatsapp '{}'` e
+  `conversations:markMigratedRead '{}'`. Pode correr outra vez. Depois de
+  correr em todos os ambientes, a tabela sai do schema.
 
 **Sininho do back-office** (`notificacoes`): cada coisa nova grava uma linha
 no momento em que acontece, por `lib/notificar.ts` — reservas pagas

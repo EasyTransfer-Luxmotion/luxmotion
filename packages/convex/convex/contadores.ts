@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
-import { lerAcesso, permite } from "./lib/admin";
+import { lerAcesso, permite, temCapacidade } from "./lib/admin";
+import { conversationNs } from "./lib/conversations";
 import type { ModuloPermissao } from "./lib/permissoes";
 import { moduloDoCartao } from "./lib/funis";
 import { facts } from "./lib/orderFacts";
@@ -137,6 +138,12 @@ export const porTratar = query({
     /* Applications have their own CRM: the cards in its first stage. */
     const candidaturasQuadro = ve("candidaturas") ? await naPrimeiraEtapa(ctx, "candidaturas") : null;
 
+    /* Conversas: the open threads with something unread (lib/conversations.ts),
+       for whoever may read the messages. */
+    const [conversas] = temCapacidade(acesso, "mensagens")
+      ? await facts.countBatch(ctx, [{ namespace: conversationNs({ status: "open", unread: true }) }])
+      : [0];
+
     return {
       pedidos: pedidosQuadro ?? pedidos,
       candidaturas: candidaturasQuadro ?? candidaturas,
@@ -145,6 +152,7 @@ export const porTratar = query({
       /* O nome ficou (o dashboard lê esta chave); conta os serviços por
          atribuir. */
       reservasHoje: servicosQuadro ?? reservasHoje,
+      conversas: conversas ?? 0,
       limite: LIMITE,
     };
   },

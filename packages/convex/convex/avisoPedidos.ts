@@ -1,21 +1,20 @@
 import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { tabelaLead } from "./pipedrive";
-import { ORIGENS, type TabelaLead } from "./lib/pipedriveMapa";
+import { tabelaLead } from "./leadSummaries";
+import { ORIGENS, type TabelaLead } from "./lib/leadSummary";
 import { resendConfigured, sendEmail } from "./lib/resend";
 
 /**
  * O email que avisa que entrou um pedido novo.
  *
- * Havia três sítios onde um pedido podia ser visto — o back-office, o Pipedrive
- * e, em três formulários, a confirmação que sai para o cliente — e nenhum deles
+ * Havia sítios onde um pedido podia ser visto — o back-office, o Pipedrive
+ * (que saiu) e, em três formulários, a confirmação que sai para o cliente — e nenhum deles
  * chega a quem trata dos pedidos sem alguém ir lá ver. Pedidos ficaram por
  * responder. Isto empurra: por cada submissão sai um email para a caixa de
  * entrada de quem responde.
  *
- * O corpo do email é o mesmo mapeamento que alimenta o Pipedrive
- * (`lib/pipedriveMapa`), e isso é de propósito: é lá que está escrito, campo a
+ * O corpo do email vem do mapeamento dos formulários (`lib/leadSummary`), e isso é de propósito: é lá que está escrito, campo a
  * campo, o que pode sair da base de dados. IBAN, NIF, documentos e dados de
  * terceiros nunca entram no email porque não entram no mapeamento.
  *
@@ -61,7 +60,7 @@ export const enviarAviso = internalAction({
   handler: async (ctx, args): Promise<void> => {
     const tentativa = args.tentativa ?? 0;
 
-    const lead = await ctx.runQuery(internal.pipedrive.mapearLead, {
+    const lead = await ctx.runQuery(internal.leadSummaries.mapearLead, {
       tabela: args.tabela,
       id: args.id,
     });
@@ -74,7 +73,7 @@ export const enviarAviso = internalAction({
       // Não vale a pena repetir: uma variável de ambiente não aparece sozinha.
       console.error(
         `[Aviso] RESEND_API_KEY não está definida — o pedido ${args.tabela}/${args.id} ` +
-          `ficou sem aviso por email. Está no back-office e no Pipedrive.`,
+          `ficou sem aviso por email. Está no back-office.`,
       );
       return;
     }

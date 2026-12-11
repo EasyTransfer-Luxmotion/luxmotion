@@ -18,6 +18,10 @@ export const INTEGRATION_AREAS = [
   { id: "financeiro", title: "Financeiro" },
   { id: "mensagens", title: "Mensagens" },
   { id: "email", title: "Email e campanhas" },
+  { id: "pagamentos", title: "Pagamentos" },
+  { id: "ia", title: "IA" },
+  { id: "site", title: "Site" },
+  { id: "operacao", title: "Operação" },
 ] as const;
 
 export type IntegrationArea = (typeof INTEGRATION_AREAS)[number]["id"];
@@ -46,10 +50,31 @@ export type IntegrationVendor = {
   webhook: boolean;
   /* Waiting on a decision: no check runs and the panel says why. */
   parked?: string;
+  /* Nothing can be asked without side effects (the operation's n8n
+     receivers take no authentication: a test request would be a false
+     alert), so the panel only says the variables are set. */
+  noCheck?: true;
   docs: string;
 };
 
-export const VENDOR_KEYS = ["cloudtalk", "calendly", "googleDrive", "docusign", "moloni", "moloniOn", "evolution", "instagram", "resend"] as const;
+export const VENDOR_KEYS = [
+  "cloudtalk",
+  "calendly",
+  "googleDrive",
+  "docusign",
+  "moloni",
+  "moloniOn",
+  "evolution",
+  "instagram",
+  "resend",
+  "stripe",
+  "openai",
+  "bunny",
+  "amadeus",
+  "featurable",
+  "googleMaps",
+  "operationAlerts",
+] as const;
 export type VendorKey = (typeof VENDOR_KEYS)[number];
 
 export function isVendorKey(x: string): x is VendorKey {
@@ -182,16 +207,28 @@ export const VENDORS: readonly IntegrationVendor[] = [
     docs: "https://doc.evolution-api.com",
   },
   {
+    /* One Meta app («EasyTransfer x Impact») and one System User token, that
+       never expires, serve both: the homepage feed (instagram.ts, synced once
+       a day) and the direct messages in Conversas. */
     key: "instagram",
     area: "mensagens",
     name: "Instagram",
-    purpose: "Mensagens diretas junto ao WhatsApp.",
-    where: ["As conversas do WhatsApp, com o Instagram como canal"],
-    notes: [],
-    env: [],
-    webhook: false,
-    parked: "A Evolution API não faz Instagram: falta escolher o Evo CRM ou a Meta.",
-    docs: "https://github.com/EvolutionAPI/evolution-api",
+    purpose: "Feed do site e mensagens diretas, pela mesma app da Meta.",
+    where: ["Homepage: a secção do Instagram, com o perfil e as publicações", "Conversas: as mensagens diretas, para ler e responder"],
+    notes: [
+      "O token é o de um utilizador de sistema da app «EasyTransfer x Impact» (começa por EAA) e não expira; precisa de instagram_manage_messages para as mensagens.",
+      "O feed atualiza uma vez por dia (05:00 UTC). Sem ligação, o site mostra as imagens de reserva.",
+      "As mensagens precisam do App Secret e do webhook do Instagram subscrito no painel da Meta (messages, messaging_seen, message_echoes), com o verify token daqui.",
+    ],
+    env: [
+      { name: "INSTAGRAM_ACCESS_TOKEN", label: "Token (EAA…)" },
+      { name: "INSTAGRAM_ACCOUNT_ID", label: "Id da conta Business do Instagram" },
+      { name: "META_APP_SECRET", label: "App Secret da app da Meta (mensagens)", optional: true },
+      { name: "INSTAGRAM_WEBHOOK_VERIFY_TOKEN", label: "Verify token do webhook (mensagens)", optional: true },
+      { name: "INSTAGRAM_GRAPH_VERSION", label: "Versão da Graph API (por omissão v21.0)", optional: true },
+    ],
+    webhook: true,
+    docs: "https://developers.facebook.com/docs/instagram-platform/instagram-graph-api",
   },
   {
     key: "resend",
@@ -208,6 +245,104 @@ export const VENDORS: readonly IntegrationVendor[] = [
     webhook: true,
     docs: "https://resend.com/docs",
   },
+  {
+    key: "stripe",
+    area: "pagamentos",
+    name: "Stripe",
+    purpose: "Pagamentos do checkout (cartão, MB WAY e Multibanco).",
+    where: ["Checkout dos transfers, tours e eventos", "Reservas pagas, pelo webhook"],
+    notes: ["Development e staging usam as sandboxes «Development» e «Staging»; produção, a conta real.", "Um só webhook por conta, para o Convex do seu ambiente."],
+    env: [
+      { name: "STRIPE_SECRET_KEY", label: "Chave secreta (sk_…)" },
+      { name: "STRIPE_WEBHOOK_SECRET", label: "Segredo do webhook (whsec_…)" },
+    ],
+    webhook: false,
+    docs: "https://docs.stripe.com/api",
+  },
+  {
+    key: "openai",
+    area: "ia",
+    name: "OpenAI",
+    purpose: "Traduções automáticas e artigos do blog.",
+    where: ["Traduções dos conteúdos para as seis línguas", "Artigos e imagens do blog"],
+    notes: ["Os modelos mudam-se pelas variáveis, sem publicar."],
+    env: [
+      { name: "OPENAI_API_KEY", label: "Chave da API" },
+      { name: "OPENAI_TEXT_MODEL", label: "Modelo de texto (por omissão gpt-5)", optional: true },
+      { name: "OPENAI_IMAGE_MODEL", label: "Modelo de imagem", optional: true },
+    ],
+    webhook: false,
+    docs: "https://platform.openai.com/docs/api-reference",
+  },
+  {
+    key: "bunny",
+    area: "site",
+    name: "Bunny",
+    purpose: "Imagens e vídeos do site, na CDN.",
+    where: ["Imagens carregadas no back-office", "Ficheiros do site (public/)"],
+    notes: ["Uma storage zone e uma CDN por ambiente: não partilham ficheiros.", "A CDN é pública: documentos pessoais ficam no Convex."],
+    env: [
+      { name: "BUNNY_STORAGE_ZONE", label: "Storage zone" },
+      { name: "BUNNY_STORAGE_PASSWORD", label: "Palavra-passe da storage zone" },
+      { name: "BUNNY_CDN_URL", label: "Endereço da CDN" },
+      { name: "BUNNY_STORAGE_HOST", label: "Servidor (por omissão storage.bunnycdn.com)", optional: true },
+    ],
+    webhook: false,
+    docs: "https://docs.bunny.net/reference/storage-api",
+  },
+  {
+    key: "amadeus",
+    area: "site",
+    name: "Amadeus",
+    purpose: "Dados dos voos no checkout.",
+    where: ["Checkout: o voo de chegada (companhia e horário)"],
+    notes: [],
+    env: [
+      { name: "AMADEUS_CLIENT_ID", label: "Client id" },
+      { name: "AMADEUS_CLIENT_SECRET", label: "Client secret" },
+    ],
+    webhook: false,
+    docs: "https://developers.amadeus.com",
+  },
+  {
+    key: "featurable",
+    area: "site",
+    name: "Featurable",
+    purpose: "As avaliações do Google no site.",
+    where: ["Avaliações: as do Google, importadas todos os dias"],
+    notes: ["Sem a variável, usa o widget da ficha da EasyTransfer."],
+    env: [{ name: "FEATURABLE_WIDGET_ID", label: "Id do widget", optional: true }],
+    webhook: false,
+    docs: "https://featurable.com",
+  },
+  {
+    key: "googleMaps",
+    area: "site",
+    name: "Google Maps",
+    purpose: "Moradas, rotas e distâncias.",
+    where: ["Checkout: moradas e o mapa da rota (chave do site, no Railway)", "Servidor: esta chave"],
+    notes: ["O site usa a sua chave (NEXT_PUBLIC_GOOGLE_MAPS_API_KEY, no Railway); aqui verifica-se a do Convex."],
+    env: [{ name: "GOOGLE_MAPS_API_KEY", label: "Chave da API" }],
+    webhook: false,
+    docs: "https://developers.google.com/maps/documentation/geocoding",
+  },
+  {
+    key: "operationAlerts",
+    area: "operacao",
+    name: "Avisos à operação (n8n)",
+    purpose: "Reservas, pedidos e leads avisados à equipa.",
+    where: ["Reservas pagas e em dinheiro", "Pedidos e leads dos formulários"],
+    notes: ["Só produção as tem: os recetores não pedem autenticação.", "Não se verifica: um pedido de teste seria um aviso falso à equipa."],
+    env: [
+      { name: "EASYTRANSFER_ORDER_WEBHOOK_URL", label: "Reservas pagas" },
+      { name: "EASYTRANSFER_ORDER_CASH_WEBHOOK_URL", label: "Reservas em dinheiro", optional: true },
+      { name: "EASYTRANSFER_LEAD_WEBHOOK_URL", label: "Leads", optional: true },
+      { name: "EASYTRANSFER_PEDIDO_WEBHOOK_URL", label: "Pedidos", optional: true },
+    ],
+    webhook: false,
+    noCheck: true,
+    docs: "https://docs.n8n.io",
+  },
 ];
 
 export function vendorOf(key: VendorKey): IntegrationVendor {
@@ -219,7 +354,7 @@ export function missingEnv(vendor: IntegrationVendor): string[] {
 }
 
 /* What the panel shows on each card. */
-export type IntegrationStatus = "ligada" | "erro" | "porConfigurar" | "porVerificar" | "parada";
+export type IntegrationStatus = "ligada" | "definida" | "erro" | "porConfigurar" | "porVerificar" | "parada";
 
 export function statusOf(
   vendor: IntegrationVendor,
@@ -227,6 +362,7 @@ export function statusOf(
 ): IntegrationStatus {
   if (vendor.parked) return "parada";
   if (missingEnv(vendor).length > 0) return "porConfigurar";
+  if (vendor.noCheck) return "definida";
   if (!check) return "porVerificar";
   return check.ok ? "ligada" : "erro";
 }

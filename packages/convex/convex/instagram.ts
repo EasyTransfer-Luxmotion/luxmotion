@@ -1,5 +1,8 @@
-import { v } from "convex/values";
-import { internalAction, query } from "./_generated/server";
+import { ConvexError, v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
+import { internalAction, internalQuery, query, type ActionCtx } from "./_generated/server";
+import { bellFor, conversationSearchText, previewOf, recordMessage, updateStatus } from "./lib/conversations";
+import { kindOfAttachment, readInstagramEvent } from "./lib/instagramMessages";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 
@@ -147,6 +150,18 @@ async function graphGet(path: string, params: Record<string, string>, token: str
   return body as any;
 }
 
+/* The Integrations panel's check (integrationHealth.ts): the same account
+   and token the daily sync uses, without touching the cache. */
+export async function checkInstagramFeed(): Promise<{ ok: boolean; detail: string }> {
+  try {
+    const { token, accountId } = credentials();
+    const p = await graphGet(`/${accountId}`, { fields: "username,media_count" }, token);
+    return { ok: true, detail: `Ligada a @${p.username ?? "?"} (${p.media_count ?? 0} publicações).` };
+  } catch (e) {
+    return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 type RawPost = {
   id: string;
   media_type?: string;
@@ -224,5 +239,215 @@ export const syncInstagram = internalAction({
       await ctx.runMutation(internal.instagram._storeError, { error: message });
       return { ok: false, error: message };
     }
+  },
+});
+
+/* ─── Direct messages (Conversas) ─────────────────────────────────────── */
+
+/*
+ * Instagram messaging goes through the Facebook page the account is linked
+ * to: the System User token reaches the page (pages_show_list) and its
+ * page token answers in the page's name. Read per send: a cached page token
+ * would outlive a token rotated in the env.
+ */
+async function pageOf(): Promise<{ pageId: string; pageToken: string }> {
+  const { token, accountId } = credentials();
+  const r = await graphGet("/me/accounts", { fields: "id,access_token,instagram_business_account", limit: "50" }, token);
+  const page = ((r?.data ?? []) as { id: string; access_token?: string; instagram_business_account?: { id?: string } }[]).find(
+    (p) => p.instagram_business_account?.id === accountId,
+  );
+  if (!page?.access_token) throw new ConvexError("O token do Instagram não chega à página do Facebook ligada à conta: veja Configurações → Integrações.");
+  return { pageId: page.id, pageToken: page.access_token };
+}
+
+/* One message to one person (their IGSID). Past 24 h since their last
+   message it goes as a human agent, which Meta allows up to 7 days. */
+export async function sendInstagram(igsid: string, content: { text: string } | { imageUrl: string }, humanAgent: boolean): Promise<string | undefined> {
+  const { pageId, pageToken } = await pageOf();
+  const message = "text" in content ? { text: content.text } : { attachment: { type: "image", payload: { url: content.imageUrl } } };
+  const res = await fetch(`${graphBase()}/${pageId}/messages?access_token=${encodeURIComponent(pageToken)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      recipient: { id: igsid },
+      message,
+      ...(humanAgent ? { messaging_type: "MESSAGE_TAG", tag: "HUMAN_AGENT" } : { messaging_type: "RESPONSE" }),
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const body = (await res.json().catch(() => ({}))) as { message_id?: string; error?: { message?: string; code?: number } };
+  if (!res.ok) {
+    const why = body.error?.message ?? res.statusText;
+    throw new ConvexError(
+      body.error?.code === 10 || /outside of allowed window/i.test(why)
+        ? "O Instagram recusou: a janela para responder a esta pessoa fechou."
+        : `O Instagram recusou a mensagem: ${why}`,
+    );
+  }
+  return body.message_id;
+}
+
+/* The name, @ and photo of whoever wrote, the first time they do. The photo
+   link expires, so the file is copied into Convex storage. */
+async function profileOf(ctx: ActionCtx, igsid: string): Promise<{ name?: string; username?: string; avatar?: Id<"_storage"> }> {
+  try {
+    const { pageToken } = await pageOf();
+    const p = (await graphGet(`/${igsid}`, { fields: "name,username,profile_pic" }, pageToken)) as { name?: string; username?: string; profile_pic?: string };
+    let avatar: Id<"_storage"> | undefined;
+    if (p.profile_pic) {
+      const img = await fetch(p.profile_pic, { signal: AbortSignal.timeout(20_000) });
+      if (img.ok) avatar = await ctx.storage.store(await img.blob());
+    }
+    return { name: p.name || undefined, username: p.username || undefined, avatar };
+  } catch (e) {
+    console.warn(`[Instagram] perfil ${igsid} não lido: ${e instanceof Error ? e.message : e}`);
+    return {};
+  }
+}
+
+const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+
+/* Each Instagram webhook, after http.ts checked Meta's signature and stored
+   it. An action: the profile and the attachments are fetched from Meta. */
+export const onEvent = internalAction({
+  args: { eventId: v.id("integrationEvents") },
+  handler: async (ctx, { eventId }) => {
+    const event = await ctx.runQuery(internal.integrations.eventBody, { eventId });
+    if (!event?.raw || event.status !== "received") return;
+    let items;
+    try {
+      items = readInstagramEvent(JSON.parse(event.raw), process.env.INSTAGRAM_ACCOUNT_ID ?? "");
+    } catch {
+      await ctx.runMutation(internal.integrations.markEventStatus, { eventId, status: "failed", error: "O corpo não é JSON." });
+      return;
+    }
+    if (!items.length) {
+      await ctx.runMutation(internal.integrations.markEventStatus, { eventId, status: "ignored" });
+      return;
+    }
+    for (const item of items) {
+      if (item.kind !== "message") {
+        await ctx.runMutation(internal.instagram.applyUpdate, { item });
+        continue;
+      }
+      /* A new person: who they are before the first message is written, so
+         the bell and the list have the name, not a bare id. */
+      const profile = (await ctx.runQuery(internal.instagram.knows, { igsid: item.igsid })) ? {} : await profileOf(ctx, item.igsid);
+      const r = await ctx.runMutation(internal.instagram.ingest, {
+        eventId,
+        mid: item.mid,
+        igsid: item.igsid,
+        echo: item.echo,
+        text: item.text,
+        kind: item.attachments[0] ? kindOfAttachment(item.attachments[0].type) : "text",
+        at: item.at,
+        ...profile,
+      });
+      if (r.duplicate) continue;
+      const media: { file: Id<"_storage">; mime: string }[] = [];
+      for (const a of item.attachments) {
+        try {
+          const res = await fetch(a.url, { signal: AbortSignal.timeout(30_000) });
+          const blob = res.ok ? await res.blob() : null;
+          if (blob && blob.size <= MAX_MEDIA_BYTES) media.push({ file: await ctx.storage.store(blob), mime: blob.type || "application/octet-stream" });
+        } catch (e) {
+          console.warn(`[Instagram] anexo de ${item.mid} não descarregado: ${e instanceof Error ? e.message : e}`);
+        }
+      }
+      if (media.length) await ctx.runMutation(internal.conversations.attachMedia, { messageId: r.messageId, media });
+    }
+  },
+});
+
+export const ingest = internalMutation({
+  args: {
+    eventId: v.id("integrationEvents"),
+    mid: v.string(),
+    igsid: v.string(),
+    echo: v.boolean(),
+    text: v.string(),
+    kind: v.union(v.literal("text"), v.literal("image"), v.literal("video"), v.literal("audio"), v.literal("document"), v.literal("sticker"), v.literal("other")),
+    at: v.number(),
+    name: v.optional(v.string()),
+    username: v.optional(v.string()),
+    avatar: v.optional(v.id("_storage")),
+  },
+  handler: async (ctx, a) => {
+    const r = await recordMessage(ctx, {
+      channel: "instagram",
+      handle: a.igsid,
+      direction: a.echo ? "out" : "in",
+      kind: a.kind,
+      text: a.text,
+      at: a.at,
+      externalId: a.mid,
+      /* A reply typed in the Instagram app, not here. */
+      by: a.echo ? "Instagram" : undefined,
+      name: a.name,
+      username: a.username,
+    });
+    if (a.avatar) {
+      const c = await ctx.db.get(r.conversationId);
+      if (c && !c.avatar) await ctx.db.patch(c._id, { avatar: a.avatar });
+      else await ctx.storage.delete(a.avatar);
+    }
+    await ctx.db.patch(a.eventId, { status: r.contactoId ? "linked" : "unmatched", contactoId: r.contactoId ?? undefined });
+    if (!a.echo) {
+      const c = await ctx.db.get(r.conversationId);
+      await bellFor(ctx, r, { channel: "instagram", at: a.at, title: c?.name ?? (c?.username ? `@${c.username}` : "Instagram"), detail: previewOf({ kind: a.kind, text: a.text }) });
+    }
+    return { conversationId: r.conversationId, messageId: r.messageId, duplicate: r.duplicate, created: r.created };
+  },
+});
+
+export const knows = internalQuery({
+  args: { igsid: v.string() },
+  handler: async (ctx, { igsid }) =>
+    Boolean(
+      await ctx.db
+        .query("conversations")
+        .withIndex("by_channel_handle", (q) => q.eq("channel", "instagram").eq("handle", igsid))
+        .unique(),
+    ),
+});
+
+export const setProfile = internalMutation({
+  args: { conversationId: v.id("conversations"), name: v.optional(v.string()), username: v.optional(v.string()), avatar: v.optional(v.id("_storage")) },
+  handler: async (ctx, a) => {
+    const c = await ctx.db.get(a.conversationId);
+    if (!c) return null;
+    const next = { ...c, name: c.name ?? a.name, username: a.username ?? c.username, avatar: a.avatar ?? c.avatar };
+    await ctx.db.patch(a.conversationId, { name: next.name, username: next.username, avatar: next.avatar, searchText: conversationSearchText(next) });
+    return null;
+  },
+});
+
+/* «Seen» marks every message of ours up to that one as read; a message the
+   person deleted is shown as deleted, not kept as it was. */
+export const applyUpdate = internalMutation({
+  args: { item: v.any() },
+  handler: async (ctx, { item }) => {
+    if (item.kind === "deleted") {
+      const m = await ctx.db
+        .query("conversationMessages")
+        .withIndex("by_external", (q) => q.eq("externalId", item.mid))
+        .first();
+      if (m) await ctx.db.patch(m._id, { text: "Mensagem apagada pela pessoa.", media: undefined });
+      return null;
+    }
+    if (item.kind === "read") {
+      const c = await ctx.db
+        .query("conversations")
+        .withIndex("by_channel_handle", (q) => q.eq("channel", "instagram").eq("handle", item.igsid))
+        .unique();
+      if (!c) return null;
+      const recent = await ctx.db
+        .query("conversationMessages")
+        .withIndex("by_conversation_at", (q) => q.eq("conversationId", c._id).lte("at", item.at))
+        .order("desc")
+        .take(20);
+      for (const m of recent) if (m.direction === "out" && m.externalId) await updateStatus(ctx, "instagram", m.externalId, "read");
+    }
+    return null;
   },
 });

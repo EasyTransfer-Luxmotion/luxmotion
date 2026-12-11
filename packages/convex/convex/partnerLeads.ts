@@ -2,7 +2,7 @@ import { v } from "convex/values"
 import { query } from "./_generated/server"
 import { mutation } from "./functions"
 import { pagedArgs, paginate, applySearch, applySort } from "./lib/pagination"
-import { enfileirarLead } from "./lib/pipedriveFila"
+import { enfileirarLead } from "./lib/leadQueue"
 import { avisarPedido } from "./lib/avisoPedido"
 import { exigirAdmin } from "./lib/admin";
 

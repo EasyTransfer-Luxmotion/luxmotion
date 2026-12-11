@@ -13,6 +13,8 @@ import { normalizarEmail } from "./lib/contactos";
 import { brandOf, draftOf, EMAIL_LANGS, isEmailTemplate, renderEmail, type EmailLang } from "./lib/emailTemplates";
 import { notificar } from "./lib/notificar";
 import { RESEND_DEFAULT_FROM, resendConfigured, sendEmail } from "./lib/resend";
+import { inboundAddress } from "./conversations";
+import { updateStatus, type MessageStatus } from "./lib/conversations";
 
 /*
  * Emails to customers, candidates and partners, written in the back-office
@@ -118,7 +120,11 @@ export const send = action({
     }
 
     const { html, text } = renderEmail(body, { name: acesso.nome ?? undefined, brand: brandOf(process.env.RESEND_FROM ?? RESEND_DEFAULT_FROM) });
-    const r = await sendEmail({ to: [to], subject, html, text, replyTo: acesso.email ?? undefined, fromName: acesso.nome ?? undefined, attachments });
+    /* The reply comes back into this person's email thread in Conversas
+       (emailInbound.ts); without the inbound domain, to whoever wrote. */
+    const [threadId] = await ctx.runMutation(internal.conversations.ensureThreads, { channel: "email", handles: [to] });
+    const replyTo = (threadId && inboundAddress(threadId)) || acesso.email || undefined;
+    const r = await sendEmail({ to: [to], subject, html, text, replyTo, fromName: acesso.nome ?? undefined, attachments });
     if (!r.ok) {
       if (r.reason === "noKey") throw new ConvexError("O envio de emails não está ligado neste ambiente.");
       console.error("[Emails] não enviado:", r.message);
@@ -134,6 +140,14 @@ export const send = action({
                 : "O Resend não respondeu: o email não foi enviado. Tente outra vez.",
       );
     }
+    await ctx.runMutation(internal.conversations.mirrorOut, {
+      channel: "email",
+      to,
+      text: body,
+      subject,
+      externalId: r.id,
+      by: acesso.email ?? "desconhecido",
+    });
     return await ctx.runMutation(internal.emails.recordSent, {
       to,
       subject,
@@ -193,6 +207,8 @@ export const recordSent = internalMutation({
 const RANK = { enviado: 0, atrasado: 1, entregue: 2, aberto: 3, devolvido: 4, spam: 5 } as const;
 type EstadoEmail = keyof typeof RANK;
 
+const THREAD_STATUS: Partial<Record<EstadoEmail, MessageStatus>> = { entregue: "delivered", aberto: "read", devolvido: "failed", spam: "failed" };
+
 function estadoOf(type: string): EstadoEmail | null {
   switch (type) {
     case "email.delivered":
@@ -236,6 +252,9 @@ export const onEvent = internalMutation({
     const estado = typeof body.type === "string" ? estadoOf(body.type) : null;
     const emailId = typeof body.data?.email_id === "string" ? body.data.email_id : null;
     if (!estado || !emailId) return await markEvent(ctx, eventId, "ignored");
+    /* The same email in its thread in Conversas. */
+    const threadStatus = THREAD_STATUS[estado];
+    if (threadStatus) await updateStatus(ctx, "email", emailId, threadStatus, estado === "devolvido" || estado === "spam" ? `Email ${estado}.` : undefined);
     const act = await activityOfEmail(ctx, emailId);
     if (!act?.externo) return await markEvent(ctx, eventId, "ignored", "Email sem cartão (um aviso à equipa, ou de antes).");
     const before = act.externo.estado ?? "enviado";

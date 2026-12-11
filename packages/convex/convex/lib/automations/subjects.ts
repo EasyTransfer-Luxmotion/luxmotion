@@ -13,8 +13,8 @@ import {
   mapearSchoolQuote,
   mapearTourInquiry,
   mapearWeddingQuote,
-  type LeadPipedrive,
-} from "../pipedriveMapa";
+  type LeadSummary,
+} from "../leadSummary";
 import { FORM_LABELS } from "./events";
 import {
   contactNotice,
@@ -222,7 +222,7 @@ export function bookingMatches(
 
 /* ─── Requests, partner leads and applications ────────────────────────── */
 
-export type Person = { table: SubjectTable; doc: Doc<SubjectTable & keyof DataModel>; lead: LeadPipedrive; status?: string; kind?: "driver" | "partner" };
+export type Person = { table: SubjectTable; doc: Doc<SubjectTable & keyof DataModel>; lead: LeadSummary; status?: string; kind?: "driver" | "partner" };
 
 export async function loadPerson(ctx: Reader, table: SubjectTable, id: string): Promise<Person | null> {
   const get = async <T extends SubjectTable>(t: T) => (await ctx.db.get(id as Id<T>)) as Doc<T> | null;

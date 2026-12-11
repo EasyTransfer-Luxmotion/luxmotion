@@ -1,36 +1,36 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalQuery, query, type MutationCtx } from "./_generated/server";
+import { action, internalAction, type MutationCtx } from "./_generated/server";
 import { internalMutation } from "./functions";
-import { cardForWriting } from "./funis";
-import { exigirAdmin } from "./lib/admin";
 import { exigirAdminAccao } from "./lib/adminAccao";
-import { hrefOf, markEvent } from "./lib/attach";
+import { markEvent } from "./lib/attach";
+import { addToCardDay, bellFor, recordMessage, updateStatus, type Kind, type MessageStatus } from "./lib/conversations";
 import { findContact, openCardOf } from "./lib/crmLink";
-import { normalizarTelefone } from "./lib/contactos";
 import {
   digitsOf,
   evolution,
   evolutionConfigured,
   EvolutionError,
   failureMessage,
-  previewOf,
+  previewOf as previewOfIncoming,
   readEvolutionEvent,
   type IncomingMessage,
+  type StatusUpdate,
+  type Tipo,
 } from "./lib/evolution";
 import { colocarNoFunil } from "./lib/funilEntrada";
 import { notificar } from "./lib/notificar";
 
 /*
- * WhatsApp through the Evolution API (Configurações → Integrações): the
- * conversation with a number, in a sheet anywhere there is a WhatsApp
- * button; what is sent from here or from the phone, and what comes in.
- * A new conversation goes to the bell; a number nobody knows becomes a card
- * in Orçamentos, as if it had been typed in «Novo pedido».
+ * WhatsApp through the Evolution API (Configurações → Integrações). What
+ * comes in, and what the team sends from the phone, goes into its thread in
+ * Conversas (lib/conversations.ts); sending from the back-office is
+ * conversations.send. A number nobody knows becomes a card in Orçamentos,
+ * as if it had been typed in «Novo pedido».
  */
 
-const MAX_TEXT = 4096;
+export const MAX_TEXT = 4096;
 
 async function orFail<T>(p: Promise<T>): Promise<T> {
   try {
@@ -41,203 +41,94 @@ async function orFail<T>(p: Promise<T>): Promise<T> {
   }
 }
 
-function phoneOrFail(phone: string): string {
-  const p = normalizarTelefone(phone);
-  if (!p) throw new ConvexError("Esse número de telefone não parece válido.");
-  return p;
+/* Sends from Conversas (conversations.send): the id WhatsApp gives the
+   message is what its delivery updates come back with. */
+export async function sendWhatsAppText(phone: string, text: string): Promise<string | undefined> {
+  if (!evolutionConfigured()) throw new ConvexError("O WhatsApp não está ligado neste ambiente: veja Configurações → Integrações.");
+  const r = await orFail(
+    evolution<{ key?: { id?: string } }>("/message/sendText/{instance}", {
+      method: "POST",
+      body: JSON.stringify({ number: digitsOf(phone), text }),
+    }),
+  );
+  return r?.key?.id;
 }
 
-/* The last 200 messages with a number, oldest first. */
-export const conversation = query({
-  args: { phone: v.string() },
-  handler: async (ctx, { phone }) => {
-    await exigirAdmin(ctx, undefined, "ver", "mensagens");
-    const telefone = normalizarTelefone(phone);
-    if (!telefone) return { telefone: null, nome: null, mensagens: [] };
-    const rows = await ctx.db
-      .query("whatsappMensagens")
-      .withIndex("by_telefone", (q) => q.eq("telefone", telefone))
-      .order("desc")
-      .take(200);
-    const contact = await findContact(ctx, { phone: telefone });
-    return {
-      telefone,
-      nome: contact?.nome ?? rows.find((r) => r.nome)?.nome ?? null,
-      mensagens: rows.reverse().map((r) => ({
-        id: r._id,
-        direcao: r.direcao,
-        tipo: r.tipo,
-        texto: r.texto,
-        em: r.em,
-        estado: r.estado ?? null,
-        por: r.por ?? null,
-      })),
-    };
-  },
-});
-
-export const send = action({
-  args: { phone: v.string(), text: v.string(), negocioId: v.optional(v.id("negocios")) },
-  handler: async (ctx, a) => {
-    const acesso = await exigirAdminAccao(ctx, undefined, "ver", "mensagens");
-    const telefone = phoneOrFail(a.phone);
-    const text = a.text.trim();
-    if (!text) throw new ConvexError("Escreva a mensagem.");
-    if (text.length > MAX_TEXT) throw new ConvexError(`A mensagem passa de ${MAX_TEXT} caracteres: divida-a em duas.`);
-    if (a.negocioId) await ctx.runQuery(internal.whatsapp.checkCard, { negocioId: a.negocioId });
-    if (!evolutionConfigured()) throw new ConvexError("O WhatsApp não está ligado neste ambiente: veja Configurações → Integrações.");
-    const r = await orFail(
-      evolution<{ key?: { id?: string } }>("/message/sendText/{instance}", {
-        method: "POST",
-        body: JSON.stringify({ number: digitsOf(telefone), text }),
-      }),
-    );
-    await ctx.runMutation(internal.whatsapp.recordOutgoing, {
-      telefone,
-      texto: text,
-      externalId: r?.key?.id ?? `sem-id:${Date.now()}`,
-      por: acesso.email ?? "desconhecido",
-      negocioId: a.negocioId,
-    });
-    return null;
-  },
-});
-
-export const checkCard = internalQuery({
-  args: { negocioId: v.id("negocios") },
-  handler: async (ctx, { negocioId }) => {
-    await cardForWriting(ctx, negocioId);
-    return null;
-  },
-});
-
-/* One line a day per person on the card's history: "N mensagens", and the
-   last one. A chat log in the history would bury the notes. */
-async function addToDay(
-  ctx: MutationCtx,
-  m: { telefone: string; negocioId: Id<"negocios">; em: number; preview: string; por: string },
-) {
-  const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Lisbon", year: "numeric", month: "2-digit", day: "2-digit" }).format(m.em);
-  const id = `whatsapp:${m.telefone}:${day}`;
-  const rows = await ctx.db
-    .query("negocioAtividades")
-    .withIndex("by_externo", (q) => q.eq("externo.id", id))
-    .take(10);
-  const line = rows.find((r) => r.negocioId === m.negocioId);
-  const texto = m.preview.slice(0, 1000);
-  if (line?.externo) {
-    await ctx.db.patch(line._id, { texto, por: m.por, em: Math.max(line.em, m.em), externo: { ...line.externo, mensagens: (line.externo.mensagens ?? 1) + 1 } });
-  } else {
-    await ctx.db.insert("negocioAtividades", {
-      negocioId: m.negocioId,
-      tipo: "mensagem",
-      por: m.por,
-      texto,
-      em: m.em,
-      externo: { vendor: "evolution", id, mensagens: 1 },
-    });
-  }
-  await ctx.db.patch(m.negocioId, { atualizadoEm: Date.now() });
+export async function sendWhatsAppMedia(phone: string, f: { base64: string; mime: string; name: string; caption?: string }): Promise<string | undefined> {
+  if (!evolutionConfigured()) throw new ConvexError("O WhatsApp não está ligado neste ambiente: veja Configurações → Integrações.");
+  const mediatype = f.mime.startsWith("image/") ? "image" : f.mime.startsWith("video/") ? "video" : "document";
+  const r = await orFail(
+    evolution<{ key?: { id?: string } }>("/message/sendMedia/{instance}", {
+      method: "POST",
+      body: JSON.stringify({ number: digitsOf(phone), mediatype, mimetype: f.mime, media: f.base64, fileName: f.name, caption: f.caption ?? "" }),
+    }),
+  );
+  return r?.key?.id;
 }
 
-export const recordOutgoing = internalMutation({
-  args: { telefone: v.string(), texto: v.string(), externalId: v.string(), por: v.string(), negocioId: v.optional(v.id("negocios")) },
-  handler: async (ctx, a) => {
-    /* The webhook may have come first, with the same id. */
-    const existing = await ctx.db
-      .query("whatsappMensagens")
-      .withIndex("by_external", (q) => q.eq("externalId", a.externalId))
-      .first();
-    const agora = Date.now();
-    const contact = await findContact(ctx, { phone: a.telefone });
-    if (existing) {
-      await ctx.db.patch(existing._id, { por: a.por });
-    } else {
-      await ctx.db.insert("whatsappMensagens", {
-        telefone: a.telefone,
-        direcao: "saida",
-        tipo: "texto",
-        texto: a.texto,
-        em: agora,
-        externalId: a.externalId,
-        estado: "enviada",
-        por: a.por,
-        contactoId: contact?._id,
-      });
-    }
-    const negocioId = a.negocioId ?? (contact ? (await openCardOf(ctx, contact._id))?._id : undefined);
-    if (negocioId && !existing) await addToDay(ctx, { telefone: a.telefone, negocioId, em: agora, preview: a.texto, por: a.por });
-    return null;
-  },
-});
-
-const RANK = { enviada: 0, entregue: 1, lida: 2, falhou: 3 } as const;
+const KIND: Record<Tipo, Kind> = { texto: "text", imagem: "image", audio: "audio", video: "video", documento: "document", outro: "other" };
+const STATUS: Record<StatusUpdate["estado"], MessageStatus> = { enviada: "sent", entregue: "delivered", lida: "read", falhou: "failed" };
 
 async function onMessage(ctx: MutationCtx, eventId: Id<"integrationEvents">, m: IncomingMessage) {
   if (!m.phone) return await markEvent(ctx, eventId, "ignored", "O WhatsApp escondeu o número (conta @lid).");
   const telefone = m.phone;
-  const already = await ctx.db
-    .query("whatsappMensagens")
-    .withIndex("by_external", (q) => q.eq("externalId", m.id))
-    .first();
-  /* Sent from here: recordOutgoing has it. */
-  if (already) return await markEvent(ctx, eventId, "ignored", "Já registada.");
-  const direcao = m.fromMe ? "saida" : "entrada";
-  const previous = await ctx.db
-    .query("whatsappMensagens")
-    .withIndex("by_telefone", (q) => q.eq("telefone", telefone))
-    .order("desc")
-    .first();
+  const direction = m.fromMe ? "out" : "in";
 
   let contact = await findContact(ctx, { phone: telefone });
-  let negocioId = contact ? (await openCardOf(ctx, contact._id))?._id ?? null : null;
+  let negocioId = contact ? ((await openCardOf(ctx, contact._id))?._id ?? null) : null;
+  const known = await ctx.db
+    .query("conversationMessages")
+    .withIndex("by_external", (q) => q.eq("externalId", m.id))
+    .first();
   /* Someone nobody knows writing in: a request, like one typed into
      «Novo pedido» (lib/funilEntrada.ts makes the contact too). Not for
      what the team sends from the phone to a new number. */
-  if (!contact && direcao === "entrada") {
+  if (!known && !contact && direction === "in") {
     const nome = m.pushName ?? telefone;
     negocioId = await colocarNoFunil(ctx, {
       origem: "manual",
       titulo: nome,
       pessoa: { nome, telefone },
       canal: "whatsapp",
-      nota: previewOf(m) || undefined,
+      nota: previewOfIncoming(m) || undefined,
       por: "WhatsApp",
     });
     contact = await findContact(ctx, { phone: telefone });
   }
 
-  await ctx.db.insert("whatsappMensagens", {
-    telefone,
-    direcao,
-    tipo: m.tipo,
-    texto: m.texto,
-    em: m.em,
+  const r = await recordMessage(ctx, {
+    channel: "whatsapp",
+    handle: telefone,
+    direction,
+    kind: KIND[m.tipo],
+    text: m.texto,
+    at: m.em,
     externalId: m.id,
-    estado: direcao === "saida" ? "enviada" : undefined,
-    nome: direcao === "entrada" ? (m.pushName ?? undefined) : undefined,
-    contactoId: contact?._id,
+    /* Sent from the phone, not from here: a send from here already has its
+       row (with who sent it) and this is its echo. */
+    by: direction === "out" ? "WhatsApp" : undefined,
+    /* On what the phone sent, pushName is our own name. */
+    name: direction === "in" ? (m.pushName ?? undefined) : undefined,
   });
-  if (negocioId) {
-    await addToDay(ctx, { telefone, negocioId, em: m.em, preview: previewOf(m), por: direcao === "entrada" ? (contact?.nome ?? m.pushName ?? telefone) : "WhatsApp" });
-  }
-  await ctx.db.patch(eventId, { status: negocioId ? "linked" : "unmatched", negocioId: negocioId ?? undefined, contactoId: contact?._id });
+  /* Sent from here: conversations.send has it, and the card's line. */
+  if (r.duplicate) return await markEvent(ctx, eventId, "ignored", "Já registada.");
 
-  /* The bell once per conversation, not per message: when the person
-     writes after us, or after a quiet half-day. */
-  const startsConversation = !previous || previous.direcao === "saida" || m.em - previous.em > 12 * 60 * 60 * 1000;
-  if (direcao === "entrada" && startsConversation) {
-    const href = await hrefOf(ctx, { negocioId, contactoId: contact?._id ?? null }, "/integracoes?integracao=evolution");
-    await notificar(ctx, {
-      chave: `whatsapp:${m.id}`,
-      tipo: "mensagem",
-      titulo: `WhatsApp · ${contact?.nome ?? m.pushName ?? telefone}`,
-      detalhe: previewOf(m),
-      href: href.startsWith("/integracoes") ? href : `${href}&conversa=whatsapp`,
-      em: m.em,
-    });
-  }
+  if (MEDIA.has(m.tipo)) await ctx.scheduler.runAfter(0, internal.whatsapp.fetchMedia, { messageId: r.messageId, externalId: m.id });
+  const preview = previewOfIncoming(m);
+  await addToCardDay(ctx, {
+    channel: "whatsapp",
+    handle: telefone,
+    contactoId: contact?._id ?? null,
+    negocioId,
+    at: m.em,
+    preview,
+    by: direction === "in" ? (contact?.nome ?? m.pushName ?? telefone) : "WhatsApp",
+  });
+  await ctx.db.patch(eventId, { status: negocioId ? "linked" : "unmatched", negocioId: negocioId ?? undefined, contactoId: contact?._id });
+  if (direction === "in") await bellFor(ctx, r, { channel: "whatsapp", at: m.em, title: contact?.nome ?? m.pushName ?? telefone, detail: preview });
 }
+
+const MEDIA: ReadonlySet<Tipo> = new Set(["imagem", "audio", "video", "documento"]);
 
 /* Each Evolution webhook, after http.ts stored it (without the key). */
 export const onEvent = internalMutation({
@@ -254,12 +145,8 @@ export const onEvent = internalMutation({
     if (!e) return await markEvent(ctx, eventId, "ignored");
     if (e.kind === "message") return await onMessage(ctx, eventId, e);
     if (e.kind === "status") {
-      const row = await ctx.db
-        .query("whatsappMensagens")
-        .withIndex("by_external", (q) => q.eq("externalId", e.id))
-        .first();
-      if (row && RANK[e.estado] > RANK[row.estado ?? "enviada"]) await ctx.db.patch(row._id, { estado: e.estado });
-      return await markEvent(ctx, eventId, "ignored", row ? undefined : "Mensagem que não está cá.");
+      const found = await updateStatus(ctx, "whatsapp", e.id, STATUS[e.estado]);
+      return await markEvent(ctx, eventId, "ignored", found ? undefined : "Mensagem que não está cá.");
     }
     /* The phone was logged out (or WhatsApp dropped the session): nothing
        comes in until someone reads the QR code again. */
@@ -277,6 +164,36 @@ export const onEvent = internalMutation({
     await markEvent(ctx, eventId, "ignored");
   },
 });
+
+/*
+ * The photo, voice note or file of a message, copied into Convex storage:
+ * WhatsApp's own links are encrypted and expire, and Evolution only keeps
+ * the media for a while. Never to Bunny: the CDN is public.
+ */
+export const fetchMedia = internalAction({
+  args: { messageId: v.id("conversationMessages"), externalId: v.string() },
+  handler: async (ctx, a) => {
+    if (!evolutionConfigured()) return;
+    let r: { base64?: string; mimetype?: string; fileName?: string } | null;
+    try {
+      r = await evolution("/chat/getBase64FromMediaMessage/{instance}", {
+        method: "POST",
+        body: JSON.stringify({ message: { key: { id: a.externalId } }, convertToMp4: false }),
+      });
+    } catch (e) {
+      console.warn(`[WhatsApp] ficheiro ${a.externalId} não descarregado: ${e instanceof Error ? e.message : e}`);
+      return;
+    }
+    if (!r?.base64) return;
+    const mime = r.mimetype?.split(";")[0] || "application/octet-stream";
+    const bytes = Uint8Array.from(atob(r.base64), (c) => c.charCodeAt(0));
+    if (bytes.byteLength > MAX_MEDIA_BYTES) return;
+    const file = await ctx.storage.store(new Blob([bytes], { type: mime }));
+    await ctx.runMutation(internal.conversations.attachMedia, { messageId: a.messageId, media: [{ file, mime, name: r.fileName || undefined }] });
+  },
+});
+
+const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 
 /*
  * Points the instance's webhook at this deployment, with the token in a

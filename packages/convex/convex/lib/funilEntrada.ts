@@ -3,13 +3,13 @@
  * ecrã (lib/funis.ts): na mesma transação em que é gravado, na 1.ª etapa
  * aberta, no topo da coluna.
  *
- * É o que antes fazia a fila do Pipedrive (lib/pipedriveFila.ts), e pela mesma
+ * É o que antes fazia a fila do Pipedrive (lib/leadQueue.ts), e pela mesma
  * razão vive na transação: escrita depois, numa action, duas submissões
  * simultâneas criavam dois cartões. O `by_origem` trava as repetições — uma
  * reserva re-entregue pelo Stripe não abre um segundo negócio.
  *
  * O título, a pessoa, o valor e o detalhe vêm dos `mapear*` de
- * lib/pipedriveMapa.ts, que já escolhem à mão o que sai de cada formulário:
+ * lib/leadSummary.ts, que já escolhem à mão o que sai de cada formulário:
  * das candidaturas não sai IBAN, NIF nem documentos — ficam na ficha da
  * candidatura, que o cartão abre.
  */
@@ -29,9 +29,9 @@ import {
   mapearSchoolQuote,
   mapearTourInquiry,
   mapearWeddingQuote,
-  type LeadPipedrive,
+  type LeadSummary,
   type TabelaLead,
-} from "./pipedriveMapa";
+} from "./leadSummary";
 
 /* As notas dos mapear* são HTML (eram para o Pipedrive). O texto foi escapado
    à entrada, por isso desfazer os escapes devolve o que o cliente escreveu. */
@@ -152,7 +152,7 @@ export async function colocarNoFunil(ctx: MutationCtx, n: Novo): Promise<Id<"neg
 
 /* Um pedido do site ou uma candidatura, já mapeado. As outras tabelas da
    fila antiga (newsletter, leads de parceiros) não têm funil: devolve null. */
-export async function lerLead(ctx: MutationCtx, tabela: TabelaLead, id: string): Promise<LeadPipedrive | null> {
+export async function lerLead(ctx: MutationCtx, tabela: TabelaLead, id: string): Promise<LeadSummary | null> {
   switch (tabela) {
     case "contactSubmissions": {
       const d = await ctx.db.get(id as Id<typeof tabela>);

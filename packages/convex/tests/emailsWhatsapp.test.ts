@@ -221,9 +221,12 @@ describe("WhatsApp", () => {
     /* The same delivery again: stored once. */
     await postEvolution(upsert({ id: "3EB0A2", text: "São 40 pessoas" }));
 
-    const convo = await t.withIdentity(ident).query(api.whatsapp.conversation, { phone: "912 345 678" });
-    expect(convo.nome).toBe("Maria Silva");
-    expect(convo.mensagens.map((m) => m.texto)).toEqual(["Olá, queria um orçamento para 12 de março", "São 40 pessoas"]);
+    const as = t.withIdentity(ident);
+    const list = await as.query(api.conversations.list, { page: 0, pageSize: 20, channel: "whatsapp" });
+    expect(list.rows).toHaveLength(1);
+    expect(list.rows[0]).toMatchObject({ name: "Maria Silva", handle: "+351912345678", unread: true, preview: "São 40 pessoas" });
+    const convo = await as.query(api.conversations.messages, { id: list.rows[0]!.id });
+    expect(convo.messages.map((m) => m.text)).toEqual(["Olá, queria um orçamento para 12 de março", "São 40 pessoas"]);
 
     const lines = (await activities(negocioId!)).filter((a) => a.tipo === "mensagem");
     expect(lines).toHaveLength(1);
@@ -231,7 +234,7 @@ describe("WhatsApp", () => {
 
     const bell = await t.run((ctx) => ctx.db.query("notificacoes").collect());
     expect(bell).toHaveLength(1);
-    expect(bell[0]).toMatchObject({ tipo: "mensagem", titulo: "WhatsApp · Maria Silva", href: `/inbox?cartao=${negocioId}&conversa=whatsapp` });
+    expect(bell[0]).toMatchObject({ tipo: "mensagem", titulo: "WhatsApp · Maria Silva", href: `/conversas?conversa=${list.rows[0]!.id}` });
 
     /* The instance key that comes in every body is never kept. */
     const events = await t.run((ctx) => ctx.db.query("integrationEvents").collect());
@@ -252,7 +255,9 @@ describe("WhatsApp", () => {
     const fetchMock = vi.fn(async () => Response.json({ key: { id: "OUT-1", fromMe: true }, status: "PENDING" }));
     vi.stubGlobal("fetch", fetchMock);
     const { negocioId } = await seedCard();
-    await t.withIdentity(ident).action(api.whatsapp.send, { phone: "+351 912 345 678", text: "Bom dia Maria!", negocioId: negocioId! });
+    const as = t.withIdentity(ident);
+    const id = await as.mutation(api.conversations.open, { channel: "whatsapp", handle: "+351 912 345 678" });
+    await as.action(api.conversations.send, { id, text: "Bom dia Maria!" });
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://evo.example.com/message/sendText/luxmotion");
@@ -264,9 +269,9 @@ describe("WhatsApp", () => {
     await postEvolution({ event: "messages.update", data: { keyId: "OUT-1", status: "READ" } });
     await postEvolution({ event: "messages.update", data: { keyId: "OUT-1", status: "DELIVERY_ACK" } });
 
-    const convo = await t.withIdentity(ident).query(api.whatsapp.conversation, { phone: "+351912345678" });
-    expect(convo.mensagens).toHaveLength(1);
-    expect(convo.mensagens[0]).toMatchObject({ direcao: "saida", estado: "lida", por: ADMIN });
+    const convo = await as.query(api.conversations.messages, { id });
+    expect(convo.messages).toHaveLength(1);
+    expect(convo.messages[0]).toMatchObject({ direction: "out", status: "read", by: ADMIN });
     const lines = (await activities(negocioId!)).filter((a) => a.tipo === "mensagem");
     expect(lines).toHaveLength(1);
     expect(lines[0]!.por).toBe(ADMIN);
@@ -276,7 +281,12 @@ describe("WhatsApp", () => {
 
   test("the number without WhatsApp, and the phone logged out", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: 400, response: { message: [{ exists: false, number: "351912345678" }] } }, { status: 400 })));
-    await expect(t.withIdentity(ident).action(api.whatsapp.send, { phone: "912345678", text: "Olá" })).rejects.toThrow("Esse número não tem WhatsApp.");
+    const as = t.withIdentity(ident);
+    const id = await as.mutation(api.conversations.open, { channel: "whatsapp", handle: "912345678" });
+    await expect(as.action(api.conversations.send, { id, text: "Olá" })).rejects.toThrow("Esse número não tem WhatsApp.");
+    /* The failed send stays in the thread, with the reason. */
+    const [m] = (await as.query(api.conversations.messages, { id })).messages;
+    expect(m).toMatchObject({ status: "failed", error: "Esse número não tem WhatsApp." });
 
     await postEvolution({ event: "connection.update", data: { state: "close" } });
     const [n] = await t.run((ctx) => ctx.db.query("notificacoes").collect());

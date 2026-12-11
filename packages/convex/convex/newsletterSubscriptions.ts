@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
 import { mutation } from "./functions";
-import { enfileirarLead } from "./lib/pipedriveFila";
+import { enfileirarLead } from "./lib/leadQueue";
 import { exigirAdmin } from "./lib/admin";
 
 export const subscribe = mutation({

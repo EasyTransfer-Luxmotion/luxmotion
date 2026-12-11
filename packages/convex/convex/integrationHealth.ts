@@ -4,6 +4,8 @@ import { internal } from "./_generated/api";
 import { exigirAdminAccao } from "./lib/adminAccao";
 import { signRs256Jwt } from "./lib/rsaJwt";
 import { CloudtalkError, listAgents } from "./lib/cloudtalk";
+import { checkInstagramFeed } from "./instagram";
+import { FEATURABLE_DEFAULT_WIDGET } from "./googleReviews";
 import { checkConnection as checkMoloni } from "./lib/moloni";
 import { checkConnection as checkMoloniOn } from "./lib/moloniOn";
 import { isVendorKey, missingEnv, VENDORS, type IntegrationVendor, type VendorKey } from "./lib/integrations";
@@ -147,6 +149,79 @@ const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
 
   async moloniOn() {
     return checkMoloniOn();
+  },
+
+  /* The feed's account, and whether the token may also answer messages. */
+  async instagram() {
+    const feed = await checkInstagramFeed();
+    if (!feed.ok) return feed;
+    const token = env("INSTAGRAM_ACCESS_TOKEN");
+    const version = env("INSTAGRAM_GRAPH_VERSION") || "v21.0";
+    const r = await call(
+      `https://graph.facebook.com/${version}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(token)}`,
+    );
+    const scopes = r.ok ? (((await r.json().catch(() => null)) as { data?: { scopes?: string[] } } | null)?.data?.scopes ?? []) : [];
+    if (!scopes.includes("instagram_manage_messages")) return { ok: true, detail: `${feed.detail} As mensagens não: o token não tem instagram_manage_messages.` };
+    if (!env("META_APP_SECRET") || !env("INSTAGRAM_WEBHOOK_VERIFY_TOKEN"))
+      return { ok: true, detail: `${feed.detail} Para as mensagens faltam o App Secret e o verify token.` };
+    return { ok: true, detail: `${feed.detail} Mensagens: o token pode responder.` };
+  },
+
+  /* The balance is read-only and every key may read it; the key's prefix
+     says which Stripe answered, so a live key in development shows. */
+  async stripe() {
+    const key = env("STRIPE_SECRET_KEY");
+    const r = await call("https://api.stripe.com/v1/balance", { headers: { Authorization: `Bearer ${key}` } });
+    if (!r.ok) return refused("O Stripe", r);
+    const mode = key.startsWith("sk_live_") || key.startsWith("rk_live_") ? "conta real" : "modo de teste";
+    return { ok: true, detail: `Ligada (${mode}).` };
+  },
+
+  async openai() {
+    const r = await call("https://api.openai.com/v1/models", { headers: { Authorization: `Bearer ${env("OPENAI_API_KEY")}` } });
+    if (!r.ok) return refused("A OpenAI", r);
+    const j = (await r.json().catch(() => null)) as { data?: { id: string }[] } | null;
+    const ids = new Set((j?.data ?? []).map((m) => m.id));
+    const model = env("OPENAI_TEXT_MODEL") || "gpt-5";
+    if (ids.size && !ids.has(model)) return { ok: false, detail: `Ligada, mas a conta não tem o modelo de texto «${model}» (OPENAI_TEXT_MODEL).` };
+    return { ok: true, detail: `Ligada; modelo de texto «${model}».` };
+  },
+
+  /* Listing the zone's root: read-only, and it proves the password. */
+  async bunny() {
+    const host = env("BUNNY_STORAGE_HOST") || "storage.bunnycdn.com";
+    const zone = env("BUNNY_STORAGE_ZONE");
+    const r = await call(`https://${host}/${encodeURIComponent(zone)}/`, { headers: { AccessKey: env("BUNNY_STORAGE_PASSWORD"), Accept: "application/json" } });
+    if (!r.ok) return refused("O Bunny", r);
+    return { ok: true, detail: `Ligada à storage zone «${zone}»; CDN em ${env("BUNNY_CDN_URL")}.` };
+  },
+
+  async amadeus() {
+    const r = await call("https://api.amadeus.com/v1/security/oauth2/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "client_credentials", client_id: env("AMADEUS_CLIENT_ID"), client_secret: env("AMADEUS_CLIENT_SECRET") }).toString(),
+    });
+    if (!r.ok) return refused("A Amadeus", r);
+    return { ok: true, detail: "Ligada." };
+  },
+
+  async featurable() {
+    const id = env("FEATURABLE_WIDGET_ID") || FEATURABLE_DEFAULT_WIDGET;
+    const r = await call(`https://featurable.com/api/v1/widgets/${encodeURIComponent(id)}`);
+    if (!r.ok) return refused("O Featurable", r);
+    const j = (await r.json().catch(() => null)) as { widget?: { reviews?: unknown[] }; reviews?: unknown[] } | null;
+    const n = j?.widget?.reviews?.length ?? j?.reviews?.length;
+    return { ok: true, detail: n !== undefined ? `Ligada; ${n} avaliações no widget.` : "Ligada." };
+  },
+
+  /* One geocoding a day: a fraction of a cent, and it proves the key works
+     from a server (a browser-restricted key is refused here). */
+  async googleMaps() {
+    const r = await call(`https://maps.googleapis.com/maps/api/geocode/json?address=Lisboa&key=${encodeURIComponent(env("GOOGLE_MAPS_API_KEY"))}`);
+    const j = (await r.json().catch(() => null)) as { status?: string; error_message?: string } | null;
+    if (j?.status === "OK") return { ok: true, detail: "Ligada; a geocodificação responde." };
+    return { ok: false, detail: `O Google recusou a chave (${j?.status ?? r.status}). ${j?.error_message ?? ""}`.trim() };
   },
 
   async evolution() {

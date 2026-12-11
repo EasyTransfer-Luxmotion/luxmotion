@@ -13,7 +13,7 @@ import { chargedAmount, isCheckoutExperience } from "./lib/chargedAmount";
 import { aplicarEtapaNaOrigem } from "./lib/funilEstado";
 import { ativarCarteira } from "./contactos";
 import { normalizarTelefone } from "./lib/contactos";
-import { euros, type TabelaLead } from "./lib/pipedriveMapa";
+import { euros, type TabelaLead } from "./lib/leadSummary";
 import { arquivarNoDrive, exigirDocumentosValidados, zona } from "./candidaturas";
 import { tipoDaEncomenda, tipoDoPedido } from "./lib/tipoServico";
 import { categoriasDe, estadoDaDocumentacao, type Documentacao, type Tabela } from "./lib/avaliacao";

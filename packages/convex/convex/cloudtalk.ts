@@ -8,6 +8,7 @@ import { attach, hrefOf } from "./lib/attach";
 import { callFailureMessage, classic, cloudtalkConfigured, listAgents, readCompletedCall } from "./lib/cloudtalk";
 import { normalizarTelefone } from "./lib/contactos";
 import { notificar } from "./lib/notificar";
+import { handleOf, recordMessage } from "./lib/conversations";
 
 /*
  * CloudTalk (Configurações → Integrações): «Ligar» in the back-office rings
@@ -74,13 +75,13 @@ export const onEvent = internalAction({
       return;
     }
     const saved = await ctx.runMutation(internal.cloudtalk.saveCall, { eventId, call: c });
-    /* The recording is copied only for a call that found its card: one
-       nobody can see would just be personal data kept for nothing. */
-    if (saved.activityId && c.recorded && !c.missed) {
+    /* The recording is copied for a call someone can see: on its card, or
+       in its thread in Conversas. */
+    if ((saved.activityId || saved.messageId) && c.recorded && !c.missed) {
       const r = await classic(`/calls/recording/${encodeURIComponent(c.callId)}.json`, { headers: { Accept: "audio/*" } });
       if (r.ok) {
         const storageId = await ctx.storage.store(await r.blob());
-        await ctx.runMutation(internal.cloudtalk.setRecording, { activityId: saved.activityId, storageId });
+        await ctx.runMutation(internal.cloudtalk.setRecording, { activityId: saved.activityId ?? undefined, messageId: saved.messageId ?? undefined, storageId });
       } else {
         /* 404 not ready / 410 expired: the call stays, without it. */
         console.warn(`[CloudTalk] gravação ${c.callId} não descarregada: ${r.status}`);
@@ -113,7 +114,7 @@ function textOf(c: { missed: boolean; voicemail: boolean; summary: string | null
 
 export const saveCall = internalMutation({
   args: { eventId: v.id("integrationEvents"), call: vCall },
-  handler: async (ctx, { eventId, call: c }): Promise<{ activityId: Id<"negocioAtividades"> | null }> => {
+  handler: async (ctx, { eventId, call: c }): Promise<{ activityId: Id<"negocioAtividades"> | null; messageId: Id<"conversationMessages"> | null }> => {
     const r = await attach(ctx, {
       eventId,
       who: { phone: c.externalNumber ?? undefined },
@@ -139,18 +140,34 @@ export const saveCall = internalMutation({
         em: c.endedAt ?? undefined,
       });
     }
-    return { activityId: r.status === "linked" ? r.activityId : null };
+    /* The call in the number's thread in Conversas, next to its WhatsApp. */
+    const handle = handleOf("phone", c.externalNumber);
+    const m = handle
+      ? await recordMessage(ctx, {
+          channel: "phone",
+          handle,
+          direction: c.direction === "saida" ? "out" : "in",
+          kind: "call",
+          at: c.endedAt ?? c.startedAt ?? Date.now(),
+          externalId: c.callId,
+          by: c.direction === "saida" ? (c.agentEmail ?? undefined) : undefined,
+          call: { durationS: c.talkingTime || undefined, missed: c.missed || undefined, summary: textOf(c) },
+        })
+      : null;
+    return { activityId: r.status === "linked" ? r.activityId : null, messageId: m && !m.duplicate ? m.messageId : null };
   },
 });
 
 export const setRecording = internalMutation({
-  args: { activityId: v.id("negocioAtividades"), storageId: v.id("_storage") },
-  handler: async (ctx, { activityId, storageId }) => {
-    const a = await ctx.db.get(activityId);
-    if (!a?.externo) {
+  args: { activityId: v.optional(v.id("negocioAtividades")), messageId: v.optional(v.id("conversationMessages")), storageId: v.id("_storage") },
+  handler: async (ctx, { activityId, messageId, storageId }) => {
+    const a = activityId ? await ctx.db.get(activityId) : null;
+    const m = messageId ? await ctx.db.get(messageId) : null;
+    if (!a?.externo && !m) {
       await ctx.storage.delete(storageId);
       return;
     }
-    await ctx.db.patch(activityId, { externo: { ...a.externo, gravacao: storageId } });
+    if (a?.externo) await ctx.db.patch(a._id, { externo: { ...a.externo, gravacao: storageId } });
+    if (m) await ctx.db.patch(m._id, { call: { ...m.call, recording: storageId } });
   },
 });

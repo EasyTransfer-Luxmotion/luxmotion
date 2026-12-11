@@ -82,9 +82,8 @@ export const _store = internalMutation({
  * The Featurable widget that mirrors our Google Business listing. Overridable
  * via env var, but defaulted so the cron works without extra configuration.
  */
-const FEATURABLE_WIDGET_ID =
-  process.env.FEATURABLE_WIDGET_ID ??
-  "67727f04-6a40-498a-80eb-24c531a84524";
+export const FEATURABLE_DEFAULT_WIDGET = "67727f04-6a40-498a-80eb-24c531a84524";
+const FEATURABLE_WIDGET_ID = process.env.FEATURABLE_WIDGET_ID ?? FEATURABLE_DEFAULT_WIDGET;
 
 /**
  * Google shows non-English reviews as "(Translated by Google) <english>

@@ -40,6 +40,9 @@ const vEstadoEmail = v.union(v.literal("enviado"), v.literal("entregue"), v.lite
 /* A document sent for signature through DocuSign (lib/docusign.ts). */
 const vEstadoAssinatura = v.union(v.literal("enviado"), v.literal("visto"), v.literal("assinado"), v.literal("recusado"), v.literal("anulado"));
 
+/* The unibox channels; «phone» is CloudTalk's calls (and SMS). */
+export const vConversationChannel = v.union(v.literal("whatsapp"), v.literal("instagram"), v.literal("email"), v.literal("phone"));
+
 export default defineSchema({
   orders: defineTable({
     orderNumber: v.optional(v.string()),
@@ -1560,37 +1563,6 @@ export default defineSchema({
     .index("by_email", ["email"])
     .index("by_created", ["createdAt"]),
 
-  /**
-   * O que já foi para o Pipedrive, e até que passo.
-   *
-   * O Pipedrive não tem cabeçalho de idempotência em nenhum destes endpoints:
-   * um POST que chega ao servidor mas cuja resposta se perde produz, na
-   * tentativa seguinte, uma segunda lead. Esta linha é a memória que falta —
-   * escrita na mesma transação da submissão, para que duas submissões
-   * simultâneas não passem as duas, e preenchida passo a passo para que uma
-   * retransmissão continue de onde ficou em vez de recomeçar.
-   */
-  pipedriveSync: defineTable({
-    /* Nome da tabela de origem, ou "orders" para uma reserva paga. */
-    origem: v.string(),
-    origemId: v.string(),
-    personId: v.optional(v.number()),
-    organizationId: v.optional(v.number()),
-    /* As leads do Pipedrive são identificadas por UUID, não por número. */
-    leadId: v.optional(v.string()),
-    dealId: v.optional(v.number()),
-    noteId: v.optional(v.number()),
-    estado: v.union(
-      v.literal("pendente"),
-      v.literal("concluido"),
-      v.literal("falhado"),
-    ),
-    tentativas: v.number(),
-    ultimoErro: v.optional(v.string()),
-    criadoEm: v.number(),
-    atualizadoEm: v.number(),
-  }).index("by_origem", ["origem", "origemId"]),
-
   marketingStats: defineTable({
     key: v.string(),
     trustpilotReviewCount: v.number(),
@@ -2459,6 +2431,80 @@ export default defineSchema({
    * sent, from here or from the phone itself. The conversation is per
    * number, not per card; the card's history gets one line a day.
    */
+  /*
+   * Conversas (conversations.ts, lib/conversations.ts): one thread per
+   * channel and per person on the other side, for the unibox. Every channel
+   * comes in through ingestInbound and every send writes the vendor's id
+   * (externalId), so the delivery updates find it.
+   */
+  conversations: defineTable({
+    channel: vConversationChannel,
+    /* The phone (normalizarTelefone), the Instagram IGSID, or the email in
+       lower case. */
+    handle: v.string(),
+    name: v.optional(v.string()),
+    username: v.optional(v.string()),
+    /* Copied into Convex storage: Instagram's links expire. */
+    avatar: v.optional(v.id("_storage")),
+    contactoId: v.optional(v.id("contactos")),
+    assignedTo: v.optional(v.string()),
+    status: v.union(v.literal("open"), v.literal("closed")),
+    lastMessageAt: v.number(),
+    lastInboundAt: v.optional(v.number()),
+    readAt: v.optional(v.number()),
+    /* lastInboundAt > readAt, kept as a field for the search filter. */
+    unread: v.boolean(),
+    preview: v.string(),
+    lastDirection: v.union(v.literal("in"), v.literal("out")),
+    /* An email thread's subject, for the «Re:» of the reply. */
+    subject: v.optional(v.string()),
+    searchText: v.string(),
+  })
+    .index("by_channel_handle", ["channel", "handle"])
+    .index("by_contacto", ["contactoId", "lastMessageAt"])
+    .searchIndex("search_text", { searchField: "searchText", filterFields: ["channel", "status", "unread", "assignedTo"] }),
+
+  conversationMessages: defineTable({
+    conversationId: v.id("conversations"),
+    channel: vConversationChannel,
+    direction: v.union(v.literal("in"), v.literal("out")),
+    kind: v.union(
+      v.literal("text"),
+      v.literal("image"),
+      v.literal("audio"),
+      v.literal("video"),
+      v.literal("document"),
+      v.literal("sticker"),
+      v.literal("call"),
+      v.literal("sms"),
+      v.literal("email"),
+      v.literal("other"),
+    ),
+    text: v.optional(v.string()),
+    subject: v.optional(v.string()),
+    /* Files are kept in Convex storage, never on Bunny: the CDN is public. */
+    media: v.optional(v.array(v.object({ file: v.id("_storage"), mime: v.string(), name: v.optional(v.string()) }))),
+    call: v.optional(
+      v.object({
+        durationS: v.optional(v.number()),
+        missed: v.optional(v.boolean()),
+        recording: v.optional(v.id("_storage")),
+        summary: v.optional(v.string()),
+      }),
+    ),
+    externalId: v.optional(v.string()),
+    status: v.optional(v.union(v.literal("queued"), v.literal("sent"), v.literal("delivered"), v.literal("read"), v.literal("failed"))),
+    error: v.optional(v.string()),
+    /* The team member who sent it, «automation:<runId>», or the channel's
+       app («WhatsApp», «Instagram») for what was sent from the phone. */
+    by: v.optional(v.string()),
+    at: v.number(),
+  })
+    .index("by_conversation_at", ["conversationId", "at"])
+    .index("by_external", ["externalId"]),
+
+  /* Replaced by conversations (migrations:whatsappToConversations); leaves
+     the schema once that has run in every environment. Nothing writes it. */
   whatsappMensagens: defineTable({
     telefone: v.string(),
     direcao: v.union(v.literal("entrada"), v.literal("saida")),

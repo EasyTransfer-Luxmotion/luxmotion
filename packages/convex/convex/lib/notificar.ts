@@ -1,6 +1,6 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import type { TabelaLead } from "./pipedriveMapa";
+import type { TabelaLead } from "./leadSummary";
 
 /*
  * O sininho do back-office (notificacoes.ts): cada coisa nova que entra

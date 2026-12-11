@@ -5,7 +5,7 @@ import { api, internal } from "./_generated/api";
 import { constructStripeEvent, getUsedMethod } from "./stripe";
 import { stripSecrets } from "./lib/evolution";
 import { isVendorKey } from "./lib/integrations";
-import { eventTypeOf, externalIdOf, verifyWebhook } from "./lib/webhookSignatures";
+import { eventTypeOf, externalIdOf, sameString, verifyWebhook } from "./lib/webhookSignatures";
 
 const http = httpRouter();
 
@@ -868,6 +868,24 @@ http.route({
       raw: vendor === "evolution" ? stripSecrets(body) : body,
     });
     return new Response(null, { status: 204 });
+  }),
+});
+
+/*
+ * Meta's handshake when the Instagram webhook is saved in the app's
+ * dashboard: it sends the verify token chosen here and expects the
+ * challenge back. Anything else is a 403.
+ */
+http.route({
+  path: "/integrations/instagram",
+  method: "GET",
+  handler: httpAction(async (_ctx, request) => {
+    const u = new URL(request.url);
+    const expected = process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN?.trim();
+    const given = u.searchParams.get("hub.verify_token") ?? "";
+    const challenge = u.searchParams.get("hub.challenge") ?? "";
+    if (u.searchParams.get("hub.mode") !== "subscribe" || !expected || !sameString(given, expected)) return new Response("forbidden", { status: 403 });
+    return new Response(challenge, { status: 200, headers: { "Content-Type": "text/plain" } });
   }),
 });
 

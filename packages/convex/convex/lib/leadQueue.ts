@@ -1,8 +1,8 @@
 /**
- * A linha que cada formulário chama logo a seguir a gravar. Era a fila do
- * Pipedrive; desde os funis (funis.ts), que o substituem, mete a lead no
- * quadro do back-office (lib/funilEntrada.ts). O nome ficou para não mexer
- * nos dez formulários que a chamam.
+ * A linha que cada formulário chama logo a seguir a gravar: mete a lead no
+ * quadro do back-office (lib/funilEntrada.ts). Era a fila do Pipedrive, que
+ * os funis substituíram; o nome da função ficou para não mexer nos dez
+ * formulários que a chamam.
  *
  * Tem de correr na mesma transação da submissão: escrita depois, duas
  * submissões simultâneas do mesmo formulário criavam dois cartões.
@@ -13,7 +13,7 @@
 
 import type { MutationCtx } from "../_generated/server";
 import { entrarNoFunil } from "./funilEntrada";
-import type { TabelaLead } from "./pipedriveMapa";
+import type { TabelaLead } from "./leadSummary";
 
 export async function enfileirarLead(ctx: MutationCtx, tabela: TabelaLead, id: string): Promise<void> {
   await entrarNoFunil(ctx, tabela, id);

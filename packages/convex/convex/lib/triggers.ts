@@ -4,6 +4,7 @@ import { sincronizarCandidatura } from "./candidaturasContactos";
 import { onOrderPaid } from "./invoicing";
 import { onOrderChange, onPersonChange } from "./automations/engine";
 import { onRunChange } from "./automations/counts";
+import { syncConversationFacts } from "./conversations";
 import type { DataModel } from "../_generated/dataModel";
 import { LEAD_TABLES, requestSearchText, searchTextOf, syncLeadFacts, syncAddonFacts, syncNewsletterFacts, syncOrderFacts } from "./orderFacts";
 
@@ -34,6 +35,11 @@ triggers.register("orders", async (ctx, change) => {
   /* The automatic messages: paid, cancelled, moved, driver chosen
      (lib/automations/engine.ts). */
   await onOrderChange(ctx, change.oldDoc, o);
+});
+
+/* The Conversas list and its counts (lib/conversations.ts). */
+triggers.register("conversations", async (ctx, change) => {
+  await syncConversationFacts(ctx, change.oldDoc, change.newDoc);
 });
 
 /* The Automações list's counts (lib/automations/counts.ts). */

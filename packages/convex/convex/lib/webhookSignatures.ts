@@ -107,7 +107,24 @@ export const WEBHOOK_SECRET_ENV: Partial<Record<VendorKey, string>> = {
   docusign: "DOCUSIGN_CONNECT_HMAC_KEY",
   evolution: "EVOLUTION_WEBHOOK_TOKEN",
   resend: "RESEND_WEBHOOK_SECRET",
+  instagram: "META_APP_SECRET",
 };
+
+/* Meta signs with the app secret, in hex, but over the body as its servers
+   wrote it: with accents escaped as \uXXXX (lower case). A body that
+   reaches us with the accents as UTF-8 fails the plain check; M Invest
+   lost every message with an accent until it tried both forms. */
+export async function verifyMeta(appSecret: string, headers: Headers, body: string): Promise<boolean> {
+  const header = headers.get("x-hub-signature-256") ?? "";
+  if (!header.startsWith("sha256=")) return false;
+  const given = header.slice("sha256=".length).toLowerCase();
+  const key = enc.encode(appSecret) as Uint8Array<ArrayBuffer>;
+  const escaped = body.replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  for (const form of escaped === body ? [body] : [body, escaped]) {
+    if (sameString(toHex(await hmac(key, form)), given)) return true;
+  }
+  return false;
+}
 
 export async function verifyWebhook(vendor: VendorKey, secret: string, headers: Headers, body: string, nowMs = Date.now()): Promise<boolean> {
   switch (vendor) {
@@ -120,6 +137,8 @@ export async function verifyWebhook(vendor: VendorKey, secret: string, headers: 
       return verifyDocusign(secret, headers, body);
     case "evolution":
       return verifyToken(secret, headers);
+    case "instagram":
+      return verifyMeta(secret, headers, body);
     default:
       return false;
   }
@@ -160,5 +179,6 @@ export function eventTypeOf(vendor: VendorKey, payload: unknown): string {
     return "desconhecido";
   };
   if (vendor === "calendly" || vendor === "docusign" || vendor === "evolution") return pick("event");
+  if (vendor === "instagram") return p.object === "instagram" ? "messaging" : "desconhecido";
   return pick("type", "event");
 }

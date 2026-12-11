@@ -1,8 +1,11 @@
 /**
- * Conversão dos formulários do site para a forma que o Pipedrive entende.
+ * O resumo de cada formulário do site e de cada reserva paga: o que o aviso
+ * por email mostra (avisoPedidos.ts) e o que entra no funil
+ * (lib/funilEntrada.ts). Era a conversão para o Pipedrive, que saiu a
+ * 2026-12-11.
  *
  * Funções puras, sem `ctx` e sem `fetch`: são chamadas de dentro de uma query
- * (`pipedrive.mapearLead`) precisamente para que a filtragem aconteça **antes**
+ * (`leadSummaries.mapearLead`) precisamente para que a filtragem aconteça **antes**
  * de os dados saírem da base. As candidaturas de motorista e de empresa trazem
  * IBAN, SWIFT, NIF e documentos; se o documento inteiro atravessasse a
  * fronteira para a action, esses campos ficavam ao alcance de qualquer
@@ -16,7 +19,7 @@
 import type { Doc } from "../_generated/dataModel";
 import { chargedAmount, isCheckoutExperience } from "./chargedAmount";
 
-/** As dez tabelas de formulário. O validador correspondente está em `pipedrive.ts`. */
+/** As dez tabelas de formulário. O validador correspondente está em `leadSummaries.ts`. */
 export type TabelaLead =
   | "contactSubmissions"
   | "contactQuotes"
@@ -29,7 +32,7 @@ export type TabelaLead =
   | "partnerApplications"
   | "driverApplications";
 
-export type LeadPipedrive = {
+export type LeadSummary = {
   /** O que se lê no cartão do funil. Começa sempre pela origem. */
   titulo: string;
   pessoa: { nome: string; email: string; telefone?: string };
@@ -220,7 +223,7 @@ export const ORIGENS: Record<TabelaLead, string> = {
   driverApplications: "Candidatura de motorista",
 };
 
-export function comOrigem(lead: LeadPipedrive, tabela: TabelaLead): LeadPipedrive {
+export function comOrigem(lead: LeadSummary, tabela: TabelaLead): LeadSummary {
   const cabecalho = `<p><b>Origem:</b> ${escapar(ORIGENS[tabela])} — easytransferportugal.com</p>`;
   return { ...lead, nota: `${cabecalho}${lead.nota ?? ""}` };
 }
@@ -228,7 +231,7 @@ export function comOrigem(lead: LeadPipedrive, tabela: TabelaLead): LeadPipedriv
 // ---------------------------------------------------------------------------
 // Um mapeador por tabela
 
-export function mapearContactSubmission(d: Doc<"contactSubmissions">): LeadPipedrive {
+export function mapearContactSubmission(d: Doc<"contactSubmissions">): LeadSummary {
   return {
     titulo: titulo("Contacto", d.name),
     pessoa: { nome: nomeSeguro(d.name, d.email), email: d.email, telefone: telefoneSeguro(d.phone) },
@@ -240,7 +243,7 @@ export function mapearContactSubmission(d: Doc<"contactSubmissions">): LeadPiped
   };
 }
 
-export function mapearContactQuote(d: Doc<"contactQuotes">): LeadPipedrive {
+export function mapearContactQuote(d: Doc<"contactQuotes">): LeadSummary {
   return {
     titulo: titulo("Orçamento", d.company, encurtar(d.subject, 50)),
     pessoa: {
@@ -259,7 +262,7 @@ export function mapearContactQuote(d: Doc<"contactQuotes">): LeadPipedrive {
   };
 }
 
-export function mapearTourInquiry(d: Doc<"tourInquiries">): LeadPipedrive {
+export function mapearTourInquiry(d: Doc<"tourInquiries">): LeadSummary {
   return {
     titulo: titulo("Tour", d.tourTitle ?? "sem tour associado", d.name, formatarData(d.date)),
     pessoa: { nome: nomeSeguro(d.name, d.email), email: d.email, telefone: telefoneSeguro(d.phone) },
@@ -287,7 +290,7 @@ export function mapearTourInquiry(d: Doc<"tourInquiries">): LeadPipedrive {
   };
 }
 
-export function mapearWeddingQuote(d: Doc<"weddingQuoteSubmissions">): LeadPipedrive {
+export function mapearWeddingQuote(d: Doc<"weddingQuoteSubmissions">): LeadSummary {
   return {
     titulo: titulo("Casamento", d.fullName, formatarData(d.weddingDate)),
     pessoa: {
@@ -311,7 +314,7 @@ export function mapearWeddingQuote(d: Doc<"weddingQuoteSubmissions">): LeadPiped
   };
 }
 
-export function mapearSchoolQuote(d: Doc<"schoolQuoteSubmissions">): LeadPipedrive {
+export function mapearSchoolQuote(d: Doc<"schoolQuoteSubmissions">): LeadSummary {
   return {
     titulo: titulo("Escolar", d.name, encurtar(d.route, 40)),
     pessoa: { nome: nomeSeguro(d.name, d.email), email: d.email, telefone: telefoneSeguro(d.phone) },
@@ -330,7 +333,7 @@ export function mapearSchoolQuote(d: Doc<"schoolQuoteSubmissions">): LeadPipedri
   };
 }
 
-export function mapearCorporateRequest(d: Doc<"corporateRequests">): LeadPipedrive {
+export function mapearCorporateRequest(d: Doc<"corporateRequests">): LeadSummary {
   return {
     titulo: titulo("Corporate", d.companyName, d.fullName),
     pessoa: {
@@ -354,7 +357,7 @@ export function mapearCorporateRequest(d: Doc<"corporateRequests">): LeadPipedri
   };
 }
 
-export function mapearPartnerLead(d: Doc<"partnerLeads">): LeadPipedrive {
+export function mapearPartnerLead(d: Doc<"partnerLeads">): LeadSummary {
   /* `partnerType`, `estimatedMonthlyVolume` e `howDidYouHear` são guardados já
      traduzidos na língua do visitante (`partner-lead-form.tsx:63`), portanto
      lêem-se mas não se filtram. E o volume é uma etiqueta ("50–100/mês"), não
@@ -378,7 +381,7 @@ export function mapearPartnerLead(d: Doc<"partnerLeads">): LeadPipedrive {
   };
 }
 
-export function mapearNewsletter(d: Doc<"newsletterSubscriptions">): LeadPipedrive {
+export function mapearNewsletter(d: Doc<"newsletterSubscriptions">): LeadSummary {
   return {
     semNegocio: true,
     titulo: titulo("Newsletter", d.name ?? d.email),
@@ -395,7 +398,7 @@ export function mapearNewsletter(d: Doc<"newsletterSubscriptions">): LeadPipedri
  * `vehicles[]`**, que são nomes, emails, telefones e matrículas de terceiros
  * que nunca consentiram estar num CRM. Desses vai só a contagem.
  */
-export function mapearPartnerApplication(d: Doc<"partnerApplications">): LeadPipedrive {
+export function mapearPartnerApplication(d: Doc<"partnerApplications">): LeadSummary {
   const viaturas = d.vehicles?.length ?? 0;
   return {
     titulo: titulo("Candidatura frota", d.companyName, `${viaturas} viatura${viaturas === 1 ? "" : "s"}`),
@@ -430,7 +433,7 @@ export function mapearPartnerApplication(d: Doc<"partnerApplications">): LeadPip
  * qualificar ninguém) e `representativeEmail` (é o endereço de outra pessoa na
  * linha do candidato).
  */
-export function mapearDriverApplication(d: Doc<"driverApplications">): LeadPipedrive {
+export function mapearDriverApplication(d: Doc<"driverApplications">): LeadSummary {
   const linguas = d.languages?.map((l) => `${l.code} (${NIVEIS[l.level] ?? l.level})`).join(", ");
   const cadeirinhas = [
     d.childSeatBaby ? `${d.childSeatBaby} bebé` : null,
@@ -471,7 +474,7 @@ export function mapearDriverApplication(d: Doc<"driverApplications">): LeadPiped
 // ---------------------------------------------------------------------------
 // Reserva paga -> negócio ganho
 
-export type NegocioPipedrive = {
+export type DealSummary = {
   titulo: string;
   pessoa: { nome: string; email: string; telefone?: string };
   valor: number;
@@ -493,7 +496,7 @@ export type NegocioPipedrive = {
  *
  * O `customerNif` fica de fora — é identificação fiscal, mesma gaveta dos IBAN.
  */
-export function mapearReservaPaga(encomendas: Doc<"orders">[]): NegocioPipedrive | null {
+export function mapearReservaPaga(encomendas: Doc<"orders">[]): DealSummary | null {
   const principal = encomendas[0];
   if (!principal) return null;
 

@@ -155,7 +155,11 @@ export const recordEvent = internalMutation({
        most, and CloudTalk's reader downloads the recording. */
     if (a.vendor === "cloudtalk") await ctx.scheduler.runAfter(0, internal.cloudtalk.onEvent, { eventId: id });
     if (a.vendor === "calendly") await ctx.scheduler.runAfter(0, internal.calendly.onEvent, { eventId: id });
-    if (a.vendor === "resend") await ctx.scheduler.runAfter(0, internal.emails.onEvent, { eventId: id });
+    /* A reply to an email from Conversas (emailInbound.ts); the rest are
+       the delivery updates of what was sent. */
+    if (a.vendor === "resend")
+      await ctx.scheduler.runAfter(0, a.type === "email.received" ? internal.emailInbound.onEvent : internal.emails.onEvent, { eventId: id });
+    if (a.vendor === "instagram") await ctx.scheduler.runAfter(0, internal.instagram.onEvent, { eventId: id });
     if (a.vendor === "evolution") await ctx.scheduler.runAfter(0, internal.whatsapp.onEvent, { eventId: id });
     if (a.vendor === "docusign") await ctx.scheduler.runAfter(0, internal.assinaturas.onEvent, { eventId: id });
     return { duplicate: false, id };

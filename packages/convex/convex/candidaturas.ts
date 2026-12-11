@@ -6,7 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
 import { acertarCartaoDaOrigem } from "./lib/funilEstado";
 import { safeStorageDelete } from "./lib/storage";
-import { enfileirarLead } from "./lib/pipedriveFila";
+import { enfileirarLead } from "./lib/leadQueue";
 import { avisarPedido } from "./lib/avisoPedido";
 import { docusignConfigured } from "./lib/docusign";
 import { driveConfigured } from "./lib/googleDrive";

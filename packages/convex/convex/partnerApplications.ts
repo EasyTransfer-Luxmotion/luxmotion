@@ -2,7 +2,7 @@ import { safeStorageDelete } from "./lib/storage"
 import { v } from "convex/values"
 import { query } from "./_generated/server"
 import { mutation } from "./functions"
-import { enfileirarLead } from "./lib/pipedriveFila"
+import { enfileirarLead } from "./lib/leadQueue"
 import { avisarPedido } from "./lib/avisoPedido"
 import { exigirAdmin } from "./lib/admin";
 
@@ -80,7 +80,7 @@ export const submit = mutation({
     })
 
     /* Para o CRM vai só o representante e as contagens — os dados bancários, os
-       documentos e os dados dos condutores ficam aqui. Ver `lib/pipedriveMapa`. */
+       documentos e os dados dos condutores ficam aqui. Ver `lib/leadSummary`. */
     await enfileirarLead(ctx, "partnerApplications", id)
     await avisarPedido(ctx, "partnerApplications", id)
 
