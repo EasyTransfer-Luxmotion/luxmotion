@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { netOf } from "../convex/lib/invoicingShared";
-import { formEncode } from "../convex/lib/moloni";
+import { checkConnection, formEncode } from "../convex/lib/moloni";
 import { makeTest } from "./convex";
 import { decodeForm, fakeMoloniClassic, fakeMoloniOn } from "./fakeMoloni";
 
@@ -161,6 +161,15 @@ describe("the classic Moloni", () => {
     const [row] = await invoicesOf(id);
     expect(row).toMatchObject({ status: "failed", attempts: 1 });
     expect(row!.error).toContain("Invalid username and password combination");
+  });
+
+  test("without the company id, the check names the account's companies and their ids", async () => {
+    vi.stubEnv("MOLONI_COMPANY_ID", "0");
+    const r = await checkConnection();
+    expect(r.ok).toBe(false);
+    expect(r.detail).toContain("«Empresa Clássica» = 42");
+    vi.stubEnv("MOLONI_COMPANY_ID", "42");
+    expect(await checkConnection()).toMatchObject({ ok: true });
   });
 
   test("a field Moloni refuses waits for someone, with Moloni's words", async () => {

@@ -313,7 +313,7 @@ export function fakeMoloniClassic() {
     if (!(token >= minToken)) return Response.json({ error: "invalid_grant", error_description: "The access token provided has expired" }, { status: 401 });
     expect(url.searchParams.get("human_errors")).toBe("true");
     const body = decodeForm(String(init?.body ?? ""));
-    expect(body.company_id).toBe("42");
+    expect(body.company_id).toBe(action === "companies/getAll" ? undefined : "42");
     if (refuse?.action === action) return Response.json([{ code: "1 name", description: refuse.description }]);
     return Response.json(handle(action, body));
   });

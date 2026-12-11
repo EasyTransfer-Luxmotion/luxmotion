@@ -132,7 +132,9 @@ async function call<T>(action: string, body: Record<string, unknown> = {}, what 
   const r = await fetch(`${API}/${action}/?${qs}`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: formEncode({ company_id: moloniCompanyId(), ...body }),
+    /* The company list is the one call made without a company: it is how
+       the id is found when MOLONI_COMPANY_ID is still 0. */
+    body: formEncode(action === "companies/getAll" ? body : { company_id: moloniCompanyId(), ...body }),
     signal: AbortSignal.timeout(TIMEOUT),
   });
   const text = await r.text().catch(() => "");
@@ -171,13 +173,22 @@ const asList = <T>(res: T | T[] | null | undefined): T[] => (Array.isArray(res) 
 
 export async function checkConnection(): Promise<{ ok: boolean; detail: string }> {
   let company: { name?: string; vat?: string } | undefined;
+  let all: { company_id: number; name?: string; vat?: string }[];
   try {
-    const all = await call<{ company_id: number; name?: string; vat?: string }[]>("companies/getAll", {}, "Empresas");
-    company = asList(all).find((c) => Number(c.company_id) === moloniCompanyId());
+    all = asList(await call<{ company_id: number; name?: string; vat?: string }[]>("companies/getAll", {}, "Empresas"));
+    company = all.find((c) => Number(c.company_id) === moloniCompanyId());
   } catch (e) {
     return { ok: false, detail: failureMessage(e) };
   }
-  if (!company) return { ok: false, detail: `A conta ${env("MOLONI_USERNAME")} não tem acesso à empresa ${moloniCompanyId()} (MOLONI_COMPANY_ID).` };
+  /* Moloni's site never shows the company id, so whoever sets this up
+     (MOLONI_COMPANY_ID=0 to start) reads the right one here. */
+  if (!company) {
+    const options = all.map((c) => `«${c.name ?? "sem nome"}» = ${c.company_id}`).join("; ");
+    return {
+      ok: false,
+      detail: `A conta ${env("MOLONI_USERNAME")} não tem acesso à empresa ${moloniCompanyId()} (MOLONI_COMPANY_ID). ${options ? `Empresas desta conta: ${options}.` : "Esta conta não tem empresas."}`,
+    };
+  }
   try {
     await documentSetId();
   } catch (e) {
