@@ -103,6 +103,32 @@ describe("Reservas", () => {
   });
 });
 
+describe("A booking that counts: bell and funnel, nothing sent out", () => {
+  test("«Confirmar pagamento» puts it on the board and in the bell; no POST to the old operation endpoints", async () => {
+    const fetchSpy = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetchSpy);
+    const id = await order({ n: "ET-PAY", status: "confirmed", date: day(5) });
+    await as().mutation(api.reservas.confirmarPagamento, { reservaId: id, metodo: "transferencia", operacao: "pagar-ET-PAY" });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(cards(await board("reservas")).length).toBe(1);
+    const bell = await t.run((ctx) => ctx.db.query("notificacoes").collect());
+    expect(bell.length).toBe(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    /* The booking's history keeps the payment, without a notice to the operation. */
+    const log = await t.run((ctx) => ctx.db.query("registoReservas").collect());
+    expect(log.map((r) => [r.accao, r.aviso])).toEqual([["pagamento", undefined]]);
+    vi.unstubAllGlobals();
+  });
+
+  test("a cash booking goes to the bell and the board too (it went to n8n)", async () => {
+    const id = await order({ n: "ET-CASH", status: "confirmed", date: day(6) });
+    await t.action(internal.newBookings.announce, { orderId: id, cash: true });
+    await t.action(internal.newBookings.announce, { orderId: id, cash: true });
+    expect(cards(await board("reservas")).length).toBe(1);
+    expect((await t.run((ctx) => ctx.db.query("notificacoes").collect())).length).toBe(1);
+  });
+});
+
 describe("Reservas → Finalizadas", () => {
   test("concluded and cancelled, newest service first, by state and dates, paged", async () => {
     await order({ n: "F1", status: "completed", date: day(-1), total: 80 });

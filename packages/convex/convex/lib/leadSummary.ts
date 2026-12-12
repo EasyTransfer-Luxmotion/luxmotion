@@ -490,7 +490,7 @@ export type DealSummary = {
 };
 
 /**
- * Um negócio por pagamento, não um por linha de encomenda: o `sendOrderPayload`
+ * Um negócio por pagamento, não um por linha de encomenda: a reserva
  * junta a ida, a volta e os tours vendidos em upsell, e uma ida-e-volta com um
  * tour apareceria como três cartões no funil se cada um virasse negócio.
  *

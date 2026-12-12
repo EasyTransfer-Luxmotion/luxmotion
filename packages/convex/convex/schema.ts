@@ -489,7 +489,8 @@ export default defineSchema({
     resultado: v.union(v.literal("feito"), v.literal("jaEstava")),
     /* O que mais aconteceu: o regresso que mudou junto, o webhook agendado. */
     nota: v.optional(v.string()),
-    /* O aviso à operação (webhooks.sendOrderPayload) que esta ação pediu, e
+    /* History only since 2026-12-12, when the notices to the operation
+       (EasyTransfer API, n8n) stopped. Was: o aviso à operação que esta ação pediu, e
        como correu. "semDestino": o ambiente não tem o endereço (development e
        staging, de propósito). */
     aviso: v.optional(

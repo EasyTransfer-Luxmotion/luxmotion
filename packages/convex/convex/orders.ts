@@ -25,12 +25,6 @@ function exigirAlteravel(order: Doc<"orders"> | null): Doc<"orders"> {
   return order;
 }
 
-/* Reservas de transfer pagas em dinheiro -> n8n. Só por variável, e com nome
-   próprio: usava o mesmo nome do destino de `webhooks.ts`, com outro endereço
-   por omissão, e definir um mudava o outro. Sem a variável não se envia —
-   development e staging mandavam as reservas de teste para a operação. */
-const ORDER_CASH_WEBHOOK_URL = process.env.EASYTRANSFER_ORDER_CASH_WEBHOOK_URL?.trim() || null;
-
 const amadeusFlightInfoValidator = v.object({
   carrier: v.optional(v.string()),
   flightNumber: v.optional(v.string()),
@@ -1161,42 +1155,9 @@ export const startPaymentAction = action({
 
     const isCash = args.method === "cash" || (typeof args.method === "string" && args.method.toLowerCase() === "cash");
     console.log("[Orders] ANTES CASH BLOCK — method:", args.method, "isCash:", isCash);
-    // 5. Se for cash: enviar webhook INLINE nesta action (sem chamar outra função — garante que o POST corre aqui)
+    // 5. Cash: the bell and the Reservas funnel (they went to n8n until 2026-12-12).
     if (isCash) {
-      await ctx.runMutation(internal.notificacoes.registarReserva, { orderId: args.orderId, dinheiro: true });
-      console.log("[Orders] DENTRO DO BLOCO CASH — A ENVIAR WEBHOOK (orderId ida):", args.orderId);
-      const outboundOrder = await ctx.runQuery(api.orders.getById, { orderId: args.orderId });
-      if (!outboundOrder) {
-        console.warn("[Orders] ENVIO WEBHOOK — Order not found:", args.orderId);
-        return { success: true };
-      }
-      const ordersList: typeof outboundOrder[] = [outboundOrder];
-      if (outboundOrder.relatedOrderId) {
-        const returnOrd = await ctx.runQuery(api.orders.getById, { orderId: outboundOrder.relatedOrderId });
-        if (returnOrd) ordersList.push(returnOrd);
-      }
-      const tourOrds = await ctx.runQuery(internal.orders.getByTransferOrderId, { transferOrderId: args.orderId });
-      for (const o of tourOrds) ordersList.push(o);
-      if (!ORDER_CASH_WEBHOOK_URL) {
-        console.log("[Orders] Reserva em dinheiro não enviada: EASYTRANSFER_ORDER_CASH_WEBHOOK_URL não está definida neste ambiente.");
-        return { success: true };
-      }
-      const body = JSON.stringify({ orders: ordersList });
-      console.log("[Orders] ENVIO WEBHOOK — POST para:", ORDER_CASH_WEBHOOK_URL, "| orders:", ordersList.length);
-      try {
-        const res = await fetch(ORDER_CASH_WEBHOOK_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body,
-        });
-        if (res.ok) {
-          console.log("[Orders] ENVIO WEBHOOK — Payload enviado com sucesso.", res.status, res.statusText);
-        } else {
-          console.warn("[Orders] ENVIO WEBHOOK — POST failed:", res.status, res.statusText, await res.text());
-        }
-      } catch (e) {
-        console.warn("[Orders] ENVIO WEBHOOK — POST error:", e);
-      }
+      await ctx.runAction(internal.newBookings.announce, { orderId: args.orderId, cash: true });
       return { success: true };
     }
 
@@ -1300,12 +1261,6 @@ export const updatePaymentStatus = internalMutation({
       paymentStatus: args.paymentStatus,
       updatedAt: Date.now(),
     });
-
-    if (args.paymentStatus === "failed") {
-      ctx.scheduler.runAfter(0, internal.webhooks.sendLeadPayloadFromOrder, {
-        orderId: args.orderId,
-      });
-    }
 
     const order = await ctx.db.get(args.orderId);
     return { order };
@@ -1428,7 +1383,7 @@ export const adminUpdateOrderStatus = action({
         orderNumber: order.orderNumber ?? undefined,
         paymentStatus: "completed",
       });
-      await ctx.runAction(internal.webhooks.sendOrderPayload, { orderId });
+      await ctx.runAction(internal.newBookings.announce, { orderId });
       return { success: true, triggered: true };
     }
 

@@ -615,7 +615,7 @@ export const startPaymentAction = action({
         totalAmount,
       });
       if (result?.orderId) {
-        await ctx.runAction(internal.webhooks.sendOrderPayload, { orderId: result.orderId });
+        await ctx.runAction(internal.newBookings.announce, { orderId: result.orderId });
       }
       return { success: true };
     }
@@ -731,12 +731,8 @@ export const completeTourBookingPayment = internalAction({
         bookingId: result.bookingId,
       });
       if (ensureResult?.orderId) {
-        await ctx.runAction(internal.webhooks.sendOrderPayload, { orderId: ensureResult.orderId });
+        await ctx.runAction(internal.newBookings.announce, { orderId: ensureResult.orderId });
       }
-    } else if (args.paymentStatus === "failed") {
-      await ctx.runAction(internal.webhooks.sendLeadPayloadFromTourBooking, {
-        bookingNumber: args.bookingNumber,
-      });
     }
   },
 });

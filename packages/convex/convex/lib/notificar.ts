@@ -12,7 +12,7 @@ import type { TabelaLead } from "./leadSummary";
  * e quem já tivesse aberto o sininho nunca a via como nova.
  *
  * A chave é única: os pontos que chamam isto repetem-se (o Stripe re-entrega,
- * o "reenviar aviso" do dashboard volta a correr o sendOrderPayload).
+ * e o newBookings.announce é chamado de vários sítios).
  */
 
 export type TipoNotificacao = "reserva" | "pedido" | "candidatura" | "lead" | "avaliacao" | "aviso" | "equipa" | "chamada" | "mensagem" | "integracao" | "documento";

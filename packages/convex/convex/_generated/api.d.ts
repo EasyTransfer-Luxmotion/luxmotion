@@ -145,6 +145,7 @@ import type * as lib_webhookSignatures from "../lib/webhookSignatures.js";
 import type * as marketingStats from "../marketingStats.js";
 import type * as migracaoBunny from "../migracaoBunny.js";
 import type * as migracaoTextoBunny from "../migracaoTextoBunny.js";
+import type * as newBookings from "../newBookings.js";
 import type * as newsletterSubscriptions from "../newsletterSubscriptions.js";
 import type * as notificacoes from "../notificacoes.js";
 import type * as orderFacts from "../orderFacts.js";
@@ -182,7 +183,6 @@ import type * as vehicleCategories from "../vehicleCategories.js";
 import type * as vehicles from "../vehicles.js";
 import type * as veiculos from "../veiculos.js";
 import type * as vigilancia from "../vigilancia.js";
-import type * as webhooks from "../webhooks.js";
 import type * as weddingQuoteSubmissions from "../weddingQuoteSubmissions.js";
 import type * as whatsapp from "../whatsapp.js";
 
@@ -330,6 +330,7 @@ declare const fullApi: ApiFromModules<{
   marketingStats: typeof marketingStats;
   migracaoBunny: typeof migracaoBunny;
   migracaoTextoBunny: typeof migracaoTextoBunny;
+  newBookings: typeof newBookings;
   newsletterSubscriptions: typeof newsletterSubscriptions;
   notificacoes: typeof notificacoes;
   orderFacts: typeof orderFacts;
@@ -367,7 +368,6 @@ declare const fullApi: ApiFromModules<{
   vehicles: typeof vehicles;
   veiculos: typeof veiculos;
   vigilancia: typeof vigilancia;
-  webhooks: typeof webhooks;
   weddingQuoteSubmissions: typeof weddingQuoteSubmissions;
   whatsapp: typeof whatsapp;
 }>;

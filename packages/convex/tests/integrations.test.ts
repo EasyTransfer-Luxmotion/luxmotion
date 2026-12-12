@@ -178,10 +178,6 @@ describe("putting an event on a card", () => {
 describe("panel and health checks", () => {
   test("statuses: parked, missing variables, not checked, ok, failing", () => {
     expect(statusOf(vendorOf("instagram"), null)).toBe("porConfigurar");
-    expect(statusOf(vendorOf("operationAlerts"), null)).toBe("porConfigurar");
-    vi.stubEnv("EASYTRANSFER_ORDER_WEBHOOK_URL", "https://n8n.example/x");
-    /* Never asked (a test request would alert the team): only «set». */
-    expect(statusOf(vendorOf("operationAlerts"), null)).toBe("definida");
     expect(statusOf(vendorOf("moloni"), null)).toBe("porConfigurar");
     expect(statusOf(vendorOf("calendly"), null)).toBe("porConfigurar");
     vi.stubEnv("CALENDLY_TOKEN", "x");

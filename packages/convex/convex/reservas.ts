@@ -347,9 +347,6 @@ export const detalhe = query({
       accoes: {
         estados: podeMexer ? destinos(o).map((para) => ({ para, rotulo: ROTULO[para] })) : [],
         confirmarPagamento: podeMexer && confirmaPagamentos && podeConfirmarPagamento(o),
-        /* Só depois de um aviso falhar de vez: reenviar um que chegou podia
-           duplicar o serviço do lado da operação. */
-        reenviarAviso: podeMexer && confirmaPagamentos && o.paymentStatus === "completed" && registo.find((r) => r.aviso)?.aviso?.estado === "falhou",
       },
     };
   },
@@ -518,7 +515,7 @@ export const confirmarPagamento = mutation({
       });
     }
 
-    const registoId = await ctx.db.insert("registoReservas", {
+    await ctx.db.insert("registoReservas", {
       reservaId: o._id,
       numero: o.orderNumber ?? "",
       accao: "pagamento",
@@ -528,71 +525,10 @@ export const confirmarPagamento = mutation({
       operacao: a.operacao,
       resultado: "feito",
       nota: outra ? `${outra.orderNumber ?? "A outra perna"} também ficou paga.` : undefined,
-      aviso: { estado: "agendado", tentativas: 0, em: agora },
       em: agora,
     });
-    /* Agendado na mesma transação: se algo acima falhar, não sai aviso
-       nenhum; se sair, o pagamento ficou gravado. O sendOrderPayload tem as
-       suas próprias tentativas e vai anotando o resultado neste registo. */
-    await ctx.scheduler.runAfter(0, internal.webhooks.sendOrderPayload, { orderId: o._id, aviso: registoId });
-    return { resultado: "feito" as const };
-  },
-});
-
-/* O sendOrderPayload vai dizendo como correu o aviso. */
-export const anotarAviso = internalMutation({
-  args: {
-    registoId: v.id("registoReservas"),
-    estado: v.union(v.literal("aTentar"), v.literal("enviado"), v.literal("falhou"), v.literal("semDestino")),
-    tentativas: v.number(),
-  },
-  handler: async (ctx, a) => {
-    const r = await ctx.db.get(a.registoId);
-    if (!r) return;
-    await ctx.db.patch(a.registoId, { aviso: { estado: a.estado, tentativas: a.tentativas, em: Date.now() } });
-  },
-});
-
-/*
- * Voltar a avisar a operação de uma reserva paga cujo aviso falhou as cinco
- * tentativas. Antes ficava um "RESERVA PODE TER-SE PERDIDO" nos logs do Convex
- * e mais nada: ninguém na equipa o lia.
- */
-export const reenviarAviso = mutation({
-  args: { reservaId: v.id("orders"), operacao: v.string() },
-  handler: async (ctx, a) => {
-    const quem = await exigirAdmin(ctx, "reservas", "editar", "pagamentos");
-    validarOperacao(a.operacao);
-    const antes = await jaFeita(ctx, a.operacao);
-    if (antes) return { resultado: antes.resultado };
-
-    const o = await ctx.db.get(a.reservaId);
-    if (!o) throw new ConvexError("Esta reserva já não existe.");
-    if (o.paymentStatus !== "completed") throw new ConvexError("Só se avisa a operação de reservas pagas.");
-    const ultimo = await ctx.db
-      .query("registoReservas")
-      .withIndex("by_reserva", (q) => q.eq("reservaId", o._id))
-      .order("desc")
-      .filter((q) => q.neq(q.field("aviso"), undefined))
-      .first();
-    if (ultimo?.aviso?.estado !== "falhou") {
-      throw new ConvexError("O último aviso não falhou: reenviar podia duplicar o serviço na operação.");
-    }
-
-    const agora = Date.now();
-    const registoId = await ctx.db.insert("registoReservas", {
-      reservaId: o._id,
-      numero: o.orderNumber ?? "",
-      accao: "aviso",
-      de: "falhou",
-      para: "reenviado",
-      ator: quem.email ?? "",
-      operacao: a.operacao,
-      resultado: "feito",
-      aviso: { estado: "agendado", tentativas: 0, em: agora },
-      em: agora,
-    });
-    await ctx.scheduler.runAfter(0, internal.webhooks.sendOrderPayload, { orderId: o._id, aviso: registoId });
+    /* In the same transaction: nothing is announced unless the payment was saved. */
+    await ctx.scheduler.runAfter(0, internal.newBookings.announce, { orderId: o._id });
     return { resultado: "feito" as const };
   },
 });

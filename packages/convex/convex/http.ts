@@ -70,7 +70,7 @@ http.route({
             metadata: metadata as any,
           });
           if (result?.orderId) {
-            await ctx.runAction(internal.webhooks.sendOrderPayload, { orderId: result.orderId });
+            await ctx.runAction(internal.newBookings.announce, { orderId: result.orderId });
           }
         }
       }
@@ -114,7 +114,7 @@ http.route({
         amount: undefined,
       });
       if (result?.orderId) {
-        await ctx.runAction(internal.webhooks.sendOrderPayload, { orderId: result.orderId });
+        await ctx.runAction(internal.newBookings.announce, { orderId: result.orderId });
       }
 
     return new Response(JSON.stringify({ success: true }), {
@@ -249,7 +249,7 @@ http.route({
           paymentMethod: usedMethod,
         });
         if (paymentStatus === "completed" && result?.orderId) {
-          await ctx.runAction(internal.webhooks.sendOrderPayload, { orderId: result.orderId });
+          await ctx.runAction(internal.newBookings.announce, { orderId: result.orderId });
         }
       }
     } catch (err: any) {

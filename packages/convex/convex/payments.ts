@@ -1,6 +1,5 @@
 import { v } from "convex/values";
 import { internalMutation } from "./functions";
-import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { getDepartureArrivalFromBooking, buildOrderFromTourBooking } from "./tourBookings";
 
@@ -135,10 +134,6 @@ export const updatePaymentStatus = internalMutation({
           updatedAt: Date.now(),
         });
       }
-
-      ctx.scheduler.runAfter(0, internal.webhooks.sendLeadPayloadFromOrder, {
-        orderId: order._id as Id<"orders">,
-      });
     }
 
     await ctx.db.patch(order._id, updates);

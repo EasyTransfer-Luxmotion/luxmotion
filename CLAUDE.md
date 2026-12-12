@@ -351,8 +351,8 @@ ainda não, porque falta confirmar a API do CloudTalk.
   correr em todos os ambientes, a tabela sai do schema.
 
 **Sininho do back-office** (`notificacoes`): cada coisa nova grava uma linha
-no momento em que acontece, por `lib/notificar.ts` — reservas pagas
-(`webhooks.sendOrderPayload` e o pagamento em dinheiro), formulários,
+no momento em que acontece, por `lib/notificar.ts` — reservas pagas e em
+dinheiro (`newBookings.announce`), formulários,
 candidaturas e leads (`avisarPedido`), avaliações e a verificação diária.
 **Um ponto de entrada novo tem de chamar `notificar`**, ou não aparece no
 sino. A chave é única porque estes pontos repetem-se. Num ambiente novo:
@@ -376,20 +376,22 @@ a recolha ou o motorista cancela o que estava em fila e põe o novo.
   modelos com `key` são também os botões da ficha da reserva.
 - A língua: a do checkout (`orders.language`), a do contacto, o indicativo
   do telefone, inglês. Motoristas, parceiros e operação em português.
-- **Antes de ligar a confirmação em produção**, desligar a que o n8n/SendGrid
-  envia ao cliente, ou o cliente recebe duas. Quando o «Pedido recebido»
-  estiver ligado em produção, o `sendPedido`
-  (`EASYTRANSFER_PEDIDO_WEBHOOK_URL`) sai.
+- **As confirmações aos clientes são só estas.** Até 2026-12-12 a API
+  EasyTransfer (Supabase, SendGrid) mandava a da reserva e a dos pedidos;
+  saiu. Em produção, enquanto `AUTOMATIONS_LIVE` não estiver lá, o cliente
+  não recebe confirmação nenhuma.
 
 **Verificação diária das parcerias** (`vigilancia.ts`, 07:00 UTC): checkout
 sem carros ou endereço inválido vão para o sininho; o email só sai onde há
 `RESEND_API_KEY` (produção).
 
-**Avisos à operação só por variável**: `EASYTRANSFER_ORDER_WEBHOOK_URL`,
-`EASYTRANSFER_LEAD_WEBHOOK_URL`, `EASYTRANSFER_PEDIDO_WEBHOOK_URL` e
-`EASYTRANSFER_ORDER_CASH_WEBHOOK_URL` (dinheiro dos transfers, n8n). Só
-produção as tem; sem elas não se envia, e o log diz "Não enviado". Nunca as
-definir em development ou staging — os receptores não pedem autenticação.
+**Nada avisa a operação por fora** (desde 2026-12-12). Os envios para a API
+EasyTransfer no Supabase (reservas pagas, pedidos) e para o n8n (reservas em
+dinheiro, leads de pagamentos falhados) saíram: a operação trabalha no funil
+Reservas, e uma reserva que conta (paga, em dinheiro, criada de um orçamento)
+entra lá e no sino por `newBookings.announce`. As variáveis
+`EASYTRANSFER_*_WEBHOOK_URL` já não se leem; apagam-se de produção com ordem.
+O `aviso` do `registoReservas` fica só como histórico.
 
 **Stripe em development e staging**: uma sandbox para cada — "Development" e
 "Staging" — cada uma com um único webhook, para o Convex do seu ambiente.

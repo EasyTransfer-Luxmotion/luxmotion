@@ -46,10 +46,6 @@ export type IntegrationVendor = {
   webhook: boolean;
   /* Waiting on a decision: no check runs and the panel says why. */
   parked?: string;
-  /* Nothing can be asked without side effects (the operation's n8n
-     receivers take no authentication: a test request would be a false
-     alert), so the panel only says the variables are set. */
-  noCheck?: true;
   docs: string;
 };
 
@@ -69,7 +65,6 @@ export const VENDOR_KEYS = [
   "amadeus",
   "featurable",
   "googleMaps",
-  "operationAlerts",
 ] as const;
 export type VendorKey = (typeof VENDOR_KEYS)[number];
 
@@ -322,23 +317,6 @@ export const VENDORS: readonly IntegrationVendor[] = [
     webhook: false,
     docs: "https://developers.google.com/maps/documentation/geocoding",
   },
-  {
-    key: "operationAlerts",
-    area: "operacao",
-    name: "Avisos à operação (n8n)",
-    purpose: "Reservas, pedidos e leads avisados à equipa.",
-    where: ["Reservas pagas e em dinheiro", "Pedidos e leads dos formulários"],
-    notes: ["Só produção as tem: os recetores não pedem autenticação.", "Não se verifica: um pedido de teste seria um aviso falso à equipa."],
-    env: [
-      { name: "EASYTRANSFER_ORDER_WEBHOOK_URL", label: "Reservas pagas" },
-      { name: "EASYTRANSFER_ORDER_CASH_WEBHOOK_URL", label: "Reservas em dinheiro", optional: true },
-      { name: "EASYTRANSFER_LEAD_WEBHOOK_URL", label: "Leads", optional: true },
-      { name: "EASYTRANSFER_PEDIDO_WEBHOOK_URL", label: "Pedidos", optional: true },
-    ],
-    webhook: false,
-    noCheck: true,
-    docs: "https://docs.n8n.io",
-  },
 ];
 
 export function vendorOf(key: VendorKey): IntegrationVendor {
@@ -350,7 +328,7 @@ export function missingEnv(vendor: IntegrationVendor): string[] {
 }
 
 /* What the panel shows on each card. */
-export type IntegrationStatus = "ligada" | "definida" | "erro" | "porConfigurar" | "porVerificar" | "parada";
+export type IntegrationStatus = "ligada" | "erro" | "porConfigurar" | "porVerificar" | "parada";
 
 export function statusOf(
   vendor: IntegrationVendor,
@@ -358,7 +336,6 @@ export function statusOf(
 ): IntegrationStatus {
   if (vendor.parked) return "parada";
   if (missingEnv(vendor).length > 0) return "porConfigurar";
-  if (vendor.noCheck) return "definida";
   if (!check) return "porVerificar";
   return check.ok ? "ligada" : "erro";
 }

@@ -204,7 +204,7 @@ export const marcarTodasLidas = mutation({
 
 /* ─── Quem cria ──────────────────────────────────────────────────────── */
 
-/* Do sendOrderPayload (pagamento confirmado) e do pagamento em dinheiro. */
+/* From newBookings.announce: a confirmed payment, a cash booking, a quote turned into bookings. */
 export const registarReserva = internalMutation({
   args: { orderId: v.id("orders"), dinheiro: v.optional(v.boolean()) },
   handler: async (ctx, { orderId, dinheiro }) => {

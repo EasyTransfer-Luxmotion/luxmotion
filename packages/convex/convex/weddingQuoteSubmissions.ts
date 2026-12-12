@@ -1,7 +1,6 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
 import { mutation } from "./functions";
-import { internal } from "./_generated/api";
 import { resolveReferral } from "./lib/referral";
 import { enfileirarLead } from "./lib/leadQueue";
 import { avisarPedido } from "./lib/avisoPedido";
@@ -33,23 +32,7 @@ export const submit = mutation({
       createdAt: Date.now(),
     });
 
-    // Confirmacao ao cliente (via API EasyTransfer -> template SendGrid Wedding)
-    await ctx.scheduler.runAfter(0, internal.webhooks.sendPedido, {
-      tipo: "wedding",
-      email: args.email,
-      nome: args.fullName,
-      dados: {
-        evento_tipo: "Casamento",
-        data_evento: args.weddingDate ?? "",
-        local_cerimonia: args.venue ?? "",
-        local_festa: args.venue ?? "",
-        num_convidados: args.guests != null ? String(args.guests) : "",
-        veiculos_estimados: args.numVehicles != null ? String(args.numVehicles) : "",
-      },
-    });
 
-    // Depois da confirmação: são todas `runAfter(0)` e correm por ordem de
-    // agendamento, portanto o email ao cliente sai primeiro.
     await enfileirarLead(ctx, "weddingQuoteSubmissions", id);
     await avisarPedido(ctx, "weddingQuoteSubmissions", id);
   },

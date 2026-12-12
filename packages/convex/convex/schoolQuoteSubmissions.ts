@@ -1,7 +1,6 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
 import { mutation } from "./functions";
-import { internal } from "./_generated/api";
 import { resolveReferral } from "./lib/referral";
 import { enfileirarLead } from "./lib/leadQueue";
 import { avisarPedido } from "./lib/avisoPedido";
@@ -33,19 +32,7 @@ export const submit = mutation({
       createdAt: Date.now(),
     });
 
-    // Confirmacao ao cliente (via API EasyTransfer -> template SendGrid School)
-    await ctx.scheduler.runAfter(0, internal.webhooks.sendPedido, {
-      tipo: "school",
-      email: args.email,
-      nome: args.name,
-      dados: {
-        escola_nome: "",
-        numero_alunos: args.children != null ? String(args.children) : "",
-      },
-    });
 
-    // Depois da confirmação: são todas `runAfter(0)` e correm por ordem de
-    // agendamento, portanto o email ao cliente sai primeiro.
     await enfileirarLead(ctx, "schoolQuoteSubmissions", id);
     await avisarPedido(ctx, "schoolQuoteSubmissions", id);
   },

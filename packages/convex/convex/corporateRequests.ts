@@ -1,7 +1,6 @@
 import { v } from "convex/values"
 import { query } from "./_generated/server"
 import { mutation } from "./functions"
-import { internal } from "./_generated/api"
 import { resolveReferral } from "./lib/referral"
 import { enfileirarLead } from "./lib/leadQueue"
 import { avisarPedido } from "./lib/avisoPedido"
@@ -44,16 +43,7 @@ export const submit = mutation({
       createdAt: Date.now(),
     })
 
-    // Confirmacao ao cliente (via API EasyTransfer -> template SendGrid Corporate)
-    await ctx.scheduler.runAfter(0, internal.webhooks.sendPedido, {
-      tipo: "corporate",
-      email: args.email,
-      nome: args.fullName,
-      dados: {},
-    })
 
-    // Depois da confirmação: são todas `runAfter(0)` e correm por ordem de
-    // agendamento, portanto o email ao cliente sai primeiro.
     await enfileirarLead(ctx, "corporateRequests", id)
     await avisarPedido(ctx, "corporateRequests", id)
 

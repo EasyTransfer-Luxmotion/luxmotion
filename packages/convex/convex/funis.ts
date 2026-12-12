@@ -804,7 +804,7 @@ export const guardarEtapas = mutation({
 
 /* ─── Entrada e migração ──────────────────────────────────────────────── */
 
-/* Uma reserva paga (webhooks.sendOrderPayload). Recebe a ida ou a volta:
+/* Uma reserva paga (newBookings.announce). Recebe a ida ou a volta:
    a volta nasce depois da ida, e o cartão é da viagem. */
 export const entrarReserva = internalMutation({
   args: { orderId: v.id("orders") },
@@ -1285,7 +1285,7 @@ const vServico = v.object({
  * customer, the conditions and the links to the bookings. Converting again
  * finds the services already created (origemOrcamento) and creates nothing
  * twice. The operation is told as for a payment confirmed in the
- * back-office (webhooks.sendOrderPayload; production only).
+ * back-office (newBookings.announce).
  */
 export const converterEmReservas = mutation({
   args: { id: v.id("negocios"), servicos: v.array(vServico) },
@@ -1376,7 +1376,7 @@ export const converterEmReservas = mutation({
           });
         }
       }
-      const registoId = await ctx.db.insert("registoReservas", {
+      await ctx.db.insert("registoReservas", {
         reservaId: orderId,
         numero: orderNumber,
         accao: "estado",
@@ -1386,10 +1386,9 @@ export const converterEmReservas = mutation({
         operacao: `orcamento-${id}-${indice}`,
         resultado: "feito",
         nota: `Criada do orçamento «${n.titulo}».${s.pago ? "" : " Por pagar."}`,
-        aviso: { estado: "agendado", tentativas: 0, em: agora },
         em: agora,
       });
-      await ctx.scheduler.runAfter(0, internal.webhooks.sendOrderPayload, { orderId, aviso: registoId });
+      await ctx.scheduler.runAfter(0, internal.newBookings.announce, { orderId });
     }
 
     /* The card follows: won, with the bookings linked. */
