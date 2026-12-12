@@ -28,8 +28,11 @@ function apiKey(): string {
  * conta antes de ligar a automação: um id errado devolve 404 com a mensagem da
  * própria OpenAI, que é propagada.
  */
+/* gpt-5 left the account's catalogue (2026-12): a deployment without the
+   variable failed every translation with a 404. */
+export const DEFAULT_TEXT_MODEL = "gpt-5.1";
 export function textModel(): string {
-  return process.env.OPENAI_TEXT_MODEL ?? "gpt-5";
+  return process.env.OPENAI_TEXT_MODEL || DEFAULT_TEXT_MODEL;
 }
 export function imageModel(): string {
   return process.env.OPENAI_IMAGE_MODEL ?? "gpt-image-2.5-sunburst";

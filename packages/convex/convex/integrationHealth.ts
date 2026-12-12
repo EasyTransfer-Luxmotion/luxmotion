@@ -8,6 +8,7 @@ import { checkInstagramFeed } from "./instagram";
 import { FEATURABLE_DEFAULT_WIDGET } from "./googleReviews";
 import { checkConnection as checkMoloni } from "./lib/moloni";
 import { checkConnection as checkMoloniOn } from "./lib/moloniOn";
+import { DEFAULT_TEXT_MODEL } from "./lib/openai";
 import { isVendorKey, missingEnv, VENDORS, type IntegrationVendor, type VendorKey } from "./lib/integrations";
 
 /*
@@ -182,7 +183,7 @@ const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
     if (!r.ok) return refused("A OpenAI", r);
     const j = (await r.json().catch(() => null)) as { data?: { id: string }[] } | null;
     const ids = new Set((j?.data ?? []).map((m) => m.id));
-    const model = env("OPENAI_TEXT_MODEL") || "gpt-5";
+    const model = env("OPENAI_TEXT_MODEL") || DEFAULT_TEXT_MODEL;
     if (ids.size && !ids.has(model)) return { ok: false, detail: `Ligada, mas a conta não tem o modelo de texto «${model}» (OPENAI_TEXT_MODEL).` };
     return { ok: true, detail: `Ligada; modelo de texto «${model}».` };
   },

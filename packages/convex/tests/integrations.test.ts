@@ -233,7 +233,7 @@ describe("panel and health checks", () => {
   test("the production vendors: each check reads without writing, and says what refused", async () => {
     const cases: { vendor: string; env: Record<string, string>; ok: unknown; detail: string; host: string }[] = [
       { vendor: "stripe", env: { STRIPE_SECRET_KEY: "sk_test_1", STRIPE_WEBHOOK_SECRET: "whsec_1" }, ok: { object: "balance" }, detail: "Ligada (modo de teste).", host: "api.stripe.com" },
-      { vendor: "openai", env: { OPENAI_API_KEY: "sk-1" }, ok: { data: [{ id: "gpt-5" }] }, detail: "Ligada; modelo de texto «gpt-5».", host: "api.openai.com" },
+      { vendor: "openai", env: { OPENAI_API_KEY: "sk-1" }, ok: { data: [{ id: "gpt-5.1" }] }, detail: "Ligada; modelo de texto «gpt-5.1».", host: "api.openai.com" },
       { vendor: "bunny", env: { BUNNY_STORAGE_ZONE: "z", BUNNY_STORAGE_PASSWORD: "p", BUNNY_CDN_URL: "https://z.b-cdn.net" }, ok: [], detail: "Ligada à storage zone «z»; CDN em https://z.b-cdn.net.", host: "storage.bunnycdn.com" },
       { vendor: "amadeus", env: { AMADEUS_CLIENT_ID: "a", AMADEUS_CLIENT_SECRET: "b" }, ok: { access_token: "t" }, detail: "Ligada.", host: "api.amadeus.com" },
       { vendor: "featurable", env: {}, ok: { reviews: [{}, {}] }, detail: "Ligada; 2 avaliações no widget.", host: "featurable.com" },
