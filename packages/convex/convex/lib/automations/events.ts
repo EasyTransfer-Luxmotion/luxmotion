@@ -61,6 +61,9 @@ export type EventDef = {
   recipients: Recipient[];
   /* «before»: counted back from the pickup. */
   allowsBefore: boolean;
+  /* What «client» is called here: on a form it is whoever filled it in,
+     and the sheet said «Cliente (quem reservou)» to a driver applying. */
+  recipientLabels?: Partial<Record<Recipient, string>>;
   variables: VariableDef[];
 };
 
@@ -119,6 +122,7 @@ export const EVENTS: EventDef[] = [
     group: "Pedidos",
     help: "Um formulário do site: contacto, orçamento, ultra-luxo, casamento, escola ou corporate.",
     recipients: PERSON_RECIPIENTS,
+    recipientLabels: { client: "Quem fez o pedido" },
     allowsBefore: false,
     variables: PERSON_VARIABLES,
   },
@@ -128,6 +132,7 @@ export const EVENTS: EventDef[] = [
     group: "Parcerias",
     help: "O formulário da página Hotéis.",
     recipients: PERSON_RECIPIENTS,
+    recipientLabels: { client: "Quem pediu (o hotel)" },
     allowsBefore: false,
     variables: PERSON_VARIABLES,
   },
@@ -137,6 +142,7 @@ export const EVENTS: EventDef[] = [
     group: "Candidaturas",
     help: "Um motorista ou uma empresa de motoristas candidatou-se no site.",
     recipients: PERSON_RECIPIENTS,
+    recipientLabels: { client: "Quem se candidatou" },
     allowsBefore: false,
     variables: PERSON_VARIABLES,
   },
@@ -146,6 +152,7 @@ export const EVENTS: EventDef[] = [
     group: "Candidaturas",
     help: "Quando uma candidatura passa a aprovada.",
     recipients: PERSON_RECIPIENTS,
+    recipientLabels: { client: "Quem se candidatou" },
     allowsBefore: false,
     variables: PERSON_VARIABLES,
   },
@@ -168,6 +175,12 @@ export const FORM_LABELS: Record<string, string> = {
   schoolQuoteSubmissions: "Escola",
   corporateRequests: "Corporate",
 };
+
+export const recipientLabel = (e: EventDef, r: Recipient) => e.recipientLabels?.[r] ?? RECIPIENT_LABELS[r];
+
+/* Who reads the message as a customer: in their own language, so the
+   template has to have English too (an «internal» one is Portuguese only). */
+export const READS_AS_CUSTOMER: Recipient[] = ["client", "passenger"];
 
 export function eventDef(key: AutomationEvent): EventDef {
   return EVENTS.find((e) => e.key === key)!;

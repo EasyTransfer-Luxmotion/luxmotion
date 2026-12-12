@@ -347,6 +347,58 @@ describe("the safeguards", () => {
       }),
     ).rejects.toThrow(/voo/);
   });
+
+  test("a Portuguese-only template is refused for a client; filters that do not apply are dropped", async () => {
+    const internalTpl = await asAdmin().mutation(api.automations.saveTemplate, {
+      name: "Interno",
+      channel: "email",
+      audience: "internal",
+      texts: { pt: { subject: "Reserva", body: "Reserva {nome}" } },
+    });
+    const base = {
+      name: "Teste",
+      event: "booking.paid" as const,
+      channel: "email" as const,
+      templateId: internalTpl,
+      timing: { amount: 0, unit: "minutes" as const, direction: "after" as const },
+      respectQuietHours: false,
+      active: false,
+    };
+    await expect(asAdmin().mutation(api.automations.save, { ...base, recipient: "client", filters: {} })).rejects.toThrow(/interno/);
+    const id = await asAdmin().mutation(api.automations.save, { ...base, recipient: "operation", filters: { legs: "last", forms: ["contactQuotes"], pickupAirport: "yes" } });
+    expect((await t.run((ctx) => ctx.db.get(id)))!.filters).toEqual({ pickupAirport: "yes" });
+    const cancelled = await asAdmin().mutation(api.automations.save, { ...base, event: "booking.cancelled", recipient: "operation", filters: { pickupAirport: "yes" } });
+    expect((await t.run((ctx) => ctx.db.get(cancelled)))!.filters).toEqual({});
+  });
+
+  test("on a form, «client» is whoever filled it in", async () => {
+    const c = await asAdmin().query(api.automations.catalog, {});
+    expect(c.events.find((e) => e.key === "application.received")!.recipients.find((r) => r.key === "client")!.label).toBe("Quem se candidatou");
+    expect(c.events.find((e) => e.key === "booking.paid")!.recipients.find((r) => r.key === "client")!.label).toBe("Cliente (quem reservou)");
+  });
+
+  test("to the partner, only the partners' bookings: «Todas» or «Site principal» is stored as partner", async () => {
+    const tpl = await asAdmin().mutation(api.automations.saveTemplate, {
+      name: "Aviso ao hotel",
+      channel: "email",
+      audience: "external",
+      texts: { pt: { subject: "Reserva", body: "Reserva {nome}" }, en: { subject: "Booking", body: "Booking {nome}" } },
+    });
+    for (const source of [undefined, "any", "site"] as const) {
+      const id = await asAdmin().mutation(api.automations.save, {
+        name: "Aviso ao hotel",
+        event: "booking.paid",
+        recipient: "partner",
+        channel: "email",
+        templateId: tpl,
+        timing: { amount: 0, unit: "minutes", direction: "after" },
+        filters: source ? { source } : {},
+        respectQuietHours: false,
+        active: false,
+      });
+      expect((await t.run((ctx) => ctx.db.get(id)))!.filters.source).toBe("partner");
+    }
+  });
 });
 
 const driverApplication = {

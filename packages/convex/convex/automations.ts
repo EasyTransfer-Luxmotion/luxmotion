@@ -13,7 +13,7 @@ import { notificar } from "./lib/notificar";
 import { inboundAddress } from "./conversations";
 import { RESEND_DEFAULT_FROM, sendEmail } from "./lib/resend";
 import { DEFAULT_SETTINGS, emitEvent, readSettings } from "./lib/automations/engine";
-import { BOOKING_VARIABLES, eventDef, EVENTS, FORM_LABELS, isBookingEvent, PERSON_VARIABLES, RECIPIENT_LABELS } from "./lib/automations/events";
+import { BOOKING_VARIABLES, eventDef, EVENTS, FORM_LABELS, isBookingEvent, PERSON_VARIABLES, READS_AS_CUSTOMER, recipientLabel } from "./lib/automations/events";
 import { countsOf, onRunChange } from "./lib/automations/counts";
 import { lisbonClock, lisbonToEpoch } from "./lib/automations/format";
 import { checkTemplate, emptyRequired, fill, missingFor, pickText, plainForEmail, sampleValues } from "./lib/automations/render";
@@ -147,7 +147,7 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
   }
   if (!to.length) {
     const what = run.channel === "email" ? "email" : "WhatsApp";
-    return { ok: false, status: "skipped", reason: `Sem ${what} de ${RECIPIENT_LABELS[run.recipient].toLowerCase()}.` };
+    return { ok: false, status: "skipped", reason: `Sem ${what} de ${recipientLabel(eventDef(run.event), run.recipient).toLowerCase()}.` };
   }
   const text = pickText(template.texts, language);
   if (!text) return { ok: false, status: "skipped", reason: "O modelo não tem texto." };
@@ -336,7 +336,7 @@ export const catalog = query({
   handler: async (ctx) => {
     await exigirAdmin(ctx, "automacoes", "ver");
     return {
-      events: EVENTS.map((e) => ({ ...e, recipients: e.recipients.map((r) => ({ key: r, label: RECIPIENT_LABELS[r] })) })),
+      events: EVENTS.map((e) => ({ ...e, recipients: e.recipients.map((r) => ({ key: r, label: recipientLabel(e, r) })) })),
       forms: Object.entries(FORM_LABELS).map(([key, label]) => ({ key, label })),
       languages: LANGUAGES,
       variables: { booking: BOOKING_VARIABLES, person: PERSON_VARIABLES },
@@ -374,7 +374,7 @@ export const list = query({
         ...x,
         eventLabel: eventDef(x.event).label,
         group: eventDef(x.event).group,
-        recipientLabel: RECIPIENT_LABELS[x.recipient],
+        recipientLabel: recipientLabel(eventDef(x.event), x.recipient),
         templateName: templates.get(x.templateId) ?? null,
       }))
       .filter((x) => (!a.group || x.group === a.group) && (a.active === undefined || x.active === a.active))
@@ -407,7 +407,18 @@ export const options = query({
     const templates = await ctx.db.query("messageTemplates").take(1000);
     return {
       automations: automations.map((x) => ({ id: x._id, name: x.name })).sort((x, y) => x.name.localeCompare(y.name, "pt")),
-      templates: templates.map((t) => ({ id: t._id, name: t.name, channel: t.channel })).sort((x, y) => x.name.localeCompare(y.name, "pt")),
+      /* With what each one fits, so the sheet offers only those: picking one
+         that uses {voo} on a form, or a Portuguese-only one for a client,
+         was refused only on saving. */
+      templates: templates
+        .map((t) => ({
+          id: t._id,
+          name: t.name,
+          channel: t.channel,
+          audience: t.audience,
+          events: EVENTS.filter((e) => !missingFor(t.texts, e.variables).length).map((e) => e.key),
+        }))
+        .sort((x, y) => x.name.localeCompare(y.name, "pt")),
     };
   },
 });
@@ -428,7 +439,7 @@ async function checkAutomation(ctx: MutationCtx, a: { name: string; event: Doc<"
   const errors: Record<string, string> = {};
   const def = eventDef(a.event);
   if (!a.name.trim()) errors.name = "Dê um nome à automação.";
-  if (!def.recipients.includes(a.recipient)) errors.recipient = `«${def.label}» não escreve a ${RECIPIENT_LABELS[a.recipient].toLowerCase()}.`;
+  if (!def.recipients.includes(a.recipient)) errors.recipient = `«${def.label}» não escreve a ${recipientLabel(def, a.recipient).toLowerCase()}.`;
   if (a.recipient === "driver" && a.channel === "email") errors.channel = "Os motoristas só recebem por WhatsApp.";
   if (a.recipient === "partner" && a.channel === "whatsapp") errors.channel = "Os parceiros só recebem por email (o contacto da página).";
   const t = a.timing;
@@ -440,6 +451,8 @@ async function checkAutomation(ctx: MutationCtx, a: { name: string; event: Doc<"
   if (!template) errors.templateId = "Escolha um modelo.";
   else {
     if (template.channel !== a.channel) errors.templateId = `O modelo é de ${template.channel === "email" ? "email" : "WhatsApp"}, e a automação de ${a.channel === "email" ? "email" : "WhatsApp"}.`;
+    if (template.audience === "internal" && READS_AS_CUSTOMER.includes(a.recipient))
+      errors.templateId = "Este modelo é interno, só em português. Para quem viaja ou para um cliente escolha um modelo com inglês.";
     const missing = missingFor(template.texts, def.variables);
     if (missing.length) errors.templateId = `O modelo usa ${missing.map((k) => `{${k}}`).join(", ")}, que «${def.label}» não preenche.`;
   }
@@ -473,6 +486,20 @@ export const save = mutation({
     await checkAutomation(ctx, a);
     const now = Date.now();
     const filters = Object.fromEntries(Object.entries(a.filters).filter(([, x]) => x !== undefined && !(Array.isArray(x) && !x.length)));
+    /* Writing to the partner only makes sense for its own bookings: a site
+       booking has no partner, and the sheet offered «Todas» beside it. */
+    if (a.recipient === "partner") filters.source = "partner";
+    /* A filter that does not apply to the event would still hold sends
+       back, unseen in the sheet, which does not show it there. */
+    const booking = isBookingEvent(a.event);
+    const drop = [
+      ...(booking ? [] : ["source", "partnershipIds", "service", "pickupAirport", "legs"]),
+      ...(a.event === "booking.pickup" ? [] : ["legs"]),
+      ...(a.event === "booking.cancelled" || a.event === "checkout.abandoned" ? ["pickupAirport"] : []),
+      ...(a.event === "request.received" ? [] : ["forms"]),
+      ...(a.event === "application.received" || a.event === "application.approved" ? [] : ["applicationKind"]),
+    ];
+    for (const k of drop) delete (filters as Record<string, unknown>)[k];
     if (!id) {
       const newId = await ctx.db.insert("automations", {
         ...a,
@@ -715,7 +742,7 @@ async function runRow(ctx: QueryCtx, r: Doc<"automationRuns">) {
     ...r,
     automationName: a?.name ?? "(automação apagada)",
     eventLabel: eventDef(r.event).label,
-    recipientLabel: RECIPIENT_LABELS[r.recipient],
+    recipientLabel: recipientLabel(eventDef(r.event), r.recipient),
     orderNumber: order?.orderNumber ?? null,
   };
 }
