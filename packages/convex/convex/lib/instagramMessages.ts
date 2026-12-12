@@ -48,7 +48,7 @@ export function readInstagramEvent(body: unknown, accountId: string): IgItem[] {
           mid,
           igsid,
           echo: m.message.is_echo === true || sender === accountId,
-          text: str(m.message.text) ?? "",
+          text: str(m.message.text) ?? labelOf(attachments.map((a: IgAttachment) => a.type), Boolean(m.message.reply_to?.story)) ?? "",
           attachments,
           at,
         });
@@ -67,4 +67,65 @@ export function kindOfAttachment(type: string, mime?: string): "image" | "video"
   if (type === "file") return "document";
   if (type === "sticker" || type === "like_heart") return "sticker";
   return "other";
+}
+
+/* What a message without text was, in words: a story mention, a shared post
+   or reel, a reply to a story. Without it the thread showed «—». */
+export function labelOf(types: string[], storyReply = false): string | null {
+  if (types.includes("story_mention")) return "Mencionou-nos numa story";
+  if (types.some((t) => t === "share" || t === "ig_reel" || t === "reel")) return "Partilhou uma publicação";
+  if (storyReply) return "Respondeu a uma story";
+  return null;
+}
+
+/* One message as the conversations API returns it (instagram.importConversations). */
+export type GraphMessage = {
+  id: string;
+  created_time: string;
+  from?: { id?: string; username?: string };
+  message?: string;
+  is_unsupported?: boolean;
+  story?: { mention?: { link?: string }; reply_to?: { link?: string } };
+  shares?: { data?: { link?: string }[] };
+  attachments?: {
+    data?: {
+      mime_type?: string;
+      image_data?: { url?: string };
+      video_data?: { url?: string };
+      file_url?: string;
+      generic_template?: { title?: string };
+    }[];
+  };
+};
+
+export function readGraphMessage(m: GraphMessage): {
+  text: string;
+  kind: "text" | "image" | "video" | "audio" | "document" | "sticker" | "other";
+  urls: string[];
+} {
+  const files = (m.attachments?.data ?? [])
+    .map((x) => ({ url: x.image_data?.url ?? x.video_data?.url ?? x.file_url, kind: kindOfAttachment(x.image_data ? "image" : x.video_data ? "video" : "file", x.mime_type) }))
+    .filter((f): f is { url: string; kind: ReturnType<typeof kindOfAttachment> } => Boolean(f.url));
+  const story = m.story?.mention?.link || m.story?.reply_to?.link;
+  const shared = (m.shares?.data ?? []).map((x) => x.link).filter((l): l is string => Boolean(l));
+  /* A bot's card (a comment-to-DM tool): its title is what the person saw. */
+  const template = (m.attachments?.data ?? []).map((x) => x.generic_template?.title).find(Boolean);
+  const said = m.message?.trim() ?? "";
+  const label = m.story?.mention
+    ? "Mencionou-nos numa story"
+    : m.story?.reply_to
+      ? "Respondeu a uma story"
+      : shared.length
+        ? `Partilhou uma publicação: ${shared.join(" ")}`
+        : template
+          ? template
+          : m.is_unsupported
+            ? "Mensagem que o Instagram não deixa ler fora da app"
+            : "";
+  const text = said && label && m.story?.reply_to ? `${label}: ${said}` : said || label;
+  return {
+    text,
+    kind: files[0]?.kind ?? (story ? "image" : "text"),
+    urls: [...files.map((f) => f.url), ...(story ? [story] : [])],
+  };
 }

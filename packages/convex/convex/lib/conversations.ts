@@ -153,6 +153,9 @@ export type Recorded = {
   /* The thread as it was before this message (null when new): what the
      bell decides on. */
   before: Doc<"conversations"> | null;
+  /* A repeat that brought the text the first copy lacked (an Instagram
+     import run again after story mentions and shares got their words). */
+  filled?: boolean;
 };
 
 /*
@@ -171,9 +174,18 @@ export async function recordMessage(ctx: MutationCtx, m: MessageInput): Promise<
       const patch: Partial<Doc<"conversationMessages">> = {};
       if (m.by && !already.by) patch.by = m.by;
       if (m.media?.length && !already.media?.length) patch.media = m.media;
+      const filled = Boolean(m.text?.trim() && !already.text?.trim());
+      if (filled) {
+        patch.text = m.text;
+        patch.kind = m.kind;
+      }
       if (Object.keys(patch).length) await ctx.db.patch(already._id, patch);
-      const thread = await ctx.db.get(already.conversationId);
-      return { conversationId: already.conversationId, messageId: already._id, duplicate: true, created: false, contactoId: thread?.contactoId ?? null, before: thread };
+      let thread = await ctx.db.get(already.conversationId);
+      if (filled && thread && thread.lastMessageAt === already.at && !thread.preview) {
+        await ctx.db.patch(thread._id, { preview: previewOf({ kind: m.kind, text: m.text }) });
+        thread = await ctx.db.get(thread._id);
+      }
+      return { conversationId: already.conversationId, messageId: already._id, duplicate: true, created: false, contactoId: thread?.contactoId ?? null, before: thread, filled };
     }
   }
 

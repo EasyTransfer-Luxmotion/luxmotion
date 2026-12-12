@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, internalQuery, query, type ActionCtx } from "./_generated/server";
 import { bellFor, conversationSearchText, previewOf, recordMessage, updateStatus } from "./lib/conversations";
-import { kindOfAttachment, readInstagramEvent } from "./lib/instagramMessages";
+import { kindOfAttachment, readGraphMessage, readInstagramEvent, type GraphMessage } from "./lib/instagramMessages";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 
@@ -344,24 +344,95 @@ export const onEvent = internalAction({
         ...profile,
       });
       if (r.duplicate) continue;
-      const media: { file: Id<"_storage">; mime: string }[] = [];
-      for (const a of item.attachments) {
-        try {
-          const res = await fetch(a.url, { signal: AbortSignal.timeout(30_000) });
-          const blob = res.ok ? await res.blob() : null;
-          if (blob && blob.size <= MAX_MEDIA_BYTES) media.push({ file: await ctx.storage.store(blob), mime: blob.type || "application/octet-stream" });
-        } catch (e) {
-          console.warn(`[Instagram] anexo de ${item.mid} não descarregado: ${e instanceof Error ? e.message : e}`);
-        }
-      }
-      if (media.length) await ctx.runMutation(internal.conversations.attachMedia, { messageId: r.messageId, media });
+      await storeAttachments(ctx, r.messageId, item.mid, item.attachments.map((a) => a.url));
     }
+  },
+});
+
+/* The files of one message into Convex storage: Meta's links expire. */
+async function storeAttachments(ctx: ActionCtx, messageId: Id<"conversationMessages">, mid: string, urls: string[]) {
+  const media: { file: Id<"_storage">; mime: string }[] = [];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      const blob = res.ok ? await res.blob() : null;
+      if (blob && blob.size <= MAX_MEDIA_BYTES) media.push({ file: await ctx.storage.store(blob), mime: blob.type || "application/octet-stream" });
+    } catch (e) {
+      console.warn(`[Instagram] anexo de ${mid} não descarregado: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  if (media.length) await ctx.runMutation(internal.conversations.attachMedia, { messageId, media });
+}
+
+/*
+ * The account's latest Direct conversations, read from Meta into Conversas:
+ * the webhook only brings what arrives after it is subscribed. Imported
+ * threads come in read and without bells; running it again adds nothing
+ * (messages are deduplicated by their Meta id).
+ *   npx convex run instagram:importConversations '{"conversations":10}'
+ */
+export const importConversations = internalAction({
+  args: { conversations: v.optional(v.number()), messages: v.optional(v.number()) },
+  handler: async (ctx, a) => {
+    const { accountId } = credentials();
+    const { pageId, pageToken } = await pageOf();
+    const list = (await graphGet(
+      `/${pageId}/conversations`,
+      { platform: "instagram", fields: "id,participants,updated_time", limit: String(Math.min(a.conversations ?? 10, 50)) },
+      pageToken,
+    )) as { data?: { id: string; participants?: { data?: { id: string; username?: string }[] } }[] };
+    let threads = 0;
+    let added = 0;
+    let filled = 0;
+    for (const conv of list.data ?? []) {
+      const other = conv.participants?.data?.find((p) => p.id !== accountId);
+      if (!other) continue;
+      const page = (await graphGet(
+        `/${conv.id}/messages`,
+        {
+          fields: "id,created_time,from,message,is_unsupported,story,shares,attachments{mime_type,image_data,video_data,file_url,generic_template}",
+          limit: String(Math.min(a.messages ?? 25, 100)),
+        },
+        pageToken,
+      )) as { data?: GraphMessage[] };
+      const messages = (page.data ?? []).slice().reverse();
+      if (!messages.length) continue;
+      const profile = (await ctx.runQuery(internal.instagram.knows, { igsid: other.id })) ? {} : await profileOf(ctx, other.id);
+      threads++;
+      /* The profile only with the thread's first message: ingest frees a
+         photo the thread already has, and the same file passed twice would
+         delete the one in use. */
+      let first = true;
+      for (const m of messages) {
+        const read = readGraphMessage(m);
+        const r = await ctx.runMutation(internal.instagram.ingest, {
+          quiet: true,
+          mid: m.id,
+          igsid: other.id,
+          echo: m.from?.id !== other.id,
+          text: read.text,
+          kind: read.kind,
+          at: Date.parse(m.created_time) || Date.now(),
+          ...(first ? profile : {}),
+          username: other.username ?? profile.username,
+        });
+        first = false;
+        if (r.duplicate && !r.filled) continue;
+        if (r.duplicate) filled++;
+        else added++;
+        await storeAttachments(ctx, r.messageId, m.id, read.urls);
+      }
+    }
+    return { threads, added, filled };
   },
 });
 
 export const ingest = internalMutation({
   args: {
-    eventId: v.id("integrationEvents"),
+    /* None when importing old conversations (importConversations). */
+    eventId: v.optional(v.id("integrationEvents")),
+    /* An imported message: history, so no bell and the thread stays read. */
+    quiet: v.optional(v.boolean()),
     mid: v.string(),
     igsid: v.string(),
     echo: v.boolean(),
@@ -391,12 +462,15 @@ export const ingest = internalMutation({
       if (c && !c.avatar) await ctx.db.patch(c._id, { avatar: a.avatar });
       else await ctx.storage.delete(a.avatar);
     }
-    await ctx.db.patch(a.eventId, { status: r.contactoId ? "linked" : "unmatched", contactoId: r.contactoId ?? undefined });
-    if (!a.echo) {
+    if (a.eventId) await ctx.db.patch(a.eventId, { status: r.contactoId ? "linked" : "unmatched", contactoId: r.contactoId ?? undefined });
+    if (a.quiet) {
+      const c = await ctx.db.get(r.conversationId);
+      if (c?.unread) await ctx.db.patch(c._id, { unread: false, readAt: c.lastMessageAt });
+    } else if (!a.echo) {
       const c = await ctx.db.get(r.conversationId);
       await bellFor(ctx, r, { channel: "instagram", at: a.at, title: c?.name ?? (c?.username ? `@${c.username}` : "Instagram"), detail: previewOf({ kind: a.kind, text: a.text }) });
     }
-    return { conversationId: r.conversationId, messageId: r.messageId, duplicate: r.duplicate, created: r.created };
+    return { conversationId: r.conversationId, messageId: r.messageId, duplicate: r.duplicate, created: r.created, filled: r.filled ?? false };
   },
 });
 

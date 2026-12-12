@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { stripQuoted } from "../convex/lib/quotedText";
+import { readGraphMessage, readInstagramEvent } from "../convex/lib/instagramMessages";
 import { verifyMeta } from "../convex/lib/webhookSignatures";
 import { makeTest } from "./convex";
 
@@ -112,6 +113,62 @@ describe("Instagram Direct", () => {
     const bell = await t.run((ctx) => ctx.db.query("notificacoes").collect());
     expect(bell).toHaveLength(1);
     expect(bell[0]).toMatchObject({ tipo: "mensagem", titulo: "Instagram · Ana Costa", href: `/conversas?conversa=${list.rows[0]!.id}` });
+  });
+
+  test("importing the latest conversations: oldest first, ours as out, read, no bell, nothing twice", async () => {
+    graph();
+    const inner = globalThis.fetch as unknown as (input: URL | string, init?: RequestInit) => Promise<Response>;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: URL | string, init?: RequestInit) => {
+        const u = new URL(String(input));
+        if (u.pathname.endsWith(`/${PAGE}/conversations`))
+          return Response.json({ data: [{ id: "t_1", participants: { data: [{ id: "IGSID-1", username: "ana.costa" }, { id: ACCOUNT, username: "luxmotion.tours" }] } }] });
+        if (u.pathname.endsWith("/t_1/messages"))
+          return Response.json({
+            data: [
+              { id: "mid.b", created_time: "2026-12-01T10:05:00+0000", from: { id: ACCOUNT, username: "luxmotion.tours" }, message: "Claro, para quantas pessoas?" },
+              { id: "mid.a", created_time: "2026-12-01T10:00:00+0000", from: { id: "IGSID-1", username: "ana.costa" }, message: "Têm transfer do aeroporto?" },
+            ],
+          });
+        return inner(input, init);
+      }),
+    );
+    expect(await t.action(internal.instagram.importConversations, {})).toEqual({ threads: 1, added: 2, filled: 0 });
+    expect(await t.action(internal.instagram.importConversations, {})).toEqual({ threads: 1, added: 0, filled: 0 });
+    await settle();
+    const as = t.withIdentity(ident);
+    const list = await as.query(api.conversations.list, { page: 0, pageSize: 20, channel: "instagram" });
+    expect(list.rows).toHaveLength(1);
+    expect(list.rows[0]).toMatchObject({ name: "Ana Costa", username: "ana.costa", unread: false, lastDirection: "out" });
+    const { messages } = await as.query(api.conversations.messages, { id: list.rows[0]!.id });
+    expect(messages.map((m) => [m.direction, m.text])).toEqual([
+      ["in", "Têm transfer do aeroporto?"],
+      ["out", "Claro, para quantas pessoas?"],
+    ]);
+    expect(await t.run((ctx) => ctx.db.query("notificacoes").collect())).toHaveLength(0);
+  });
+
+  test("messages without text say what they were: story mention or reply, shared post, a bot's card, unsupported", () => {
+    const at = "2026-12-01T10:00:00+0000";
+    expect(readGraphMessage({ id: "1", created_time: at, story: { mention: { link: "https://cdn.example/s.jpg" } } })).toEqual({
+      text: "Mencionou-nos numa story",
+      kind: "image",
+      urls: ["https://cdn.example/s.jpg"],
+    });
+    expect(readGraphMessage({ id: "2", created_time: at, message: "Que bonito!", story: { reply_to: { link: "" } } }).text).toBe("Respondeu a uma story: Que bonito!");
+    expect(readGraphMessage({ id: "3", created_time: at, shares: { data: [{ link: "https://www.instagram.com/reel/X/" }] } }).text).toBe(
+      "Partilhou uma publicação: https://www.instagram.com/reel/X/",
+    );
+    expect(readGraphMessage({ id: "4", created_time: at, attachments: { data: [{ generic_template: { title: "Toque no botão" } }] } }).text).toBe("Toque no botão");
+    expect(readGraphMessage({ id: "5", created_time: at, is_unsupported: true }).text).toBe("Mensagem que o Instagram não deixa ler fora da app");
+    expect(readGraphMessage({ id: "6", created_time: at, message: "Olá" })).toEqual({ text: "Olá", kind: "text", urls: [] });
+    /* The webhook: a story mention arrives as an attachment with no text. */
+    const [item] = readInstagramEvent(
+      { object: "instagram", entry: [{ messaging: [{ sender: { id: "IGSID-1" }, recipient: { id: ACCOUNT }, timestamp: 1, message: { mid: "m", attachments: [{ type: "story_mention", payload: { url: "https://cdn.example/s" } }] } }] }] },
+      ACCOUNT,
+    );
+    expect(item).toMatchObject({ text: "Mencionou-nos numa story" });
   });
 
   test("a bad signature stores nothing", async () => {
