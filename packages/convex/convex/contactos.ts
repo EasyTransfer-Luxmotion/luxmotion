@@ -31,7 +31,7 @@ function semAcentos(s: string) {
 }
 
 /* O que se diz de cada cartão ligado: o funil, a etapa, se está fechado. */
-async function cartoesDe(ctx: QueryCtx, filtro: { contactoId?: Id<"contactos">; organizacaoId?: Id<"organizacoes"> }) {
+export async function cartoesDe(ctx: QueryCtx, filtro: { contactoId?: Id<"contactos">; organizacaoId?: Id<"organizacoes"> }) {
   const negs = filtro.contactoId
     ? await ctx.db.query("negocios").withIndex("by_contacto", (q) => q.eq("contactoId", filtro.contactoId)).collect()
     : await ctx.db.query("negocios").withIndex("by_organizacao", (q) => q.eq("organizacaoId", filtro.organizacaoId)).collect();
@@ -62,7 +62,7 @@ async function cartoesDe(ctx: QueryCtx, filtro: { contactoId?: Id<"contactos">; 
 
 /* As reservas de um contacto, para a ficha. O total só com «Ver valores»:
    ia sempre, e a ficha é aberta por quem só tem Contactos. */
-async function reservasDe(ctx: QueryCtx, filtro: { contactoId?: Id<"contactos">; organizacaoId?: Id<"organizacoes"> }) {
+export async function reservasDe(ctx: QueryCtx, filtro: { contactoId?: Id<"contactos">; organizacaoId?: Id<"organizacoes"> }) {
   const verValores = temCapacidade(await lerAcesso(ctx), "valores");
   const os = filtro.contactoId
     ? await ctx.db.query("orders").withIndex("by_contacto", (q) => q.eq("contactoId", filtro.contactoId)).collect()

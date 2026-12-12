@@ -15,8 +15,7 @@ import {
   threadOf,
   type Channel,
 } from "./lib/conversations";
-import { hrefOf } from "./lib/attach";
-import { openCardOf } from "./lib/crmLink";
+import { cartoesDe, reservasDe } from "./contactos";
 import { brandOf, renderEmail } from "./lib/emailTemplates";
 import { pageArgs } from "./lib/list";
 import { facts } from "./lib/orderFacts";
@@ -153,7 +152,6 @@ export const detail = query({
     const c = await ctx.db.get(id);
     if (!c) return null;
     const contact = c.contactoId ? await ctx.db.get(c.contactoId) : null;
-    const card = contact ? await openCardOf(ctx, contact._id) : null;
     const org = contact?.organizacaoId ? await ctx.db.get(contact.organizacaoId) : null;
     /* Instagram only lets a page answer within 24 h of the person's last
        message, or 7 days as a human agent; the screen says so first. */
@@ -167,12 +165,55 @@ export const detail = query({
       replyWindow,
       canReply: c.channel !== "phone",
       contact: contact
-        ? { id: contact._id, nome: contact.nome, email: contact.email ?? null, telefone: contact.telefone ?? null, organizacao: org?.nome ?? null }
+        ? {
+            id: contact._id,
+            nome: contact.nome,
+            email: contact.email ?? null,
+            telefone: contact.telefone ?? null,
+            organizacao: org?.nome ?? null,
+            funcao: contact.funcao ?? null,
+            notas: contact.notas ?? null,
+          }
         : null,
-      card: card ? { id: card._id, titulo: card.titulo, href: await hrefOf(ctx, { negocioId: card._id, contactoId: null }, "") } : null,
+      /* Who this person is to the business, beside the thread: the column
+         showed a name and an empty page. */
+      person: contact ? await personOf(ctx, contact._id, c._id) : null,
     };
   },
 });
+
+const SCREEN_OF_FUNNEL: Record<string, string> = { parcerias: "/partner-leads", medida: "/inbox", candidaturas: "/applications" };
+
+async function personOf(ctx: QueryCtx, contactoId: Id<"contactos">, thisThread: Id<"conversations">) {
+  const [cards, bookings, threads] = await Promise.all([
+    cartoesDe(ctx, { contactoId }),
+    reservasDe(ctx, { contactoId }),
+    ctx.db
+      .query("conversations")
+      .withIndex("by_contacto", (q) => q.eq("contactoId", contactoId))
+      .order("desc")
+      .take(6),
+  ]);
+  return {
+    /* Open cards first: what is being dealt with now. */
+    cards: [...cards.filter((k) => k.tipo === "aberta"), ...cards.filter((k) => k.tipo !== "aberta")].slice(0, 5).map((k) => ({
+      id: k.id,
+      titulo: k.titulo,
+      funil: k.funil,
+      etapa: k.etapa,
+      cor: k.cor,
+      aberto: k.tipo === "aberta",
+      href: `${SCREEN_OF_FUNNEL[k.chave ?? ""] ?? "/orders"}?cartao=${k.id}`,
+    })),
+    cardCount: cards.length,
+    bookings: bookings.slice(0, 5),
+    bookingCount: bookings.length,
+    threads: threads
+      .filter((t) => t._id !== thisThread)
+      .slice(0, 5)
+      .map((t) => ({ id: t._id, channel: t.channel, preview: t.preview, lastMessageAt: t.lastMessageAt, unread: t.unread })),
+  };
+}
 
 /* 50 at a time, newest first; the screen shows them oldest at the top. */
 export const messages = query({
