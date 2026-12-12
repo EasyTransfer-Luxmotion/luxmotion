@@ -163,8 +163,10 @@ const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
     );
     const scopes = r.ok ? (((await r.json().catch(() => null)) as { data?: { scopes?: string[] } } | null)?.data?.scopes ?? []) : [];
     if (!scopes.includes("instagram_manage_messages")) return { ok: true, detail: `${feed.detail} As mensagens não: o token não tem instagram_manage_messages.` };
-    if (!env("META_APP_SECRET") || !env("INSTAGRAM_WEBHOOK_VERIFY_TOKEN"))
-      return { ok: true, detail: `${feed.detail} Para as mensagens faltam o App Secret e o verify token.` };
+    /* Said «faltam o App Secret e o verify token» with only one of them missing. */
+    const missing = [!env("META_APP_SECRET") && "o App Secret", !env("INSTAGRAM_WEBHOOK_VERIFY_TOKEN") && "o verify token"].filter(Boolean);
+    if (missing.length)
+      return { ok: true, detail: `${feed.detail} Para as mensagens ${missing.length === 1 ? "falta" : "faltam"} ${missing.join(" e ")}.` };
     return { ok: true, detail: `${feed.detail} Mensagens: o token pode responder.` };
   },
 
