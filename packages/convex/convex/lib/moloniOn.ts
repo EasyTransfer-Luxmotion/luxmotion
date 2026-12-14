@@ -503,6 +503,7 @@ export const moloniOnProvider: InvoicingProvider = {
   key: "moloniOn",
   name: "Moloni ON",
   configured: moloniConfigured,
+  prepare: async () => {},
   checkConnection,
   /* Moloni ON does not email on closing: invoicing.email sends it after. */
   issueInvoiceReceipt: (input) => issueInvoiceReceipt(input),

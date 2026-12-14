@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { netOf } from "../convex/lib/invoicingShared";
-import { checkConnection, formEncode } from "../convex/lib/moloni";
+import { formEncode } from "../convex/lib/moloni";
 import { makeTest } from "./convex";
 import { decodeForm, fakeMoloniClassic, fakeMoloniOn } from "./fakeMoloni";
 
@@ -10,7 +10,7 @@ import { decodeForm, fakeMoloniClassic, fakeMoloniOn } from "./fakeMoloni";
  * The classic Moloni (lib/moloni.ts) beside Moloni ON, one at a time
  * (lib/invoicingProviders.ts): which one invoices, that each document stays
  * with the program it was issued in, and the classic API's own ways (form
- * bodies, the password grant, the email sent while closing).
+ * bodies, «Ligar ao Moloni» and its tokens, the email sent while closing).
  */
 
 const ADMIN = "recovery@example.com";
@@ -20,17 +20,12 @@ let t: ReturnType<typeof makeTest>;
 let classic: ReturnType<typeof fakeMoloniClassic>;
 let on: ReturnType<typeof fakeMoloniOn>;
 
-const CLASSIC_ENV = {
-  MOLONI_CLIENT_ID: "app",
-  MOLONI_CLIENT_SECRET: "app-secret",
-  MOLONI_USERNAME: "faturas@example.com",
-  MOLONI_PASSWORD: "segredo",
-  MOLONI_COMPANY_ID: "42",
-};
+const CLASSIC_ENV = { MOLONI_CLIENT_ID: "app", MOLONI_CLIENT_SECRET: "app-secret", CONVEX_SITE_URL: "https://example.convex.site" };
+const COMPANY = { id: 42, name: "Empresa Clássica", vat: "500000001" };
 const ON_ENV = { MOLONI_ON_API_KEY: "apik:1:secret", MOLONI_ON_COMPANY_ID: "42" };
 const setEnv = (vars: Record<string, string>) => Object.entries(vars).forEach(([k, x]) => vi.stubEnv(k, x));
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   setEnv(CLASSIC_ENV);
@@ -45,7 +40,11 @@ beforeEach(() => {
     }),
   );
   t = makeTest();
+  /* Linked as «Ligar ao Moloni» leaves it, with the access token already
+     run out: the first action refreshes it. */
+  await t.run((ctx) => ctx.db.insert("moloniAuth", { refreshToken: classic.refreshToken(), accessExpiresAt: 0, companyId: 42, companies: [COMPANY], connectedAt: 0 }));
 });
+const linkRow = () => t.run((ctx) => ctx.db.query("moloniAuth").first());
 afterEach(async () => {
   await t.finishAllScheduledFunctions(vi.runAllTimers);
   vi.useRealTimers();
@@ -153,23 +152,35 @@ describe("the classic Moloni", () => {
     ]);
   });
 
-  test("a wrong password fails at once and says what Moloni answered", async () => {
-    vi.stubEnv("MOLONI_PASSWORD", "errada");
-    vi.stubEnv("MOLONI_CLIENT_ID", "outra-app");
+  test("a link removed in Moloni fails at once, and the card asks to link again", async () => {
+    classic.revoke();
     const id = await newOrder({ n: "MC7", total: 40 });
     await pay(id);
     const [row] = await invoicesOf(id);
     expect(row).toMatchObject({ status: "failed", attempts: 1 });
-    expect(row!.error).toContain("Invalid username and password combination");
+    expect(row!.error).toContain("Ligar ao Moloni");
+    expect((await as().query(api.moloniAuth.status, {})).error).toContain("Invalid refresh token");
   });
 
-  test("without the company id, the check names the account's companies and their ids", async () => {
-    vi.stubEnv("MOLONI_COMPANY_ID", "0");
-    const r = await checkConnection();
-    expect(r.ok).toBe(false);
-    expect(r.detail).toContain("«Empresa Clássica» = 42");
-    vi.stubEnv("MOLONI_COMPANY_ID", "42");
-    expect(await checkConnection()).toMatchObject({ ok: true });
+  test("an account with several companies invoices nothing until one is chosen on the card", async () => {
+    const OTHER = { id: 77, name: "Outra Lda" };
+    await t.run(async (ctx) => ctx.db.patch((await ctx.db.query("moloniAuth").first())!._id, { companyId: undefined, companies: [COMPANY, OTHER] }));
+    expect(await as().query(api.moloniAuth.status, {})).toMatchObject({ linked: true, companyId: null, companies: [COMPANY, OTHER] });
+    await expect(as().mutation(api.invoicing.setProvider, { provider: "moloni" })).rejects.toThrow("Ligar ao Moloni");
+    const waiting = await newOrder({ n: "MC10", total: 40 });
+    await pay(waiting);
+    expect(await invoicesOf(waiting)).toEqual([]);
+
+    classic.setCompanies([{ company_id: 42, name: "Empresa Clássica", vat: "500000001" }, { company_id: 77, name: "Outra Lda", vat: "500000002" }]);
+    await t.action(internal.integrationHealth.runChecks, {});
+    const check = await t.run((ctx) => ctx.db.query("integrationChecks").collect());
+    expect(check.find((c) => c.vendor === "moloni")).toMatchObject({ ok: false, detail: expect.stringContaining("escolha a que fatura") });
+
+    await expect(as().mutation(api.moloniAuth.chooseCompany, { companyId: 99 })).rejects.toThrow("não é da conta");
+    await as().mutation(api.moloniAuth.chooseCompany, { companyId: 42 });
+    expect(await as().query(api.moloniAuth.status, {})).toMatchObject({ companyId: 42, companyName: "Empresa Clássica" });
+    await pay(await newOrder({ n: "MC11", total: 40 }));
+    expect(classic.docs.map((d) => d.our_reference)).toEqual(["MC11"]);
   });
 
   test("a field Moloni refuses waits for someone, with Moloni's words", async () => {
@@ -229,7 +240,7 @@ describe("one program at a time", () => {
     vi.stubEnv("MOLONI_ON_API_KEY", "");
     await expect(as().mutation(api.invoicing.setProvider, { provider: "moloniOn" })).rejects.toThrow("não está configurado");
     await as().mutation(api.invoicing.setProvider, { provider: "moloni" });
-    vi.stubEnv("MOLONI_PASSWORD", "");
+    await as().mutation(api.moloniAuth.disconnect, {});
     setEnv(ON_ENV);
     const id = await newOrder({ n: "AB3", total: 80 });
     await pay(id);
@@ -253,5 +264,70 @@ describe("form bodies", () => {
     const body = formEncode({ company_id: 42, products: [{ product_id: 1, taxes: [{ tax_id: 206, cumulative: false }] }], send_email: [], notes: "a&b" });
     expect(body.toString()).toBe("company_id=42&products%5B0%5D%5Bproduct_id%5D=1&products%5B0%5D%5Btaxes%5D%5B0%5D%5Btax_id%5D=206&products%5B0%5D%5Btaxes%5D%5B0%5D%5Bcumulative%5D=0&notes=a%26b");
     expect(decodeForm(body.toString())).toEqual({ company_id: "42", products: [{ product_id: "1", taxes: [{ tax_id: "206", cumulative: "0" }] }], notes: "a&b" });
+  });
+});
+
+describe("«Ligar ao Moloni»", () => {
+  const callback = (query: string) => t.fetch(`/integrations/moloni/callback?${query}`, { redirect: "manual" });
+
+  test("the button sends the browser to Moloni; the code that comes back becomes the link, with the only company", async () => {
+    await as().mutation(api.moloniAuth.disconnect, {});
+    const { url } = await as().mutation(api.moloniAuth.start, {});
+    expect(url).toBe(
+      "https://www.moloni.pt/ac/root/oauth/?response_type=code&client_id=app&redirect_uri=https%3A%2F%2Fexample.convex.site%2Fintegrations%2Fmoloni%2Fcallback",
+    );
+    const r = await callback("code=codigo-bom");
+    expect(r.status).toBe(302);
+    expect(r.headers.get("Location")).toMatch(/\/integracoes\?integracao=moloni$/);
+    expect(await as().query(api.moloniAuth.status, {})).toMatchObject({
+      linked: true,
+      companyId: 42,
+      companyName: "Empresa Clássica",
+      connectedBy: ADMIN,
+      error: null,
+      redirectUri: "https://example.convex.site/integrations/moloni/callback",
+    });
+    /* Nothing secret reaches the screen. */
+    expect(JSON.stringify(await as().query(api.moloniAuth.status, {}))).not.toMatch(/tok-|r-\d/);
+    await pay(await newOrder({ n: "ML1", total: 40 }));
+    expect(classic.docs.map((d) => d.our_reference)).toEqual(["ML1"]);
+  });
+
+  test("a code nobody here asked for, or asked for too long ago, links nothing", async () => {
+    await as().mutation(api.moloniAuth.disconnect, {});
+    await callback("code=codigo-bom");
+    expect(await linkRow()).toBeNull();
+
+    await as().mutation(api.moloniAuth.start, {});
+    await t.run(async (ctx) => ctx.db.patch((await ctx.db.query("moloniAuth").first())!._id, { pendingSince: Date.now() - 20 * 60_000 }));
+    await callback("code=codigo-bom");
+    expect(await as().query(api.moloniAuth.status, {})).toMatchObject({ linked: false, error: expect.stringContaining("já não é válido") });
+  });
+
+  test("a code Moloni refuses, or a refusal on Moloni's side, says so on the card", async () => {
+    await as().mutation(api.moloniAuth.start, {});
+    await callback("code=velho");
+    expect((await as().query(api.moloniAuth.status, {})).error).toBe("Invalid authorization code");
+    await as().mutation(api.moloniAuth.start, {});
+    await callback("error=access_denied");
+    expect((await as().query(api.moloniAuth.status, {})).error).toBe("O Moloni não autorizou a ligação (access_denied).");
+  });
+
+  test("renewed daily after two days, so a quiet fortnight keeps it; a refresh another action already made is reused", async () => {
+    expect(await t.action(internal.moloniAuth.keepAlive, {})).toEqual({ refreshed: true });
+    expect((await linkRow())!.refreshToken).toBe(classic.refreshToken());
+    expect(await t.action(internal.moloniAuth.keepAlive, {})).toEqual({ refreshed: false });
+
+    const before = (await linkRow())!;
+    const stale = await t.mutation(internal.moloniAuth.saveTokens, { usedRefreshToken: "outro", accessToken: "x", accessExpiresAt: 1, refreshToken: "y" });
+    expect(stale!.refreshToken).toBe(before.refreshToken);
+    expect((await linkRow())!.accessToken).toBe(before.accessToken);
+  });
+
+  test("only who edits integrations links or unlinks", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "outra@example.com");
+    await expect(as().mutation(api.moloniAuth.start, {})).rejects.toThrow();
+    await expect(as().mutation(api.moloniAuth.disconnect, {})).rejects.toThrow();
+    expect(await linkRow()).not.toBeNull();
   });
 });

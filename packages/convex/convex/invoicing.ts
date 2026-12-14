@@ -6,7 +6,7 @@ import { internalMutation, mutation } from "./functions";
 import { exigirAdmin, lerAcesso, permite, temCapacidade } from "./lib/admin";
 import { exigirAdminAccao } from "./lib/adminAccao";
 import { activeProvider, creditedOf, invoiceRootOf, isValidNif, normalizeNif, planInvoice, queueInvoice } from "./lib/invoicing";
-import { PROVIDER_KEYS, PROVIDERS, providerOf } from "./lib/invoicingProviders";
+import { PROVIDER_KEYS, PROVIDERS, providerOf, readiness } from "./lib/invoicingProviders";
 import type { InvoicingProvider, ProviderKey } from "./lib/invoicingShared";
 import { notificar } from "./lib/notificar";
 import { siteSettingsDefaults } from "./siteSettings";
@@ -76,6 +76,7 @@ export const issue = internalAction({
     const { email: to, name } = r.plan.customer;
     let doc;
     try {
+      await provider.prepare(ctx);
       doc = await provider.issueInvoiceReceipt(r.plan, to ? { email: to, name } : undefined);
     } catch (e) {
       const final = !provider.isTransient(e) || r.invoice.attempts + 1 > RETRY_MS.length;
@@ -111,6 +112,7 @@ export const email = internalAction({
     const message = `Segue em anexo ${what} da sua reserva.\n\nPlease find attached ${whatEn} for your booking.\n\nEasyTransfer Portugal`;
     const provider = providerOf(invoice.provider);
     try {
+      await provider.prepare(ctx);
       await provider.sendDocument(invoice.kind, invoice.documentId, { name, email: to }, message);
       await ctx.runMutation(internal.invoicing.recordEmail, { invoiceId, to, error: undefined });
     } catch (e) {
@@ -290,6 +292,7 @@ export const issueCredit = internalAction({
     const customer = await ctx.runQuery(internal.invoicing.customerOf, { orderId: note.orderId });
     let doc;
     try {
+      await provider.prepare(ctx);
       doc = await provider.issueCreditNote(invoice.documentId, note.reason ?? "Reserva cancelada", customer?.email ? { email: customer.email, name: customer.name } : undefined);
     } catch (e) {
       await ctx.runMutation(internal.invoicing.recordFailure, { invoiceId, error: provider.failureMessage(e), final: true });
@@ -334,6 +337,7 @@ export const pdf = action({
     if (!invoice?.documentId) throw new ConvexError("Este documento ainda não foi emitido.");
     const provider = requireConfigured(invoice.provider);
     try {
+      await provider.prepare(ctx);
       return await provider.documentPdf(invoice.kind, invoice.documentId);
     } catch (e) {
       throw new ConvexError(provider.failureMessage(e));
@@ -372,7 +376,13 @@ export const setProvider = mutation({
   handler: async (ctx, { provider }) => {
     await exigirAdmin(ctx, "integracoes", "editar");
     const chosen = PROVIDERS[provider];
-    if (!chosen.configured()) throw new ConvexError(`O ${chosen.name} não está configurado neste ambiente: faltam as variáveis.`);
+    if (!(await readiness(ctx))[provider]) {
+      throw new ConvexError(
+        provider === "moloni" && chosen.configured()
+          ? "O Moloni ainda não está ligado: carregue em «Ligar ao Moloni» e escolha a empresa."
+          : `O ${chosen.name} não está configurado neste ambiente: faltam as variáveis.`,
+      );
+    }
     const site = await ctx.db
       .query("siteSettings")
       .withIndex("by_key", (q) => q.eq("key", "global"))
@@ -399,11 +409,12 @@ export const providerChoice = query({
       .query("siteSettings")
       .withIndex("by_key", (q) => q.eq("key", "global"))
       .first();
+    const ready = await readiness(ctx);
     return {
       choice: site?.invoicingProvider ?? null,
       active: await activeProvider(ctx),
       canChoose: permite(await lerAcesso(ctx), "integracoes", "editar"),
-      providers: PROVIDER_KEYS.map((key) => ({ key, name: PROVIDERS[key].name, configured: PROVIDERS[key].configured() })),
+      providers: PROVIDER_KEYS.map((key) => ({ key, name: PROVIDERS[key].name, configured: ready[key] })),
     };
   },
 });

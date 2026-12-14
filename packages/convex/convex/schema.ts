@@ -2275,6 +2275,25 @@ export default defineSchema({
 
   /* The last health check of each integration (integrationHealth.ts): one
      row per vendor, replaced each time. */
+  /* The classic Moloni's connection (moloniAuth.ts): one row. Linked with
+     «Ligar ao Moloni» (OAuth authorization code), so no Moloni password is
+     kept anywhere; the refresh token lasts 14 days and is renewed daily. */
+  moloniAuth: defineTable({
+    accessToken: v.optional(v.string()),
+    accessExpiresAt: v.optional(v.number()),
+    refreshToken: v.optional(v.string()),
+    refreshedAt: v.optional(v.number()),
+    connectedAt: v.optional(v.number()),
+    connectedBy: v.optional(v.string()),
+    companyId: v.optional(v.number()),
+    companies: v.optional(v.array(v.object({ id: v.number(), name: v.string(), vat: v.optional(v.string()) }))),
+    /* «Ligar ao Moloni» was pressed: the callback is only taken shortly
+       after, since Moloni doesn't echo a state parameter back. */
+    pendingSince: v.optional(v.number()),
+    pendingBy: v.optional(v.string()),
+    error: v.optional(v.string()),
+  }),
+
   integrationChecks: defineTable({
     vendor: v.string(),
     ok: v.boolean(),

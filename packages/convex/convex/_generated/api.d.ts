@@ -146,6 +146,7 @@ import type * as lib_webhookSignatures from "../lib/webhookSignatures.js";
 import type * as marketingStats from "../marketingStats.js";
 import type * as migracaoBunny from "../migracaoBunny.js";
 import type * as migracaoTextoBunny from "../migracaoTextoBunny.js";
+import type * as moloniAuth from "../moloniAuth.js";
 import type * as newBookings from "../newBookings.js";
 import type * as newsletterSubscriptions from "../newsletterSubscriptions.js";
 import type * as notificacoes from "../notificacoes.js";
@@ -332,6 +333,7 @@ declare const fullApi: ApiFromModules<{
   marketingStats: typeof marketingStats;
   migracaoBunny: typeof migracaoBunny;
   migracaoTextoBunny: typeof migracaoTextoBunny;
+  moloniAuth: typeof moloniAuth;
   newBookings: typeof newBookings;
   newsletterSubscriptions: typeof newsletterSubscriptions;
   notificacoes: typeof notificacoes;

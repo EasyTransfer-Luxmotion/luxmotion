@@ -196,6 +196,28 @@ export const fetchMedia = internalAction({
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 
 /*
+ * Integrações → WhatsApp → «Código QR»: the instance's state and, while it
+ * is not linked, the QR to read on the phone. The sheet calls this every few
+ * seconds. The first connect only starts the session (state goes from
+ * "close" to "connecting" and the answer has no image); the next ones return
+ * the same QR until WhatsApp replaces it, so polling doesn't restart the
+ * pairing (checked against development's Evolution 2.3, 2026-12-14).
+ */
+export const linkPhone = action({
+  args: {},
+  handler: async (ctx): Promise<{ state: string; qr: string | null; pairingCode: string | null }> => {
+    await exigirAdminAccao(ctx, "integracoes", "editar");
+    if (!evolutionConfigured()) throw new ConvexError("Faltam as variáveis da Evolution neste ambiente.");
+    const s = await orFail(evolution<{ instance?: { state?: string } }>("/instance/connectionState/{instance}"));
+    const state = s?.instance?.state ?? "unknown";
+    if (state === "open") return { state, qr: null, pairingCode: null };
+    const c = await orFail(evolution<{ base64?: string; pairingCode?: string | null }>("/instance/connect/{instance}"));
+    const qr = typeof c?.base64 === "string" && c.base64.startsWith("data:image/") ? c.base64 : null;
+    return { state, qr, pairingCode: c?.pairingCode ?? null };
+  },
+});
+
+/*
  * Points the instance's webhook at this deployment, with the token in a
  * header (Evolution doesn't sign). Only messages, their delivery and the
  * connection: the rest (contacts, chats, presence) would be noise.

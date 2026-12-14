@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { aerodataboxRequest } from "./lib/aerodatabox";
-import { action, internalAction } from "./_generated/server";
+import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { exigirAdminAccao } from "./lib/adminAccao";
 import { signRs256Jwt } from "./lib/rsaJwt";
@@ -55,7 +55,7 @@ async function refused(vendor: string, r: Response): Promise<CheckResult> {
   return { ok: false, detail: `${vendor} respondeu ${r.status}. ${body}`.trim() };
 }
 
-const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
+const CHECKS: Partial<Record<VendorKey, (ctx: ActionCtx) => Promise<CheckResult>>> = {
   /* The Classic API: it is the one «Ligar» and the recordings use, and the
      agents it lists are who can call from the back-office. */
   async cloudtalk() {
@@ -145,8 +145,8 @@ const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
   },
 
   /* The company, and that it has a series to invoice in. */
-  async moloni() {
-    return checkMoloni();
+  async moloni(ctx) {
+    return checkMoloni(ctx);
   },
 
   async moloniOn() {
@@ -236,7 +236,7 @@ const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
     const j = (await r.json().catch(() => null)) as { instance?: { state?: string } } | null;
     const state = j?.instance?.state;
     if (state === "open") return { ok: true, detail: "Ligada; o WhatsApp está ligado." };
-    return { ok: false, detail: `O WhatsApp está desligado (estado: ${state ?? "desconhecido"}): é preciso ler o código QR outra vez na Evolution.` };
+    return { ok: false, detail: `O WhatsApp está desligado (estado: ${state ?? "desconhecido"}): carregue em «Código QR» e leia-o no telemóvel.` };
   },
 
   async resend() {
@@ -261,12 +261,12 @@ const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
   },
 };
 
-async function checkVendor(vendor: IntegrationVendor): Promise<{ vendor: VendorKey; ok: boolean; detail: string; durationMs: number } | null> {
+async function checkVendor(ctx: ActionCtx, vendor: IntegrationVendor): Promise<{ vendor: VendorKey; ok: boolean; detail: string; durationMs: number } | null> {
   const run = CHECKS[vendor.key];
   if (vendor.parked || !run || missingEnv(vendor).length > 0) return null;
   const start = Date.now();
   try {
-    const r = await run();
+    const r = await run(ctx);
     return { vendor: vendor.key, ...r, detail: r.detail.slice(0, 400), durationMs: Date.now() - start };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -275,8 +275,8 @@ async function checkVendor(vendor: IntegrationVendor): Promise<{ vendor: VendorK
   }
 }
 
-async function checkAll(only?: VendorKey) {
-  const results = await Promise.all(VENDORS.filter((x) => !only || x.key === only).map(checkVendor));
+async function checkAll(ctx: ActionCtx, only?: VendorKey) {
+  const results = await Promise.all(VENDORS.filter((x) => !only || x.key === only).map((x) => checkVendor(ctx, x)));
   return results.filter((r) => r !== null);
 }
 
@@ -284,7 +284,7 @@ async function checkAll(only?: VendorKey) {
 export const runChecks = internalAction({
   args: {},
   handler: async (ctx) => {
-    const results = await checkAll();
+    const results = await checkAll(ctx);
     await ctx.runMutation(internal.integrations.recordChecks, { results, notify: true });
     return { checked: results.length, failed: results.filter((r) => !r.ok).length };
   },
@@ -296,7 +296,7 @@ export const checkNow = action({
   handler: async (ctx, { vendor }) => {
     await exigirAdminAccao(ctx, "integracoes", "ver");
     if (vendor !== undefined && !isVendorKey(vendor)) return { checked: 0 };
-    const results = await checkAll(vendor);
+    const results = await checkAll(ctx, vendor);
     await ctx.runMutation(internal.integrations.recordChecks, { results, notify: false });
     return { checked: results.length };
   },

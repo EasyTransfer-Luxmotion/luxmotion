@@ -301,7 +301,7 @@ describe("panel and health checks", () => {
     await t.withIdentity(ident).action(api.integrationHealth.checkNow, { vendor: "evolution" });
     const row = await t.run((ctx) => ctx.db.query("integrationChecks").first());
     expect(row?.ok).toBe(false);
-    expect(row?.detail).toContain("código QR");
+    expect(row?.detail).toContain("«Código QR»");
     expect(fetchMock.mock.calls[0]![0]).toBe("https://evo.example/instance/connectionState/luxmotion");
   });
 });

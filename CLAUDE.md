@@ -393,6 +393,15 @@ entra lá e no sino por `newBookings.announce`. As variáveis
 `EASYTRANSFER_*_WEBHOOK_URL` já não se leem; apagam-se de produção com ordem.
 O `aviso` do `registoReservas` fica só como histórico.
 
+**Moloni (o clássico) liga-se por «Ligar ao Moloni»** (`moloniAuth.ts`,
+desde 2026-12-14), no cartão das Integrações: OAuth com código, sem
+palavra-passe guardada. Os tokens ficam na tabela `moloniAuth`, a empresa
+escolhe-se ao ligar, e um cron renova o refresh token (14 dias) todos os
+dias. O Moloni só aceita um «URI de Resposta» por conta de developer: ao
+ligar um ambiente, tem de apontar para `/integrations/moloni/callback` do
+Convex desse ambiente (o cartão mostra-o). `MOLONI_USERNAME` e
+`MOLONI_PASSWORD` já não se leem.
+
 **Voos no checkout: AeroDataBox** (`flights.ts`, desde 2026-12-14). A
 Amadeus fechou a API a 2026-07-17 e respondia 410 a tudo. A chave é
 `AERODATABOX_API_KEY`, e `AERODATABOX_GATEWAY` diz onde foi comprada:

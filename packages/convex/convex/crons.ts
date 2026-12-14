@@ -55,6 +55,15 @@ crons.daily(
   {},
 );
 
+// A ligação ao Moloni (moloniAuth.ts): o refresh token dura 14 dias e
+// renova-se aqui, para não cair numa quinzena sem faturas.
+crons.daily(
+  "manter o moloni ligado",
+  { hourUTC: 6, minuteUTC: 0 },
+  internal.moloniAuth.keepAlive,
+  {},
+);
+
 // Os pedidos originais dos webhooks com mais de 90 dias perdem o corpo
 // (nomes, números, texto das mensagens); a linha fica para as contagens.
 crons.daily(

@@ -885,4 +885,20 @@ http.route({
   }),
 });
 
+/* «Ligar ao Moloni»: Moloni sends the browser back here with ?code=…
+   (moloniAuth.finish checks that someone here pressed the button), and the
+   browser goes on to the Moloni card, which shows how it went. */
+http.route({
+  path: "/integrations/moloni/callback",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const u = new URL(request.url);
+    const code = u.searchParams.get("code") ?? undefined;
+    const error = u.searchParams.get("error_description") ?? u.searchParams.get("error") ?? undefined;
+    await ctx.runAction(internal.moloniAuth.finish, { code, error });
+    const admin = (process.env.ADMIN_BASE_URL ?? "https://www.easytransferportugal.com/admin").replace(/\/$/, "");
+    return new Response(null, { status: 302, headers: { Location: `${admin}/integracoes?integracao=moloni` } });
+  }),
+});
+
 export default http;

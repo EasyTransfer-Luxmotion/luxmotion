@@ -1,7 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { activeProviderKey } from "./invoicingProviders";
+import { activeProviderKey, readiness } from "./invoicingProviders";
 import type { InvoiceCustomer, InvoiceLine, ProviderKey } from "./invoicingShared";
 
 /*
@@ -41,7 +41,7 @@ export async function activeProvider(ctx: Reader): Promise<ProviderKey | null> {
     .query("siteSettings")
     .withIndex("by_key", (q) => q.eq("key", "global"))
     .first();
-  return activeProviderKey(site?.invoicingProvider);
+  return activeProviderKey(site?.invoicingProvider, await readiness(ctx));
 }
 
 /* A Portuguese NIF: nine digits and the check digit. 999999990 is the tax

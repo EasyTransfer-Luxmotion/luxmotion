@@ -1,3 +1,4 @@
+import type { QueryCtx } from "../_generated/server";
 import type { InvoicingProvider, ProviderKey } from "./invoicingShared";
 import { moloniProvider } from "./moloni";
 import { moloniOnProvider } from "./moloniOn";
@@ -21,13 +22,28 @@ export const PROVIDER_KEYS = Object.keys(PROVIDERS) as ProviderKey[];
 /* Documents from before there were two were all Moloni ON's. */
 export const providerOf = (key: ProviderKey | undefined): InvoicingProvider => PROVIDERS[key ?? "moloniOn"];
 
-/* The one in use: the choice, if it is configured here; without a choice,
-   the only one configured (Moloni ON first, as before the choice existed).
-   A choice whose variables are missing invoices nothing, rather than
-   quietly falling back to the other program. */
-export function activeProviderKey(choice: ProviderKey | undefined): ProviderKey | null {
-  if (choice) return PROVIDERS[choice].configured() ? choice : null;
-  if (moloniOnProvider.configured()) return "moloniOn";
-  if (moloniProvider.configured()) return "moloni";
+export type Readiness = Record<ProviderKey, boolean>;
+
+/* Which ones can invoice here: the variables, and for the classic Moloni
+   also its link («Ligar ao Moloni») with a company. A link Moloni stopped
+   accepting still counts: its invoices fail where someone sees them,
+   rather than paid bookings quietly getting none. */
+export async function readiness(ctx: { db: QueryCtx["db"] }): Promise<Readiness> {
+  const link = await ctx.db.query("moloniAuth").first();
+  const company = Number(process.env.MOLONI_COMPANY_ID) > 0 || !!link?.companyId;
+  return {
+    moloniOn: moloniOnProvider.configured(),
+    moloni: moloniProvider.configured() && !!link?.refreshToken && company,
+  };
+}
+
+/* The one in use: the choice, if it is ready here; without a choice, the
+   only one ready (Moloni ON first, as before the choice existed). A choice
+   that isn't ready invoices nothing, rather than quietly falling back to
+   the other program. */
+export function activeProviderKey(choice: ProviderKey | undefined, ready: Readiness): ProviderKey | null {
+  if (choice) return ready[choice] ? choice : null;
+  if (ready.moloniOn) return "moloniOn";
+  if (ready.moloni) return "moloni";
   return null;
 }

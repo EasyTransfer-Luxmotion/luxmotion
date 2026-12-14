@@ -3,11 +3,13 @@
  * lib/moloniOn.ts), for one company: the invoice-receipt when a booking is
  * paid, the credit note when it is cancelled, the PDF and the email.
  *
- * Authenticated with the OAuth password grant: the developer credentials
+ * Authenticated with Moloni's web OAuth flow, «Ligar ao Moloni» on the
+ * Integrations card (moloniAuth.ts): the developer credentials
  * (MOLONI_CLIENT_ID, MOLONI_CLIENT_SECRET, from the Moloni developer area)
- * and a Moloni user (MOLONI_USERNAME, MOLONI_PASSWORD). The access token
- * lasts an hour and is kept per server instance; when it runs out a new one
- * is asked for with the same credentials, so no refresh token is stored.
+ * and the tokens in the moloniAuth table. Every action that talks to Moloni
+ * starts with prepare(ctx), which loads them and refreshes the access token
+ * (1 hour) when it is about to run out. No Moloni password is kept: the
+ * password grant this used before needed one in every environment.
  *
  * Every call is a POST, form-encoded the way PHP's http_build_query does
  * (products[0][taxes][0][tax_id]=…), with the token in the query string.
@@ -22,6 +24,9 @@
  * document, so «Reenviar» sends the PDF through Resend.
  */
 
+import { internal } from "../_generated/api";
+import type { Doc } from "../_generated/dataModel";
+import type { ActionCtx } from "../_generated/server";
 import { sendEmail } from "./resend";
 import {
   cents,
@@ -54,15 +59,31 @@ const PRODUCT_SERVICE = 2;
 const NO_NIF = "999999990";
 const CATEGORY = "EasyTransfer";
 
-export const MOLONI_ENV = ["MOLONI_CLIENT_ID", "MOLONI_CLIENT_SECRET", "MOLONI_USERNAME", "MOLONI_PASSWORD", "MOLONI_COMPANY_ID"] as const;
+export const MOLONI_AUTHORIZE = "https://www.moloni.pt/ac/root/oauth/";
+export const MOLONI_ENV = ["MOLONI_CLIENT_ID", "MOLONI_CLIENT_SECRET"] as const;
+const NOT_LINKED = "O Moloni não está ligado neste ambiente: carregue em «Ligar ao Moloni» em Configurações → Integrações.";
+const NO_COMPANY = "A conta ligada ao Moloni tem várias empresas: escolha a que fatura no cartão do Moloni, em Configurações → Integrações.";
 
-export function moloniCompanyId(): number {
-  const n = Number(env("MOLONI_COMPANY_ID"));
-  return Number.isInteger(n) && n > 0 ? n : 0;
+/* Where Moloni sends the browser back: its «URI de Resposta» must be this. */
+export function moloniRedirectUri(): string {
+  const site = process.env.CONVEX_SITE_URL?.replace(/\/$/, "");
+  return site ? `${site}/integrations/moloni/callback` : "";
 }
 
+const envCompanyId = () => {
+  const n = Number(env("MOLONI_COMPANY_ID"));
+  return Number.isInteger(n) && n > 0 ? n : 0;
+};
+
+/* MOLONI_COMPANY_ID when set, otherwise the one chosen with the link. */
+export function moloniCompanyId(): number {
+  return envCompanyId() || session?.companyId || 0;
+}
+
+/* The variables only. Whether it is also linked is in the database:
+   moloniLinked (lib/invoicingProviders.ts) for queries, prepare() here. */
 export function moloniConfigured(): boolean {
-  return MOLONI_ENV.every((name) => !!env(name)) && moloniCompanyId() > 0;
+  return MOLONI_ENV.every((name) => !!env(name));
 }
 
 export class MoloniClassicError extends Error {
@@ -81,7 +102,7 @@ export function failureMessage(e: unknown): string {
     return m || "O Moloni não respondeu. Tente outra vez.";
   }
   if (e.status === 0) return e.body;
-  if (e.status === 401) return `O Moloni recusou a conta ou a aplicação deste ambiente: veja Configurações → Integrações. Resposta: «${e.body.slice(0, 160)}».`;
+  if (e.status === 401) return `O Moloni recusou a ligação deste ambiente: carregue em «Ligar ao Moloni» em Configurações → Integrações. Resposta: «${e.body.slice(0, 160)}».`;
   if (e.status === 429) return "O Moloni pediu para abrandar. Tente daqui a um minuto.";
   if (e.status === 422) return `O Moloni recusou: ${e.body.slice(0, 300)}`;
   return `O Moloni respondeu ${e.status}.`;
@@ -98,29 +119,88 @@ export function formEncode(value: unknown, prefix = "", out = new URLSearchParam
   return out;
 }
 
-let token: { key: string; value: string; expiresAt: number } | null = null;
-const tokenKey = () => `${env("MOLONI_CLIENT_ID")}:${env("MOLONI_USERNAME")}`;
+/* ─── The link (moloniAuth.ts) ────────────────────────────────────── */
 
-async function accessToken(): Promise<string> {
-  if (token && token.key === tokenKey() && token.expiresAt > Date.now() + 60_000) return token.value;
-  const params = new URLSearchParams({
-    grant_type: "password",
-    client_id: env("MOLONI_CLIENT_ID"),
-    client_secret: env("MOLONI_CLIENT_SECRET"),
-    username: env("MOLONI_USERNAME"),
-    password: env("MOLONI_PASSWORD"),
-  });
-  const r = await fetch(`${API}/grant/?${params}`, { signal: AbortSignal.timeout(TIMEOUT) });
+type Session = { accessToken: string; expiresAt: number; companyId: number };
+type Tokens = { accessToken: string; accessExpiresAt: number; refreshToken: string };
+/* Loaded by prepare() at the start of each action; renew is how a token
+   Moloni refused mid-action is replaced. */
+let session: Session | null = null;
+let renew: (() => Promise<Session>) | null = null;
+
+const sessionOf = (l: Doc<"moloniAuth">): Session => ({
+  accessToken: l.accessToken ?? "",
+  expiresAt: l.accessExpiresAt ?? 0,
+  companyId: envCompanyId() || l.companyId || 0,
+});
+
+async function grant(params: Record<string, string>): Promise<Tokens> {
+  const q = new URLSearchParams({ client_id: env("MOLONI_CLIENT_ID"), client_secret: env("MOLONI_CLIENT_SECRET"), ...params });
+  const r = await fetch(`${API}/grant/?${q}`, { signal: AbortSignal.timeout(TIMEOUT) });
   const text = await r.text().catch(() => "");
-  let j: { access_token?: string; expires_in?: number; error?: string; error_description?: string };
+  let j: { access_token?: string; expires_in?: number; refresh_token?: string; error?: string; error_description?: string };
   try {
     j = JSON.parse(text);
   } catch {
     throw new MoloniClassicError(r.ok ? 502 : r.status, text.slice(0, 300));
   }
-  if (!j.access_token) throw new MoloniClassicError(401, j.error_description || j.error || `HTTP ${r.status}`);
-  token = { key: tokenKey(), value: j.access_token, expiresAt: Date.now() + (j.expires_in ?? 3600) * 1000 };
-  return token.value;
+  if (!j.access_token || !j.refresh_token) throw new MoloniClassicError(401, j.error_description || j.error || `HTTP ${r.status}`);
+  return { accessToken: j.access_token, accessExpiresAt: Date.now() + (j.expires_in ?? 3600) * 1000, refreshToken: j.refresh_token };
+}
+
+/* The callback's code, with the same address the button sent. */
+export const exchangeCode = (code: string) => grant({ grant_type: "authorization_code", redirect_uri: moloniRedirectUri(), code });
+
+/* The account's companies, to pick the one that invoices. */
+export async function fetchCompanies(accessToken: string): Promise<{ id: number; name: string; vat?: string }[]> {
+  session = { accessToken, expiresAt: Date.now() + 3_000_000, companyId: 0 };
+  renew = null;
+  const all = asList(await call<{ company_id: number; name?: string; vat?: string }[]>("companies/getAll", {}, "Empresas"));
+  return all.map((c) => ({ id: Number(c.company_id), name: c.name ?? "sem nome", ...(c.vat ? { vat: String(c.vat) } : {}) }));
+}
+
+/* A new pair from the refresh token. When it is refused because another
+   action has just refreshed (each refresh replaces the refresh token), that
+   one's tokens are used; otherwise the link is marked broken on the card. */
+export async function refreshLink(ctx: ActionCtx, l: Doc<"moloniAuth">): Promise<Session> {
+  const used = l.refreshToken;
+  if (!used) throw new MoloniClassicError(0, NOT_LINKED);
+  let tokens: Tokens;
+  try {
+    tokens = await grant({ grant_type: "refresh_token", refresh_token: used });
+  } catch (e) {
+    const now = await ctx.runQuery(internal.moloniAuth.current, {});
+    if (now?.refreshToken && now.refreshToken !== used) return sessionOf(now);
+    if (e instanceof MoloniClassicError && e.status === 401) {
+      await ctx.runMutation(internal.moloniAuth.recordError, { error: `A ligação ao Moloni deixou de valer («${e.body.slice(0, 120)}»): carregue em «Ligar ao Moloni» outra vez.` });
+    }
+    throw e;
+  }
+  const saved = await ctx.runMutation(internal.moloniAuth.saveTokens, { usedRefreshToken: used, ...tokens });
+  if (!saved) throw new MoloniClassicError(0, NOT_LINKED);
+  return sessionOf(saved);
+}
+
+/* First thing in every action that talks to Moloni. */
+export async function prepare(ctx: ActionCtx, { needsCompany = true } = {}): Promise<void> {
+  session = null;
+  renew = null;
+  const l = await ctx.runQuery(internal.moloniAuth.current, {});
+  if (!l?.refreshToken) throw new MoloniClassicError(0, NOT_LINKED);
+  renew = async () => {
+    const now = await ctx.runQuery(internal.moloniAuth.current, {});
+    if (!now?.refreshToken) throw new MoloniClassicError(0, NOT_LINKED);
+    return await refreshLink(ctx, now);
+  };
+  session = l.accessToken && (l.accessExpiresAt ?? 0) > Date.now() + 10 * 60_000 ? sessionOf(l) : await refreshLink(ctx, l);
+  if (needsCompany && !session.companyId) throw new MoloniClassicError(0, NO_COMPANY);
+}
+
+async function accessToken(): Promise<string> {
+  if (session && session.expiresAt > Date.now() + 60_000) return session.accessToken;
+  if (!renew) throw new MoloniClassicError(0, NOT_LINKED);
+  session = await renew();
+  return session.accessToken;
 }
 
 type FieldError = { code?: string; description?: string };
@@ -148,8 +228,8 @@ async function call<T>(action: string, body: Record<string, unknown> = {}, what 
   if (j && typeof j === "object" && !Array.isArray(j) && "error" in j) {
     /* The token expired before the hour (revoked, another login): once
        more with a new one. */
-    if (!retried) {
-      token = null;
+    if (!retried && renew) {
+      session = null;
       return call<T>(action, body, what, true);
     }
     const e = j as { error?: string; error_description?: string };
@@ -171,22 +251,22 @@ const asList = <T>(res: T | T[] | null | undefined): T[] => (Array.isArray(res) 
 
 /* ─── Health ──────────────────────────────────────────────────────── */
 
-export async function checkConnection(): Promise<{ ok: boolean; detail: string }> {
+export async function checkConnection(ctx: ActionCtx): Promise<{ ok: boolean; detail: string }> {
   let company: { name?: string; vat?: string } | undefined;
   let all: { company_id: number; name?: string; vat?: string }[];
   try {
+    await prepare(ctx, { needsCompany: false });
     all = asList(await call<{ company_id: number; name?: string; vat?: string }[]>("companies/getAll", {}, "Empresas"));
     company = all.find((c) => Number(c.company_id) === moloniCompanyId());
   } catch (e) {
     return { ok: false, detail: failureMessage(e) };
   }
-  /* Moloni's site never shows the company id, so whoever sets this up
-     (MOLONI_COMPANY_ID=0 to start) reads the right one here. */
   if (!company) {
+    if (!moloniCompanyId()) return { ok: false, detail: all.length ? NO_COMPANY : "A conta ligada ao Moloni não tem empresas." };
     const options = all.map((c) => `«${c.name ?? "sem nome"}» = ${c.company_id}`).join("; ");
     return {
       ok: false,
-      detail: `A conta ${env("MOLONI_USERNAME")} não tem acesso à empresa ${moloniCompanyId()} (MOLONI_COMPANY_ID). ${options ? `Empresas desta conta: ${options}.` : "Esta conta não tem empresas."}`,
+      detail: `A conta ligada não tem acesso à empresa ${moloniCompanyId()} (MOLONI_COMPANY_ID). ${options ? `Empresas desta conta: ${options}.` : "Esta conta não tem empresas."}`,
     };
   }
   try {
@@ -537,6 +617,11 @@ export async function issueCreditNote(invoiceDocumentId: number, reason: string,
   return issued(doc, emailTo);
 }
 
+/* Moloni's own WooCommerce plugin sends a fixed address here
+   (wordpress.auto.download@moloni.pt), not the user's: with the OAuth link
+   there is no Moloni login to send. */
+const DOWNLOAD_AS = "faturacao@easytransferportugal.com";
+
 /* The PDF: Moloni gives a link for its download page, fetched here and never
    handed to the browser. Only closed documents have one. */
 export async function documentPdf(kind: DocumentKind, documentId: number): Promise<{ bytes: ArrayBuffer; filename: string }> {
@@ -544,7 +629,7 @@ export async function documentPdf(kind: DocumentKind, documentId: number): Promi
     const link = await call<{ url?: string }>("documents/getPDFLink", { document_id: documentId }, "PDF");
     const query = link?.url?.split("?")[1];
     if (!query) throw new MoloniClassicError(422, "PDF: o Moloni não deu o link do documento.");
-    const r = await fetch(`${DOWNLOADS}?action=getDownload&${query}&e=${encodeURIComponent(env("MOLONI_USERNAME"))}&t=n`, { signal: AbortSignal.timeout(TIMEOUT) });
+    const r = await fetch(`${DOWNLOADS}?action=getDownload&${query}&e=${encodeURIComponent(DOWNLOAD_AS)}&t=n`, { signal: AbortSignal.timeout(TIMEOUT) });
     const bytes = r.ok ? await r.arrayBuffer() : null;
     /* «%PDF»: until it is generated, the page answers with HTML. */
     if (bytes && bytes.byteLength > 4 && new TextDecoder().decode(bytes.slice(0, 4)) === "%PDF") {
@@ -585,6 +670,7 @@ export const moloniProvider: InvoicingProvider = {
   key: "moloni",
   name: "Moloni",
   configured: moloniConfigured,
+  prepare: (ctx) => prepare(ctx),
   checkConnection,
   issueInvoiceReceipt,
   issueCreditNote,

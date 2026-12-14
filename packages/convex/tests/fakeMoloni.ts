@@ -187,6 +187,9 @@ export function fakeMoloniClassic() {
   const calls: string[] = [];
   let grants = 0;
   let minToken = 0;
+  /* The one refresh token Moloni accepts now: each grant replaces it. */
+  let refreshToken = `r-${++tokenSeq}`;
+  let companies = [{ company_id: 42, name: "Empresa Clássica", vat: "500000001" }];
   let seq = 0;
   let refuse: { action: string; description: string } | null = null;
 
@@ -215,7 +218,7 @@ export function fakeMoloniClassic() {
   function handle(action: string, b: Record<string, any>): unknown {
     switch (action) {
       case "companies/getAll":
-        return [{ company_id: 42, name: "Empresa Clássica", vat: "500000001" }];
+        return companies;
       case "documentSets/getAll":
         return [{ document_set_id: 9, name: "A", active_by_default: 1 }];
       case "taxes/getAll":
@@ -291,12 +294,19 @@ export function fakeMoloniClassic() {
   const fetchFn = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     if (String(input).startsWith(`${CLASSIC}grant/`)) {
-      expect(url.searchParams.get("grant_type")).toBe("password");
-      if (url.searchParams.get("password") !== "segredo") {
-        return Response.json({ error: "invalid_grant", error_description: "Invalid username and password combination" }, { status: 400 });
+      expect([url.searchParams.get("client_id"), url.searchParams.get("client_secret")]).toEqual(["app", "app-secret"]);
+      const type = url.searchParams.get("grant_type");
+      if (type === "authorization_code") {
+        expect(url.searchParams.get("redirect_uri")).toBe("https://example.convex.site/integrations/moloni/callback");
+        if (url.searchParams.get("code") !== "codigo-bom") return Response.json({ error: "invalid_grant", error_description: "Invalid authorization code" }, { status: 400 });
+      } else if (type === "refresh_token") {
+        if (url.searchParams.get("refresh_token") !== refreshToken) return Response.json({ error: "invalid_grant", error_description: "Invalid refresh token" }, { status: 400 });
+      } else {
+        throw new Error(`fake Moloni: grant ${type}`);
       }
       grants++;
-      return Response.json({ access_token: `tok-${++tokenSeq}`, expires_in: 3600, token_type: "bearer", refresh_token: "r" });
+      refreshToken = `r-${++tokenSeq}`;
+      return Response.json({ access_token: `tok-${tokenSeq}`, expires_in: 3600, token_type: "bearer", scope: null, refresh_token: refreshToken });
     }
     if (String(input).startsWith(DOWNLOADS)) {
       return new Response(new TextEncoder().encode(`%PDF-1.4 documento ${url.searchParams.get("d")}`), {
@@ -327,6 +337,14 @@ export function fakeMoloniClassic() {
     resendMails,
     calls,
     grants: () => grants,
+    refreshToken: () => refreshToken,
+    /* Someone removed the authorization in Moloni. */
+    revoke: () => {
+      refreshToken = "revogado";
+    },
+    setCompanies: (list: { company_id: number; name: string; vat: string }[]) => {
+      companies = list;
+    },
     /* Every token given so far stops working (expired, another login). */
     expireTokens: () => {
       minToken = tokenSeq + 1;

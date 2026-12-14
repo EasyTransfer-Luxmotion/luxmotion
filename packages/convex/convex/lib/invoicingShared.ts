@@ -5,6 +5,8 @@
  * them behind one interface; invoicing.ts never knows which one it talks to.
  */
 
+import type { ActionCtx } from "../_generated/server";
+
 export type ProviderKey = "moloni" | "moloniOn";
 export type DocumentKind = "invoiceReceipt" | "creditNote";
 
@@ -46,8 +48,13 @@ export interface InvoicingProvider {
   key: ProviderKey;
   /* As the screens say it: «Moloni», «Moloni ON». */
   name: string;
+  /* The variables are set. The classic Moloni also needs its link
+     (moloniAuth), which only a query or an action can read. */
   configured(): boolean;
-  checkConnection(): Promise<{ ok: boolean; detail: string }>;
+  /* First thing in an action that talks to it: loads and refreshes what it
+     needs from the database (the classic Moloni's tokens). */
+  prepare(ctx: ActionCtx): Promise<void>;
+  checkConnection(ctx: ActionCtx): Promise<{ ok: boolean; detail: string }>;
   issueInvoiceReceipt(input: InvoiceInput, emailTo?: Recipient): Promise<IssuedDocument>;
   /* The whole invoice, credited. */
   issueCreditNote(invoiceDocumentId: number, reason: string, emailTo?: Recipient): Promise<IssuedDocument>;
