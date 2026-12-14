@@ -147,11 +147,7 @@ http.route({
         );
       }
 
-      // Chamar a action de lookup de voo
-      // Nota: api.flights será gerado automaticamente pelo Convex quando o código for deployado
-      // Usamos type assertion para evitar erro de TypeScript durante desenvolvimento
-      const flightsApi = api as any;
-      const result = await ctx.runAction(flightsApi.flights.lookupFlightAction, {
+      const result = await ctx.runAction(api.flights.lookupFlightAction, {
         flightNumber,
         departureDate,
       });

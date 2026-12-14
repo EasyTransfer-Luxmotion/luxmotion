@@ -61,6 +61,7 @@ import type * as leadSummaries from "../leadSummaries.js";
 import type * as lib_addons from "../lib/addons.js";
 import type * as lib_admin from "../lib/admin.js";
 import type * as lib_adminAccao from "../lib/adminAccao.js";
+import type * as lib_aerodatabox from "../lib/aerodatabox.js";
 import type * as lib_aeroportos from "../lib/aeroportos.js";
 import type * as lib_attach from "../lib/attach.js";
 import type * as lib_automations_counts from "../lib/automations/counts.js";
@@ -246,6 +247,7 @@ declare const fullApi: ApiFromModules<{
   "lib/addons": typeof lib_addons;
   "lib/admin": typeof lib_admin;
   "lib/adminAccao": typeof lib_adminAccao;
+  "lib/aerodatabox": typeof lib_aerodatabox;
   "lib/aeroportos": typeof lib_aeroportos;
   "lib/attach": typeof lib_attach;
   "lib/automations/counts": typeof lib_automations_counts;

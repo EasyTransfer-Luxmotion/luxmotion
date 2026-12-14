@@ -231,7 +231,7 @@ describe("panel and health checks", () => {
       { vendor: "stripe", env: { STRIPE_SECRET_KEY: "sk_test_1", STRIPE_WEBHOOK_SECRET: "whsec_1" }, ok: { object: "balance" }, detail: "Ligada (modo de teste).", host: "api.stripe.com" },
       { vendor: "openai", env: { OPENAI_API_KEY: "sk-1" }, ok: { data: [{ id: "gpt-5.1" }] }, detail: "Ligada; modelo de texto «gpt-5.1».", host: "api.openai.com" },
       { vendor: "bunny", env: { BUNNY_STORAGE_ZONE: "z", BUNNY_STORAGE_PASSWORD: "p", BUNNY_CDN_URL: "https://z.b-cdn.net" }, ok: [], detail: "Ligada à storage zone «z»; CDN em https://z.b-cdn.net.", host: "storage.bunnycdn.com" },
-      { vendor: "amadeus", env: { AMADEUS_CLIENT_ID: "a", AMADEUS_CLIENT_SECRET: "b" }, ok: { access_token: "t" }, detail: "Ligada.", host: "api.amadeus.com" },
+      { vendor: "aerodatabox", env: { AERODATABOX_API_KEY: "k" }, ok: { shortName: "Lisbon" }, detail: "Ligada; responde (Lisbon).", host: "api.aerodatabox.com" },
       { vendor: "featurable", env: {}, ok: { reviews: [{}, {}] }, detail: "Ligada; 2 avaliações no widget.", host: "featurable.com" },
       { vendor: "googleMaps", env: { GOOGLE_MAPS_API_KEY: "k" }, ok: { status: "OK", results: [{}] }, detail: "Ligada; a geocodificação responde.", host: "maps.googleapis.com" },
     ];
@@ -242,7 +242,7 @@ describe("panel and health checks", () => {
         "fetch",
         vi.fn(async (input: URL | string, init?: RequestInit) => {
           hosts.push(new URL(String(input)).host);
-          expect(init?.method ?? "GET").toBe(c.vendor === "amadeus" ? "POST" : "GET");
+          expect(init?.method ?? "GET").toBe("GET");
           return Response.json(c.ok);
         }),
       );

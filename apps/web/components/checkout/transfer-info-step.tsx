@@ -521,7 +521,7 @@ export function TransferInfoStep({ onContinue }: TransferInfoStepProps) {
 
     // A confirmação do voo é um extra de conveniência (como na Welcome Pickups):
     // se encontrarmos, preenchemos companhia + hora de chegada; se NÃO
-    // encontrarmos, ou se a API/Amadeus falhar, guardamos à mesma o número de
+    // encontrarmos, ou se a pesquisa do voo falhar, guardamos à mesma o número de
     // voo e deixamos a reserva seguir. Nunca mostramos erros técnicos ao
     // cliente nem bloqueamos o checkout.
     try {
@@ -628,7 +628,7 @@ export function TransferInfoStep({ onContinue }: TransferInfoStepProps) {
     // NÃO bloqueamos a continuação quando o voo não foi confirmado. O número de
     // voo é opcional e é guardado tal como foi escrito; a equipa confirma os
     // detalhes (a submissão já usa "Unknown" como fallback da companhia).
-    // Bloquear aqui prendia clientes com voos válidos que a Amadeus não conhece
+    // Bloquear aqui prendia clientes com voos válidos que a API de voos não conhece
     // — exatamente o problema reportado. (comportamento à Welcome Pickups)
     setIsSubmitting(true)
     try {

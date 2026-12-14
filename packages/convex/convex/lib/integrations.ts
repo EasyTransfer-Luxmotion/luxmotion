@@ -62,7 +62,7 @@ export const VENDOR_KEYS = [
   "stripe",
   "openai",
   "bunny",
-  "amadeus",
+  "aerodatabox",
   "featurable",
   "googleMaps",
 ] as const;
@@ -282,18 +282,18 @@ export const VENDORS: readonly IntegrationVendor[] = [
     docs: "https://docs.bunny.net/reference/storage-api",
   },
   {
-    key: "amadeus",
+    key: "aerodatabox",
     area: "site",
-    name: "Amadeus",
+    name: "AeroDataBox",
     purpose: "Dados dos voos no checkout.",
     where: ["Checkout: o voo de chegada (companhia e horário)"],
-    notes: [],
+    notes: ["Substituiu a Amadeus, que fechou a API a 2026-07-17.", "Cada voo pesquisado gasta 2 unidades do plano.", "Só os planos pagos permitem uso comercial: o checkout é uso comercial.", "Sem resposta, o checkout guarda o número do voo e segue."],
     env: [
-      { name: "AMADEUS_CLIENT_ID", label: "Client id" },
-      { name: "AMADEUS_CLIENT_SECRET", label: "Client secret" },
+      { name: "AERODATABOX_API_KEY", label: "Chave da API" },
+      { name: "AERODATABOX_GATEWAY", label: "direct (aerodatabox.com) ou rapidapi", optional: true },
     ],
     webhook: false,
-    docs: "https://developers.amadeus.com",
+    docs: "https://doc.aerodatabox.com",
   },
   {
     key: "featurable",

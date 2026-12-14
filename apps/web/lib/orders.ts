@@ -228,17 +228,6 @@ export function useLookupFlight() {
 }
 
 /**
- * Hook para buscar nome da companhia aérea
- * @param code - Código IATA ou ICAO da companhia aérea (ex: "EK", "UAE")
- */
-export function useGetAirlineName(code: string | null) {
-  return useQuery(
-    api.flights.getAirlineName,
-    code ? { code } : "skip"
-  )
-}
-
-/**
  * Hook para monitorar status da ordem (substitui WebSocket)
  * @param orderId - Pode ser orderNumber (string) ou Convex _id
  */

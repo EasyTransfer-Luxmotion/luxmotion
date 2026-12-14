@@ -393,6 +393,14 @@ entra lá e no sino por `newBookings.announce`. As variáveis
 `EASYTRANSFER_*_WEBHOOK_URL` já não se leem; apagam-se de produção com ordem.
 O `aviso` do `registoReservas` fica só como histórico.
 
+**Voos no checkout: AeroDataBox** (`flights.ts`, desde 2026-12-14). A
+Amadeus fechou a API a 2026-07-17 e respondia 410 a tudo. A chave é
+`AERODATABOX_API_KEY`; `AERODATABOX_GATEWAY=rapidapi` se foi comprada na
+RapidAPI (por omissão, o acesso direto). Só os planos pagos permitem uso
+comercial. A pesquisa nunca falha para o cliente: sem resposta, guarda o
+número e segue. O campo da encomenda continua `amadeusFlightInfo` (dados
+gravados, lidos pelo site e pelo dashboard).
+
 **Stripe em development e staging**: uma sandbox para cada — "Development" e
 "Staging" — cada uma com um único webhook, para o Convex do seu ambiente.
 Cartão de teste `4242 4242 4242 4242`. As contas Stripe novas recusam

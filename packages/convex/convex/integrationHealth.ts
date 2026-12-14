@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { aerodataboxRequest } from "./lib/aerodatabox";
 import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { exigirAdminAccao } from "./lib/adminAccao";
@@ -199,14 +200,13 @@ const CHECKS: Partial<Record<VendorKey, () => Promise<CheckResult>>> = {
     return { ok: true, detail: `Ligada à storage zone «${zone}»; CDN em ${env("BUNNY_CDN_URL")}.` };
   },
 
-  async amadeus() {
-    const r = await call("https://api.amadeus.com/v1/security/oauth2/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "client_credentials", client_id: env("AMADEUS_CLIENT_ID"), client_secret: env("AMADEUS_CLIENT_SECRET") }).toString(),
-    });
-    if (!r.ok) return refused("A Amadeus", r);
-    return { ok: true, detail: "Ligada." };
+  /* An airport by code: 1 unit, a flight lookup would be 2. */
+  async aerodatabox() {
+    const { url, headers } = aerodataboxRequest("/airports/iata/LIS");
+    const r = await call(url, { headers });
+    if (!r.ok) return refused("A AeroDataBox", r);
+    const j = (await r.json().catch(() => null)) as { fullName?: string; shortName?: string } | null;
+    return { ok: true, detail: j?.shortName || j?.fullName ? `Ligada; responde (${j.shortName ?? j.fullName}).` : "Ligada." };
   },
 
   async featurable() {
