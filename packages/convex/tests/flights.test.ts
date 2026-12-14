@@ -72,6 +72,11 @@ describe("flights through AeroDataBox", () => {
     expect(calls[1]!.url.startsWith("https://aerodatabox.p.rapidapi.com/flights/number/TP1234/2026-12-21")).toBe(true);
     expect(calls[1]!.headers).toMatchObject({ "X-RapidAPI-Key": "k", "X-RapidAPI-Host": "aerodatabox.p.rapidapi.com" });
 
+    vi.stubEnv("AERODATABOX_GATEWAY", "API.Market");
+    await t.action(api.flights.lookupFlightAction, { flightNumber: "TP1234", departureDate: "2026-12-21" });
+    expect(calls[2]!.url.startsWith("https://prod.api.market/api/v1/aedbx/aerodatabox/flights/number/TP1234/2026-12-21")).toBe(true);
+    expect(calls[2]!.headers).toMatchObject({ "x-api-market-key": "k" });
+
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
     expect(await t.action(api.flights.lookupFlightAction, { flightNumber: "TP1234", departureDate: "2026-12-21" })).toBeNull();
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ message: "quota" }, { status: 429 })));

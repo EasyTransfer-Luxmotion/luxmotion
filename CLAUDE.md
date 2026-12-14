@@ -395,8 +395,9 @@ O `aviso` do `registoReservas` fica só como histórico.
 
 **Voos no checkout: AeroDataBox** (`flights.ts`, desde 2026-12-14). A
 Amadeus fechou a API a 2026-07-17 e respondia 410 a tudo. A chave é
-`AERODATABOX_API_KEY`; `AERODATABOX_GATEWAY=rapidapi` se foi comprada na
-RapidAPI (por omissão, o acesso direto). Só os planos pagos permitem uso
+`AERODATABOX_API_KEY`, e `AERODATABOX_GATEWAY` diz onde foi comprada:
+`apimarket` (a de agora), `rapidapi`, ou nada para o acesso direto. A chave
+de um não serve no outro (401 ou 403). Só os planos pagos permitem uso
 comercial. A pesquisa nunca falha para o cliente: sem resposta, guarda o
 número e segue. O campo da encomenda continua `amadeusFlightInfo` (dados
 gravados, lidos pelo site e pelo dashboard).

@@ -290,7 +290,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
     notes: ["Substituiu a Amadeus, que fechou a API a 2026-07-17.", "Cada voo pesquisado gasta 2 unidades do plano.", "Só os planos pagos permitem uso comercial: o checkout é uso comercial.", "Sem resposta, o checkout guarda o número do voo e segue."],
     env: [
       { name: "AERODATABOX_API_KEY", label: "Chave da API" },
-      { name: "AERODATABOX_GATEWAY", label: "direct (aerodatabox.com) ou rapidapi", optional: true },
+      { name: "AERODATABOX_GATEWAY", label: "direct, apimarket ou rapidapi (onde a chave foi comprada)", optional: true },
     ],
     webhook: false,
     docs: "https://doc.aerodatabox.com",
