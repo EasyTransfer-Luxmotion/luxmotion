@@ -71,3 +71,27 @@ describe("closed deals", () => {
     expect(await t.withIdentity(admin).query(api.funis.fechados, { chave: "reservas", page: 0, pageSize: 25 })).toBeNull();
   });
 });
+
+describe("the board as a list", () => {
+  test("one page at a time, newest first, past the board's 300 a column", async () => {
+    const id = await funil("medida");
+    const now = Date.now();
+    await t.run(async (ctx) => {
+      for (let i = 0; i < 320; i++) {
+        await ctx.db.insert("negocios", { funilId: id, etapaId: "a", ordem: i, titulo: `Pedido ${i}`, pessoa: { nome: `P${i}` }, origem: "contactQuotes", criadoEm: i, atualizadoEm: 0, movidoEm: 0 });
+      }
+      await ctx.db.insert("negocios", { funilId: id, etapaId: "g", ordem: 0, titulo: "Ganho recente", pessoa: { nome: "G" }, origem: "contactQuotes", criadoEm: 1000, atualizadoEm: 0, movidoEm: 0, fechadoEm: now });
+    });
+    const as = t.withIdentity(admin);
+    const first = (await as.query(api.funis.lista, { chave: "medida", page: 0, pageSize: 25 }))!;
+    expect(first.total).toBe(321);
+    expect(first.rows).toHaveLength(25);
+    expect(first.rows[0]).toMatchObject({ titulo: "Ganho recente", etapa: { id: "g", nome: "Ganho" } });
+    expect(first.rows[1]!.titulo).toBe("Pedido 319");
+    const last = (await as.query(api.funis.lista, { chave: "medida", page: first.pageCount - 1, pageSize: 25 }))!;
+    expect(last.rows.at(-1)!.titulo).toBe("Pedido 0");
+    const found = (await as.query(api.funis.lista, { chave: "medida", filters: { search: "Pedido 31" }, page: 0, pageSize: 25 }))!;
+    expect(found.total).toBeLessThan(25);
+    expect(found.rows.map((r) => r.titulo)).toEqual(expect.arrayContaining(["Pedido 319", "Pedido 31"]));
+  });
+});

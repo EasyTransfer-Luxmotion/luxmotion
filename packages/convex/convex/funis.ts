@@ -271,6 +271,80 @@ export const quadro = query({
   },
 });
 
+/* Cards read per stage for the list view. The board stops at 300 a column;
+   the list pages through them, so it reads deeper. */
+const LIST_READ = 1500;
+
+/*
+ * The board as a list (?modo=lista): the same cards and filters, newest
+ * first, one page at a time. It was the board's columns flattened into a
+ * table that scrolled, and stopped silently at 300 cards a column.
+ */
+export const lista = query({
+  args: { chave: v.string(), filters: v.optional(vBoardFilters), ...pageArgs },
+  handler: async (ctx, { chave, filters, ...page }) => {
+    if (!eChaveFunil(chave)) return null;
+    await exigirAdmin(ctx, modulosDoFunil(chave), "ver");
+    const funil = await funilPorChave(ctx, chave);
+    if (!funil) return null;
+    const acesso = await lerAcesso(ctx);
+    const f = filters ?? {};
+    const today = lisbonToday();
+    const methods = new Set<string>();
+    const sources = new Set<string>();
+    const partners = new Set<string>();
+    const zones = new Set<string>();
+    const categories = new Set<string>();
+    const owners = new Set<string>();
+    let truncated = false;
+    type Row = ReturnType<typeof cartao> & Awaited<ReturnType<typeof filtraveis>> & { etapa: { id: string; nome: string; cor: string } };
+    const rows: Row[] = [];
+    for (const etapa of funil.etapas) {
+      const read =
+        etapa.tipo === "aberta"
+          ? await ctx.db
+              .query("negocios")
+              .withIndex("by_funil_etapa", (q) => q.eq("funilId", funil._id).eq("etapaId", etapa.id))
+              .take(LIST_READ)
+          : await ctx.db
+              .query("negocios")
+              .withIndex("by_funil_etapa_fechado", (q) => q.eq("funilId", funil._id).eq("etapaId", etapa.id).gte("fechadoEm", Date.now() - FECHADOS_VISIVEIS_MS))
+              .order("desc")
+              .take(LIST_READ);
+      if (read.length === LIST_READ) truncated = true;
+      for (const n of read) {
+        if (n.arquivadoEm || !permite(acesso, moduloDoCartao(chave, n.origem))) continue;
+        const card = { ...cartao(acesso, n), ...(await filtraveis(ctx, n)) };
+        if (card.metodo) methods.add(card.metodo);
+        if (card.anuncio) sources.add(card.anuncio);
+        if (card.parceiro) partners.add(card.parceiro);
+        for (const z of card.zonas) zones.add(z);
+        for (const c of card.categorias) categories.add(c);
+        if (card.responsavel) owners.add(card.responsavel);
+        if (matchesBoardFilters(chave, f, today, card)) rows.push({ ...card, etapa: { id: etapa.id, nome: etapa.nome, cor: etapa.cor } });
+      }
+    }
+    rows.sort((a, b) => b.criadoEm - a.criadoEm);
+    const sorted = (xs: Set<string>) => [...xs].sort((a, b) => a.localeCompare(b, "pt"));
+    return {
+      ...pageOf(rows, page),
+      funilId: funil._id,
+      chave,
+      etapas: funil.etapas,
+      truncated,
+      verValores: temCapacidade(acesso, "valores"),
+      options: {
+        methods: sorted(methods),
+        sources: sorted(sources),
+        partners: sorted(partners),
+        zones: sorted(zones),
+        categories: sorted(categories),
+        owners: sorted(owners),
+      },
+    };
+  },
+});
+
 /* Closed deals read per closed stage, newest first. Quotes and partnerships
    close a few a day; past this, the period filter narrows it. */
 const CLOSED_READ = 1500;
