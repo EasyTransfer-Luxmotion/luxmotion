@@ -1,6 +1,6 @@
 import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
-import type { MutationCtx } from "../../_generated/server";
+import type { MutationCtx, QueryCtx } from "../../_generated/server";
 import { isBookingEvent } from "./events";
 import { lisbonClock, lisbonToEpoch } from "./format";
 import { bookingMatches, driverStamp, isPaid, loadBooking, loadPerson, personMatches, type Settings } from "./subjects";
@@ -79,6 +79,10 @@ export async function emitEvent(
     /* An experience bought in the transfer checkout is part of that
        booking: it has no messages of its own. */
     if (b.leg.transferOrderId) return 0;
+    /* The booking's card in the Reservas funnel: one per payment, made
+       from the outbound leg (lib/funilEntrada.ts). */
+    const card = event === "booking.stageEntered" ? await bookingCard(ctx, b.outbound._id) : null;
+    if (event === "booking.stageEntered" && !card) return 0;
     for (const a of automations) {
       if (!bookingMatches(b, a.filters)) continue;
       let anchor = now;
@@ -90,6 +94,9 @@ export async function emitEvent(
         stamp = b.when;
       } else if (event === "booking.driverAssigned") {
         stamp = driverStamp(b.leg);
+      } else if (card) {
+        if (!a.filters.stages?.includes(card.etapaId)) continue;
+        stamp = `${card.etapaId}@${card.movidoEm}`;
       }
       const dueAt = fireAtOf(anchor, a.timing);
       /* Turned on after this happened: no backlog. A pickup reminder for a
@@ -118,6 +125,14 @@ export async function emitEvent(
     queued += await queueRun(ctx, a, { subject, stamp, dueAt: fireAtOf(now, a.timing), late: false });
   }
   return queued;
+}
+
+export async function bookingCard(ctx: { db: QueryCtx["db"] }, outboundId: Id<"orders">) {
+  const card = await ctx.db
+    .query("negocios")
+    .withIndex("by_origem", (q) => q.eq("origem", "orders").eq("origemId", outboundId))
+    .first();
+  return card && !card.arquivadoEm ? card : null;
 }
 
 async function queueRun(
@@ -263,5 +278,7 @@ export async function onPersonChange(
 export async function onCardStage(ctx: MutationCtx, before: Doc<"negocios"> | null, after: Doc<"negocios"> | null) {
   if (!after || after.arquivadoEm) return;
   if (before && before.etapaId === after.etapaId) return;
-  await emitEvent(ctx, "card.stageEntered", { table: "negocios", id: after._id });
+  /* A booking's card speaks of the booking: its trip, its service. */
+  if (after.origem === "orders" && after.origemId) await emitEvent(ctx, "booking.stageEntered", { table: "orders", id: after.origemId });
+  else await emitEvent(ctx, "card.stageEntered", { table: "negocios", id: after._id });
 }

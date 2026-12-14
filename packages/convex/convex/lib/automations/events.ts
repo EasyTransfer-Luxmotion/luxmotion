@@ -100,6 +100,15 @@ export const EVENTS: EventDef[] = [
     variables: BOOKING_VARIABLES,
   },
   {
+    key: "booking.stageEntered",
+    label: "Reserva entra numa etapa",
+    group: "Viagem",
+    help: "Quando o cartão da reserva passa, no funil Reservas, para uma das etapas escolhidas (motorista atribuído, concluída…). Transfers, tours, eventos e experiências: escolha em «Que serviço». Se a reserva sair dessa etapa antes de a mensagem sair, não sai.",
+    recipients: BOOKING_RECIPIENTS,
+    allowsBefore: false,
+    variables: BOOKING_VARIABLES,
+  },
+  {
     key: "booking.pickup",
     label: "Recolha",
     group: "Viagem",
@@ -234,4 +243,9 @@ export function eventDef(key: AutomationEvent): EventDef {
 }
 
 export const isBookingEvent = (e: AutomationEvent) =>
-  e === "booking.paid" || e === "booking.pickup" || e === "booking.driverAssigned" || e === "booking.cancelled" || e === "checkout.abandoned";
+  e === "booking.paid" ||
+  e === "booking.pickup" ||
+  e === "booking.driverAssigned" ||
+  e === "booking.stageEntered" ||
+  e === "booking.cancelled" ||
+  e === "checkout.abandoned";

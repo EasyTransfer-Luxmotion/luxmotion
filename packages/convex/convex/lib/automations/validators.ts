@@ -36,6 +36,7 @@ export const vEvent = v.union(
   v.literal("application.approved"),
   v.literal("application.rejected"),
   v.literal("card.stageEntered"),
+  v.literal("booking.stageEntered"),
 );
 export type AutomationEvent = Infer<typeof vEvent>;
 

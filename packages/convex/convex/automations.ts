@@ -12,7 +12,7 @@ import { digitsOf, evolution, evolutionConfigured, EvolutionError, failureMessag
 import { notificar } from "./lib/notificar";
 import { inboundAddress } from "./conversations";
 import { RESEND_DEFAULT_FROM, sendEmail } from "./lib/resend";
-import { DEFAULT_SETTINGS, emitEvent, readSettings } from "./lib/automations/engine";
+import { bookingCard, DEFAULT_SETTINGS, emitEvent, readSettings } from "./lib/automations/engine";
 import { BOOKING_VARIABLES, EVENT_GROUPS, eventDef, EVENTS, FORM_LABELS, isBookingEvent, PERSON_VARIABLES, READS_AS_CUSTOMER, recipientLabel, SERVICE_LABELS } from "./lib/automations/events";
 import { countsOf, onRunChange } from "./lib/automations/counts";
 import { lisbonClock, lisbonToEpoch } from "./lib/automations/format";
@@ -39,6 +39,7 @@ import {
   LANGUAGES,
   SERVICES,
   vAudience,
+  vService,
   vChannel,
   vEvent,
   vFilters,
@@ -94,7 +95,8 @@ const QUIET = (s: Settings, now: number): number | null => {
    request): the only booking message meant to go after the pickup. The
    cancellation and the abandoned checkout are not about the trip time. */
 function sentAfterTrip(run: Doc<"automationRuns">, a: Doc<"automations">): boolean {
-  if (run.event === "booking.cancelled" || run.event === "checkout.abandoned") return true;
+  /* A stage says itself when it is: «Concluída» is after the trip. */
+  if (run.event === "booking.cancelled" || run.event === "checkout.abandoned" || run.event === "booking.stageEntered") return true;
   return run.event === "booking.pickup" && a.timing.direction === "after" && a.timing.amount > 0;
 }
 
@@ -137,6 +139,10 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
       return { ok: false, status: "skipped", reason: "A recolha já tinha passado quando a mensagem ia sair." };
     }
     if (run.event === "booking.driverAssigned" && driverStamp(leg) !== run.anchorStamp) return { ok: false, status: "cancelled", reason: "O motorista mudou." };
+    if (run.event === "booking.stageEntered") {
+      const card = await bookingCard(ctx, outbound._id);
+      if (!card || card.etapaId !== run.anchorStamp?.split("@")[0]) return { ok: false, status: "cancelled", reason: "A reserva já mudou de etapa." };
+    }
     if (run.recipient === "driver" && !leg.motorista?.trim()) return { ok: false, status: "skipped", reason: "A reserva ainda não tem motorista." };
     language = await bookingLanguage(ctx, b, run.recipient);
     values = bookingValues(b, run.recipient, language, s, now);
@@ -377,6 +383,9 @@ export const list = query({
     search: v.optional(v.string()),
     group: v.optional(vEventGroup),
     active: v.optional(v.boolean()),
+    /* The ones that write about this service: a booking rule with it
+       chosen, or with none chosen (all). */
+    service: v.optional(vService),
     ...pageArgs,
   },
   handler: async (ctx, a) => {
@@ -392,8 +401,12 @@ export const list = query({
         group: eventDef(x.event).group,
         recipientLabel: recipientLabel(eventDef(x.event), x.recipient),
         templateName: templates.get(x.templateId) ?? null,
+        /* What it acts on, for the column: null when it is not about a
+           booking (requests, applications, funnels). */
+        services: isBookingEvent(x.event) ? (x.filters.services?.length ? x.filters.services : SERVICES.slice()) : null,
       }))
       .filter((x) => (!a.group || x.group === a.group) && (a.active === undefined || x.active === a.active))
+      .filter((x) => !a.service || Boolean(x.services?.includes(a.service)))
       .filter((x) => matchesSearch(a.search, [x.name, x.eventLabel, x.recipientLabel, x.templateName]))
       .sort((x, y) => order(x.event) - order(y.event) || x.name.localeCompare(y.name, "pt"));
     const page = pageOf(rows, a);
@@ -474,9 +487,11 @@ async function checkAutomation(
   else if (t.amount * { minutes: 1, hours: 60, days: 1440 }[t.unit] > 60 * 24 * 90) errors.timing = "No máximo 90 dias.";
   if (t.direction === "before" && !def.allowsBefore) errors.timing = "Só a recolha permite «antes».";
   if (t.at && !/^([01]\d|2[0-3]):[0-5]\d$/.test(t.at)) errors.timing = "A hora tem de ser HH:MM.";
-  if (a.event === "card.stageEntered") {
-    const funnel = a.filters.funnel ? await ctx.db.query("funis").withIndex("by_chave", (q) => q.eq("chave", a.filters.funnel!)).first() : null;
-    if (!funnel) errors.filters = "Escolha o funil.";
+  if (a.event === "card.stageEntered" || a.event === "booking.stageEntered") {
+    const key = a.event === "booking.stageEntered" ? "reservas" : a.filters.funnel;
+    const funnel = key ? await ctx.db.query("funis").withIndex("by_chave", (q) => q.eq("chave", key)).first() : null;
+    if (a.event === "card.stageEntered" && key === "reservas") errors.filters = "As reservas têm o seu: «Reserva entra numa etapa», com o serviço e os dados da viagem.";
+    else if (!funnel) errors.filters = a.event === "booking.stageEntered" ? "Falta criar o funil Reservas neste ambiente." : "Escolha o funil.";
     else if (!a.filters.stages?.length) errors.filters = "Escolha pelo menos uma etapa.";
     else if (a.filters.stages.some((x) => !funnel.etapas.some((e) => e.id === x))) errors.filters = "Uma das etapas já não existe nesse funil.";
   }
@@ -533,7 +548,11 @@ export const save = mutation({
       ...(a.event === "booking.cancelled" || a.event === "checkout.abandoned" ? ["pickupAirport"] : []),
       ...(a.event === "request.received" ? [] : ["forms"]),
       ...(a.event.startsWith("application.") ? [] : ["applicationKind"]),
-      ...(a.event === "card.stageEntered" ? [] : ["funnel", "stages"]),
+      ...(a.event === "card.stageEntered" ? [] : ["funnel"]),
+      ...(a.event === "card.stageEntered" || a.event === "booking.stageEntered" ? [] : ["stages"]),
+      /* The airport and the legs are a transfer's: with only tours, events
+         or experiences chosen they would hold every message back. */
+      ...(a.filters.services?.length && !a.filters.services.includes("transfer") ? ["pickupAirport", "legs"] : []),
     ];
     for (const k of drop) delete (filters as Record<string, unknown>)[k];
     if (!id) {
