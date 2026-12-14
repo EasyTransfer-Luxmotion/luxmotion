@@ -296,6 +296,29 @@ describe("calls", () => {
   });
 });
 
+describe("linking a thread to a contact", () => {
+  test("«Desassociar» sticks: the next message from the same number doesn't link it back; linking by hand does", async () => {
+    const contactoId = await t.run((ctx) => ctx.db.insert("contactos", { nome: "Maria", telefone: "+351912345678", etiquetas: [], criadoEm: 0, atualizadoEm: 0 }));
+    const eventId = await t.run((ctx) => ctx.db.insert("integrationEvents", { vendor: "cloudtalk", externalId: "e1", type: "call.completed", receivedAt: 1, status: "received" }));
+    const call = (callId: string, startedAt: number) => ({
+      callId, direction: "entrada" as const, externalNumber: "+351 912 345 678", startedAt, endedAt: startedAt + 60_000, talkingTime: 60,
+      voicemail: false, missed: false, recorded: false, agentEmail: "op@example.com", agentName: "Op", summary: "", notes: [],
+    });
+    await t.mutation(internal.cloudtalk.saveCall, { eventId, call: call("c-1", 1_000) });
+    const as = t.withIdentity(ident);
+    const [row] = (await as.query(api.conversations.list, { page: 0, pageSize: 20, channel: "phone" })).rows;
+    expect((await as.query(api.conversations.detail, { id: row!.id }))?.contact?.id).toBe(contactoId);
+
+    await as.mutation(api.conversations.link, { id: row!.id, contactoId: null });
+    await t.mutation(internal.cloudtalk.saveCall, { eventId, call: call("c-2", 120_000) });
+    expect((await as.query(api.conversations.detail, { id: row!.id }))?.contact).toBeNull();
+
+    await as.mutation(api.conversations.link, { id: row!.id, contactoId });
+    const linked = await t.run((ctx) => ctx.db.get(row!.id));
+    expect([linked?.contactoId, linked?.contactUnlinked]).toEqual([contactoId, undefined]);
+  });
+});
+
 describe("the list", () => {
   async function seed(n: number, channel: "whatsapp" | "instagram", o: { unread?: boolean; assignedTo?: string } = {}) {
     for (let i = 0; i < n; i++) {

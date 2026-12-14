@@ -329,7 +329,9 @@ export const link = mutation({
   handler: async (ctx, { id, contactoId }) => {
     await writable(ctx, id);
     if (contactoId && !(await ctx.db.get(contactoId))) throw new ConvexError("Esse contacto já não existe.");
-    await ctx.db.patch(id, { contactoId: contactoId ?? undefined });
+    /* null is «Desassociar»: it stays unlinked even when the next message
+       comes from a number or email a contact has. */
+    await ctx.db.patch(id, { contactoId: contactoId ?? undefined, contactUnlinked: contactoId ? undefined : true });
     return null;
   },
 });

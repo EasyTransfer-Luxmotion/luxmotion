@@ -13,7 +13,7 @@ import { notificar } from "./lib/notificar";
 import { inboundAddress } from "./conversations";
 import { RESEND_DEFAULT_FROM, sendEmail } from "./lib/resend";
 import { DEFAULT_SETTINGS, emitEvent, readSettings } from "./lib/automations/engine";
-import { BOOKING_VARIABLES, eventDef, EVENTS, FORM_LABELS, isBookingEvent, PERSON_VARIABLES, READS_AS_CUSTOMER, recipientLabel } from "./lib/automations/events";
+import { BOOKING_VARIABLES, EVENT_GROUPS, eventDef, EVENTS, FORM_LABELS, isBookingEvent, PERSON_VARIABLES, READS_AS_CUSTOMER, recipientLabel, SERVICE_LABELS } from "./lib/automations/events";
 import { countsOf, onRunChange } from "./lib/automations/counts";
 import { lisbonClock, lisbonToEpoch } from "./lib/automations/format";
 import { checkTemplate, emptyRequired, fill, missingFor, pickText, plainForEmail, sampleValues } from "./lib/automations/render";
@@ -31,10 +31,13 @@ import {
   personLanguage,
   personValues,
   type Booking,
+  type Person,
   type Settings,
 } from "./lib/automations/subjects";
+import { eChaveFunil, FUNIS, type ChaveFunil } from "./lib/funis";
 import {
   LANGUAGES,
+  SERVICES,
   vAudience,
   vChannel,
   vEvent,
@@ -112,6 +115,7 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
   let values: Record<string, string>;
   let to: string[];
   let booking: Booking | null = null;
+  let person: Person | null = null;
   if (isBookingEvent(run.event)) {
     const b = await loadBooking(ctx, run.subjectId as Id<"orders">);
     booking = b;
@@ -141,8 +145,14 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
     const p = await loadPerson(ctx, run.subjectTable, run.subjectId);
     if (!p) return { ok: false, status: "cancelled", reason: "O registo já não existe." };
     if (run.event === "application.approved" && p.status !== "approved") return { ok: false, status: "cancelled", reason: "A candidatura já não está aprovada." };
+    if (run.event === "application.rejected" && p.status !== "rejected") return { ok: false, status: "cancelled", reason: "A candidatura já não está recusada." };
+    /* A follow-up for a card still waiting: it went on (or back) since. */
+    if (run.event === "card.stageEntered" && p.status !== run.anchorStamp?.split("@")[0]) {
+      return { ok: false, status: "cancelled", reason: "O cartão já mudou de etapa." };
+    }
+    person = p;
     language = personLanguage(p, run.recipient);
-    values = personValues(p, run.recipient, s);
+    values = personValues(p, run.recipient, s, language);
     to = personAddresses(p, run.recipient, run.channel, s);
   }
   if (!to.length) {
@@ -155,6 +165,7 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
      and the payment method in that one too, not German inside English. */
   if (text.lang !== language) {
     if (booking) values = bookingValues(booking, run.recipient, text.lang, s, now);
+    if (person) values = personValues(person, run.recipient, s, text.lang);
   }
   const empty = emptyRequired(`${text.subject ?? ""}\n${text.body}`, values, eventDef(run.event).variables);
   if (empty.length) {
@@ -338,6 +349,11 @@ export const catalog = query({
     return {
       events: EVENTS.map((e) => ({ ...e, recipients: e.recipients.map((r) => ({ key: r, label: recipientLabel(e, r) })) })),
       forms: Object.entries(FORM_LABELS).map(([key, label]) => ({ key, label })),
+      services: SERVICES.map((key) => ({ key, label: SERVICE_LABELS[key].pt })),
+      /* The funnels as configured here, for «Cartão entra numa etapa». */
+      funnels: (await ctx.db.query("funis").take(20))
+        .filter((f) => eChaveFunil(f.chave))
+        .map((f) => ({ key: f.chave, label: FUNIS[f.chave as ChaveFunil].titulo, stages: f.etapas.map((e) => ({ id: e.id, label: e.nome })) })),
       languages: LANGUAGES,
       variables: { booking: BOOKING_VARIABLES, person: PERSON_VARIABLES },
       live: live(),
@@ -349,7 +365,7 @@ export const catalog = query({
 
 /* ─── Automations ─────────────────────────────────────────────────────── */
 
-const vEventGroup = v.union(v.literal("Viagem"), v.literal("Pedidos"), v.literal("Parcerias"), v.literal("Candidaturas"));
+const vEventGroup = v.union(...EVENT_GROUPS.map((g) => v.literal(g)));
 
 /*
  * The rules, by page, in the catalogue's order of events. The table is the
@@ -435,7 +451,18 @@ const vAutomationInput = {
   active: v.boolean(),
 };
 
-async function checkAutomation(ctx: MutationCtx, a: { name: string; event: Doc<"automations">["event"]; recipient: Doc<"automations">["recipient"]; channel: "email" | "whatsapp"; templateId: Id<"messageTemplates">; timing: Doc<"automations">["timing"] }) {
+async function checkAutomation(
+  ctx: MutationCtx,
+  a: {
+    name: string;
+    event: Doc<"automations">["event"];
+    recipient: Doc<"automations">["recipient"];
+    channel: "email" | "whatsapp";
+    templateId: Id<"messageTemplates">;
+    timing: Doc<"automations">["timing"];
+    filters: Doc<"automations">["filters"];
+  },
+) {
   const errors: Record<string, string> = {};
   const def = eventDef(a.event);
   if (!a.name.trim()) errors.name = "Dê um nome à automação.";
@@ -447,6 +474,12 @@ async function checkAutomation(ctx: MutationCtx, a: { name: string; event: Doc<"
   else if (t.amount * { minutes: 1, hours: 60, days: 1440 }[t.unit] > 60 * 24 * 90) errors.timing = "No máximo 90 dias.";
   if (t.direction === "before" && !def.allowsBefore) errors.timing = "Só a recolha permite «antes».";
   if (t.at && !/^([01]\d|2[0-3]):[0-5]\d$/.test(t.at)) errors.timing = "A hora tem de ser HH:MM.";
+  if (a.event === "card.stageEntered") {
+    const funnel = a.filters.funnel ? await ctx.db.query("funis").withIndex("by_chave", (q) => q.eq("chave", a.filters.funnel!)).first() : null;
+    if (!funnel) errors.filters = "Escolha o funil.";
+    else if (!a.filters.stages?.length) errors.filters = "Escolha pelo menos uma etapa.";
+    else if (a.filters.stages.some((x) => !funnel.etapas.some((e) => e.id === x))) errors.filters = "Uma das etapas já não existe nesse funil.";
+  }
   const template = await ctx.db.get(a.templateId);
   if (!template) errors.templateId = "Escolha um modelo.";
   else {
@@ -492,12 +525,15 @@ export const save = mutation({
     /* A filter that does not apply to the event would still hold sends
        back, unseen in the sheet, which does not show it there. */
     const booking = isBookingEvent(a.event);
+    /* The old single «Que serviço»: written as the list now. */
+    delete (filters as Record<string, unknown>).service;
     const drop = [
-      ...(booking ? [] : ["source", "partnershipIds", "service", "pickupAirport", "legs"]),
+      ...(booking ? [] : ["source", "partnershipIds", "services", "pickupAirport", "legs"]),
       ...(a.event === "booking.pickup" ? [] : ["legs"]),
       ...(a.event === "booking.cancelled" || a.event === "checkout.abandoned" ? ["pickupAirport"] : []),
       ...(a.event === "request.received" ? [] : ["forms"]),
-      ...(a.event === "application.received" || a.event === "application.approved" ? [] : ["applicationKind"]),
+      ...(a.event.startsWith("application.") ? [] : ["applicationKind"]),
+      ...(a.event === "card.stageEntered" ? [] : ["funnel", "stages"]),
     ];
     for (const k of drop) delete (filters as Record<string, unknown>)[k];
     if (!id) {
@@ -1023,11 +1059,27 @@ export const seedDefaults = internalMutation({
       ids.set(t.key, await ctx.db.insert("messageTemplates", { ...t, updatedAt: now, updatedBy: "sistema" }));
       templatesCreated++;
     }
+    /* The old single «Que serviço» (transfer or tour, where «tour» was every
+       tour booking) becomes the list. */
+    let servicesMigrated = 0;
+    for (const x of await ctx.db.query("automations").take(1000)) {
+      const { service, ...rest } = x.filters;
+      if (service === undefined) continue;
+      const services = service === "transfer" ? ["transfer" as const] : service === "tour" ? (["tour", "event", "experience"] as const).slice() : undefined;
+      await ctx.db.patch(x._id, { filters: { ...rest, ...(services && !rest.services ? { services } : {}) } });
+      servicesMigrated++;
+    }
     for (const a of SEED_AUTOMATIONS) {
       const existing = await ctx.db
         .query("automations")
         .withIndex("by_seed", (q) => q.eq("seedKey", a.seedKey))
         .first();
+      /* The transfer messages from before there were tour ones: they spoke
+         of a pickup and a destination to whoever booked a tour. */
+      if (existing && a.filters.services && !existing.filters.services) {
+        await ctx.db.patch(existing._id, { filters: { ...existing.filters, services: a.filters.services } });
+        servicesMigrated++;
+      }
       if (existing) continue;
       const { template, ...rest } = a;
       await ctx.db.insert("automations", { ...rest, templateId: ids.get(template)!, active: false, revision: 1, updatedAt: now, updatedBy: "sistema" });
@@ -1036,6 +1088,6 @@ export const seedDefaults = internalMutation({
     if (!(await ctx.db.query("automationSettings").first())) {
       await ctx.db.insert("automationSettings", { ...DEFAULT_SETTINGS, updatedAt: now, updatedBy: "sistema" });
     }
-    return { templatesCreated, automationsCreated };
+    return { templatesCreated, automationsCreated, servicesMigrated };
   },
 });

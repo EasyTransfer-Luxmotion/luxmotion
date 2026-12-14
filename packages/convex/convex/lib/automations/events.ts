@@ -1,4 +1,4 @@
-import type { AutomationEvent, Recipient } from "./validators";
+import type { AutomationEvent, Language, Recipient, Service } from "./validators";
 
 /*
  * The catalogue of the automations hub: the events, who each one can write
@@ -40,6 +40,12 @@ export const BOOKING_VARIABLES: VariableDef[] = [
   { key: "aviso_contacto", label: "Quando o motorista vai contactar (segue a antecedência)", sample: "O seu motorista vai entrar em contacto consigo hoje. Qualquer dúvida, estamos por aqui 😊" },
   { key: "remetente", label: "Quem assina (Definições)", sample: "Carolina", required: true },
   { key: "link_avaliacao", label: "Link para avaliar (Definições)", sample: "https://g.page/r/easytransfer/review", required: true },
+  /* A tour, event or experience (the tour checkout). Empty on a transfer. */
+  { key: "servico", label: "Serviço (Transfer, Tour, Evento, Experiência)", sample: "Tour" },
+  { key: "produto", label: "Tour, evento ou experiência", sample: "Sintra e Cascais" },
+  { key: "ponto_encontro", label: "Ponto de encontro (tour ou evento)", sample: "Hotel Avenida, Av. da Liberdade 1, Lisboa" },
+  { key: "extras", label: "Extras escolhidos", sample: "Almoço (2), Fotógrafo" },
+  { key: "pedido_especial", label: "Pedido especial do cliente", sample: "Aniversário de casamento" },
 ];
 
 /* Variables about a request, a partner lead or an application. */
@@ -50,13 +56,26 @@ export const PERSON_VARIABLES: VariableDef[] = [
   { key: "telefone", label: "Telefone", sample: "+351912345678" },
   { key: "empresa", label: "Empresa ou hotel", sample: "Hotel Avenida" },
   { key: "formulario", label: "Formulário", sample: "Casamento" },
+  /* What was asked: whatever the form has (lib/automations/subjects.ts,
+     requestDetails). Empty when the form doesn't ask it. */
+  { key: "assunto", label: "Assunto ou tour pedido", sample: "Sintra e Cascais" },
+  { key: "data_pedido", label: "Data pedida", sample: "sábado, 12 de junho" },
+  { key: "pessoas", label: "Número de pessoas", sample: "40" },
+  { key: "local", label: "Local, recolha ou percurso", sample: "Quinta da Penha Longa, Sintra" },
+  { key: "mensagem", label: "Mensagem que a pessoa escreveu", sample: "Precisamos de dois carros para os noivos." },
+  /* A funnel card (card.stageEntered). */
+  { key: "valor", label: "Valor do cartão", sample: "1 250 €" },
+  { key: "etapa", label: "Etapa do cartão", sample: "A Aguardar Confirmação" },
   { key: "remetente", label: "Quem assina (Definições)", sample: "Carolina", required: true },
 ];
+
+export const EVENT_GROUPS = ["Viagem", "Pedidos", "Parcerias", "Candidaturas", "Funis"] as const;
+export type EventGroup = (typeof EVENT_GROUPS)[number];
 
 export type EventDef = {
   key: AutomationEvent;
   label: string;
-  group: "Viagem" | "Pedidos" | "Parcerias" | "Candidaturas";
+  group: EventGroup;
   help: string;
   recipients: Recipient[];
   /* «before»: counted back from the pickup. */
@@ -75,7 +94,7 @@ export const EVENTS: EventDef[] = [
     key: "booking.paid",
     label: "Reserva paga",
     group: "Viagem",
-    help: "Uma vez por reserva, quando o pagamento entra (cartão, MB WAY, dinheiro ou confirmado à mão). Para a confirmação ao cliente e o aviso ao hotel.",
+    help: "Uma vez por reserva, quando o pagamento entra (cartão, MB WAY, dinheiro ou confirmado à mão). Transfers, tours, eventos e experiências: escolha em «Que serviço». Para a confirmação ao cliente e o aviso ao hotel.",
     recipients: BOOKING_RECIPIENTS,
     allowsBefore: false,
     variables: BOOKING_VARIABLES,
@@ -84,7 +103,7 @@ export const EVENTS: EventDef[] = [
     key: "booking.pickup",
     label: "Recolha",
     group: "Viagem",
-    help: "Contado a partir da hora de recolha de cada perna (antes ou depois). Lembretes, e o pedido de avaliação depois do regresso.",
+    help: "Contado a partir da hora de recolha de cada perna, ou da hora do tour ou do evento (antes ou depois). Lembretes, e o pedido de avaliação depois.",
     recipients: BOOKING_RECIPIENTS,
     allowsBefore: true,
     variables: BOOKING_VARIABLES,
@@ -156,7 +175,35 @@ export const EVENTS: EventDef[] = [
     allowsBefore: false,
     variables: PERSON_VARIABLES,
   },
+  {
+    key: "application.rejected",
+    label: "Candidatura recusada",
+    group: "Candidaturas",
+    help: "Quando uma candidatura passa a recusada. Se voltar atrás antes de a mensagem sair, não sai.",
+    recipients: PERSON_RECIPIENTS,
+    recipientLabels: { client: "Quem se candidatou" },
+    allowsBefore: false,
+    variables: PERSON_VARIABLES,
+  },
+  {
+    key: "card.stageEntered",
+    label: "Cartão entra numa etapa",
+    group: "Funis",
+    help: "Quando um cartão de um funil passa para uma das etapas escolhidas: o orçamento enviado («A Aguardar Confirmação»), aceite («Reserva Confirmada»), uma candidatura em «Recolha de documentação». Se o cartão sair dessa etapa antes de a mensagem sair, não sai: serve para seguimentos («2 dias depois, se ainda estiver à espera»).",
+    recipients: PERSON_RECIPIENTS,
+    recipientLabels: { client: "A pessoa do cartão" },
+    allowsBefore: false,
+    variables: PERSON_VARIABLES,
+  },
 ];
+
+/* «Que serviço», as the screens say it. */
+export const SERVICE_LABELS: Record<Service, Record<Language, string>> = {
+  transfer: { pt: "Transfer", en: "Transfer", es: "Traslado", fr: "Transfert", de: "Transfer", nl: "Transfer" },
+  tour: { pt: "Tour", en: "Tour", es: "Tour", fr: "Excursion", de: "Tour", nl: "Tour" },
+  event: { pt: "Evento", en: "Event", es: "Evento", fr: "Événement", de: "Veranstaltung", nl: "Evenement" },
+  experience: { pt: "Experiência", en: "Experience", es: "Experiencia", fr: "Expérience", de: "Erlebnis", nl: "Belevenis" },
+};
 
 export const RECIPIENT_LABELS: Record<Recipient, string> = {
   client: "Cliente (quem reservou)",

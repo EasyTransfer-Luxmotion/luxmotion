@@ -34,6 +34,8 @@ export const vEvent = v.union(
   v.literal("partnerLead.received"),
   v.literal("application.received"),
   v.literal("application.approved"),
+  v.literal("application.rejected"),
+  v.literal("card.stageEntered"),
 );
 export type AutomationEvent = Infer<typeof vEvent>;
 
@@ -63,11 +65,21 @@ export const vTiming = v.object({
 });
 export type Timing = Infer<typeof vTiming>;
 
+export const SERVICES = ["transfer", "tour", "event", "experience"] as const;
+export type Service = (typeof SERVICES)[number];
+export const vService = v.union(...SERVICES.map((x) => v.literal(x)));
+
 export const vFilters = v.object({
   /* Where the booking came from: the main site, any partner, or some. */
   source: v.optional(v.union(v.literal("any"), v.literal("site"), v.literal("partner"))),
   partnershipIds: v.optional(v.array(v.id("partnerships"))),
+  /* Old single choice (transfer or tour, where «tour» was every tour
+     booking): automations.seedDefaults turns it into `services`. Not
+     written any more; it leaves the schema once that ran everywhere. */
   service: v.optional(v.union(v.literal("any"), v.literal("transfer"), v.literal("tour"))),
+  /* What was booked: a transfer, or a tour, event or experience from the
+     tour checkout (tourBookings.productType). Empty = all. */
+  services: v.optional(v.array(vService)),
   /* Pickup at Lisbon airport: the driver's meeting point message. */
   pickupAirport: v.optional(v.union(v.literal("any"), v.literal("yes"), v.literal("no"))),
   /* booking.pickup: every leg, only the outbound, or only the last one
@@ -77,6 +89,10 @@ export const vFilters = v.object({
   forms: v.optional(v.array(v.string())),
   /* application.*: drivers, partner companies or both. */
   applicationKind: v.optional(v.union(v.literal("any"), v.literal("driver"), v.literal("partner"))),
+  /* card.stageEntered: the funnel (lib/funis.ts key) and which of its
+     stages. Empty stages = any. */
+  funnel: v.optional(v.string()),
+  stages: v.optional(v.array(v.string())),
 });
 export type Filters = Infer<typeof vFilters>;
 
@@ -101,5 +117,7 @@ export const vSubjectTable = v.union(
   v.literal("partnerLeads"),
   v.literal("driverApplications"),
   v.literal("partnerApplications"),
+  /* card.stageEntered: a funnel card. */
+  v.literal("negocios"),
 );
 export type SubjectTable = Infer<typeof vSubjectTable>;

@@ -109,10 +109,13 @@ export async function emitEvent(
 
   const p = await loadPerson(ctx, subject.table, subject.id);
   if (!p) return 0;
+  /* A card goes in and out of stages: each time it enters is its own
+     moment (the stage and when it moved), checked again when sending. */
+  const stamp = event === "card.stageEntered" ? `${p.status}@${(p.doc as Doc<"negocios">).movidoEm}` : event;
   for (const a of automations) {
     if (!personMatches(p, event, a.filters)) continue;
     if (a.activatedAt && now < a.activatedAt) continue;
-    queued += await queueRun(ctx, a, { subject, stamp: event, dueAt: fireAtOf(now, a.timing), late: false });
+    queued += await queueRun(ctx, a, { subject, stamp, dueAt: fireAtOf(now, a.timing), late: false });
   }
   return queued;
 }
@@ -251,4 +254,14 @@ export async function onPersonChange(
   if ((table === "driverApplications" || table === "partnerApplications") && after.status === "approved" && before?.status !== "approved") {
     await emitEvent(ctx, "application.approved", subject);
   }
+  if ((table === "driverApplications" || table === "partnerApplications") && after.status === "rejected" && before?.status !== "rejected") {
+    await emitEvent(ctx, "application.rejected", subject);
+  }
+}
+
+/* A funnel card that entered a stage: made there, or moved to it. */
+export async function onCardStage(ctx: MutationCtx, before: Doc<"negocios"> | null, after: Doc<"negocios"> | null) {
+  if (!after || after.arquivadoEm) return;
+  if (before && before.etapaId === after.etapaId) return;
+  await emitEvent(ctx, "card.stageEntered", { table: "negocios", id: after._id });
 }

@@ -371,8 +371,18 @@ a recolha ou o motorista cancela o que estava em fila e põe o novo.
 - **Só `AUTOMATIONS_LIVE=true` escreve a clientes, motoristas e parceiros**
   (só produção a terá). Sem ela, tudo vai para `AUTOMATIONS_TEST_EMAIL` /
   `AUTOMATIONS_TEST_WHATSAPP`, ou fica «Não enviado».
+- **Tours, eventos e experiências** disparam os mesmos eventos da reserva
+  (a encomenda que nasce do checkout dos tours): «Que serviço»
+  (`filters.services`) separa-os dos transfers, e têm variáveis próprias
+  (`produto`, `ponto_encontro`, `extras`). Uma mensagem de transfer sem esse
+  filtro fala de recolha e destino a quem reservou um tour.
+- **Funis**: `card.stageEntered` dispara quando um cartão entra numa etapa
+  (funil e etapas escolhidos), e o envio é cancelado se o cartão já tiver
+  saído dela: é assim que se fazem os seguimentos de orçamentos.
 - Num ambiente novo: `npx convex run automations:seedDefaults '{}'` (os
-  modelos e as automações de partida, **desligadas**; idempotente). Os
+  modelos e as automações de partida, **desligadas**; idempotente). Corre-se
+  também depois de publicar automações de partida novas: acrescenta-as e
+  passa o antigo `service` a `services`. Os
   modelos com `key` são também os botões da ficha da reserva.
 - A língua: a do checkout (`orders.language`), a do contacto, o indicativo
   do telefone, inglês. Motoristas, parceiros e operação em português.

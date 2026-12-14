@@ -82,7 +82,7 @@ export async function threadOf(
     /* A contact made since (or the name the person gave now): link and
        name it, so the list stops showing a bare number. */
     const patch: Partial<Doc<"conversations">> = {};
-    if (!existing.contactoId) {
+    if (!existing.contactoId && !existing.contactUnlinked) {
       const c = await contactOf(ctx, t.channel, t.handle);
       if (c) patch.contactoId = c._id;
     }

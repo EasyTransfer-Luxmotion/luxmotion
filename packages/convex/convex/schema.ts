@@ -2467,6 +2467,10 @@ export default defineSchema({
     /* Copied into Convex storage: Instagram's links expire. */
     avatar: v.optional(v.id("_storage")),
     contactoId: v.optional(v.id("contactos")),
+    /* Someone said «Desassociar»: the contact found by number or email is
+       not this person, so the thread no longer links itself to it. Linking
+       by hand clears it. */
+    contactUnlinked: v.optional(v.boolean()),
     assignedTo: v.optional(v.string()),
     status: v.union(v.literal("open"), v.literal("closed")),
     lastMessageAt: v.number(),

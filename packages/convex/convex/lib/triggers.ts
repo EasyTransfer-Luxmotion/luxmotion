@@ -2,7 +2,7 @@ import { Triggers } from "convex-helpers/server/triggers";
 import { onCardChange, onContactChange, onOrderForContacts, onOrgChange } from "./contactFacts";
 import { sincronizarCandidatura } from "./candidaturasContactos";
 import { onOrderPaid } from "./invoicing";
-import { onOrderChange, onPersonChange } from "./automations/engine";
+import { onCardStage, onOrderChange, onPersonChange } from "./automations/engine";
 import { onRunChange } from "./automations/counts";
 import { syncConversationFacts } from "./conversations";
 import type { DataModel } from "../_generated/dataModel";
@@ -55,6 +55,7 @@ triggers.register("organizacoes", async (ctx, change) => {
 });
 triggers.register("negocios", async (ctx, change) => {
   await onCardChange(ctx, change.oldDoc, change.newDoc);
+  await onCardStage(ctx, change.oldDoc, change.newDoc);
 });
 
 for (const table of LEAD_TABLES) {

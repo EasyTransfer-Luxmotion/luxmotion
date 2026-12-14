@@ -484,6 +484,174 @@ describe("requests and applications", () => {
   });
 });
 
+describe("tours, events and experiences", () => {
+  async function tourOrder(productType: "tour" | "event" | "experience") {
+    const tb = await t.run((ctx) =>
+      ctx.db.insert("tourBookings", {
+        bookingNumber: "TB200",
+        productType,
+        tourTitle: "Sintra e Cascais",
+        tourSlug: "sintra-cascais",
+        passengers: 2,
+        selectedDate: lisbonDay(3),
+        selectedTime: "09:30",
+        pickup: { title: "Hotel Avenida", address: "Av. da Liberdade 1, Lisboa" },
+        customerName: "Aimee Azoulay",
+        customerEmail: "aimee@example.com",
+        customerPhone: "+447700900123",
+        basePrice: 120,
+        selectedAddons: [
+          { title: "Almoço", price: 20, pricingType: "per_person", quantity: 2, subtotal: 40 },
+          { title: "Fotógrafo", price: 50, pricingType: "flat", quantity: 1, subtotal: 50 },
+        ],
+        tipPercent: 0,
+        tipAmount: 0,
+        totalAmount: 210,
+        status: "pending",
+        createdAt: 0,
+        updatedAt: 0,
+      }),
+    );
+    return await booking({ orderNumber: "TB200", tourBookingId: tb, departureDate: lisbonDay(3), totalAmount: 210 });
+  }
+
+  test("a paid tour gets the tour confirmation, with what was booked, and not the transfer one", async () => {
+    await turnOn("confirmation", "tourConfirmation");
+    const id = await tourOrder("tour");
+    await pay(id);
+    const runs = await runsOf(id);
+    expect(runs.map((r) => r.automationId)).toEqual([(await automation("tourConfirmation"))._id]);
+    await deliver(runs[0]!._id);
+    const text = String(sent.at(-1)!.body.text);
+    expect(text).toContain("*Sintra e Cascais* is confirmed");
+    expect(text).toContain("Time: 09:30");
+    expect(text).toContain("Meeting point: Hotel Avenida, Av. da Liberdade 1, Lisboa");
+    expect(text).toContain("Extras: Almoço (2), Fotógrafo");
+
+    /* A transfer still gets the transfer one. */
+    const transfer = await booking({ orderNumber: "ET300" });
+    await pay(transfer);
+    expect((await runsOf(transfer)).map((r) => r.automationId)).toEqual([(await automation("confirmation"))._id]);
+  });
+
+  test("«Que serviço» tells tours, events and experiences apart", async () => {
+    const a = await automation("tourConfirmation");
+    const { _id, _creationTime, revision: _r, updatedAt: _u, updatedBy: _b, activatedAt: _x, seedKey: _s, ...rest } = a;
+    await asAdmin().mutation(api.automations.save, { id: _id, ...rest, active: true, filters: { services: ["event"] } });
+    const tour = await tourOrder("tour");
+    await pay(tour);
+    expect(await runsOf(tour)).toEqual([]);
+    const event = await tourOrder("event");
+    await pay(event);
+    expect(await runsOf(event)).toHaveLength(1);
+  });
+
+  test("seedDefaults turns the old single choice into the list, and keeps transfer messages to transfers", async () => {
+    const a = await automation("pickupReminder");
+    await t.run((ctx) => ctx.db.patch(a._id, { filters: { legs: "all", service: "tour" } }));
+    const b = await automation("confirmation");
+    await t.run((ctx) => ctx.db.patch(b._id, { filters: {} }));
+    await t.mutation(internal.automations.seedDefaults, {});
+    expect((await automation("pickupReminder")).filters).toEqual({ legs: "all", services: ["tour", "event", "experience"] });
+    expect((await automation("confirmation")).filters).toEqual({ services: ["transfer"] });
+  });
+});
+
+describe("funnel stages", () => {
+  beforeEach(async () => {
+    await t.mutation(internal.funis.criarFunisIniciais, {});
+  });
+  async function quoteCard() {
+    const funnel = (await t.run((ctx) => ctx.db.query("funis").withIndex("by_chave", (q) => q.eq("chave", "medida")).first()))!;
+    const wedding = await t.run((ctx) =>
+      ctx.db.insert("weddingQuoteSubmissions", { fullName: "Ana Costa", email: "ana@example.com", phone: "+351912345678", weddingDate: "2027-06-12", guests: 80, venue: "Quinta da Penha Longa", createdAt: 0 } as never),
+    );
+    return await write((db) =>
+      db.insert("negocios", {
+        funilId: funnel._id,
+        etapaId: "orcamento",
+        ordem: 0,
+        titulo: "Casamento Ana Costa",
+        pessoa: { nome: "Ana Costa", email: "ana@example.com", telefone: "+351912345678" },
+        valor: 1250,
+        origem: "weddingQuoteSubmissions",
+        origemId: wedding,
+        criadoEm: 0,
+        atualizadoEm: 0,
+        movidoEm: 0,
+      }),
+    );
+  }
+  const cardRuns = (id: Id<"negocios">) =>
+    t.run((ctx) => ctx.db.query("automationRuns").withIndex("by_subject", (q) => q.eq("subjectTable", "negocios").eq("subjectId", id)).collect());
+
+  test("a quote waiting for an answer gets the follow-up, with the request's details; a card that moved on doesn't", async () => {
+    await turnOn("quoteFollowUp");
+    const card = await quoteCard();
+    expect(await cardRuns(card)).toEqual([]);
+    await write((db) => db.patch(card, { etapaId: "aguardar", movidoEm: 1 }));
+    const [r] = await cardRuns(card);
+    expect(r!.dueAt - Date.now()).toBeGreaterThan(2 * 86_400_000);
+    await deliver(r!._id);
+    expect(await run(r!._id)).toMatchObject({ status: "sent", to: "ana@example.com", subject: "O seu orçamento: Orçamentos" });
+
+    /* Back to «aguardar» later is a new moment; moving on before it goes cancels it. */
+    await write((db) => db.patch(card, { etapaId: "negociacao", movidoEm: 2 }));
+    await write((db) => db.patch(card, { etapaId: "aguardar", movidoEm: 3 }));
+    const second = (await cardRuns(card)).find((x) => x._id !== r!._id)!;
+    await write((db) => db.patch(card, { etapaId: "confirmada", movidoEm: 4 }));
+    await deliver(second._id);
+    expect(await run(second._id)).toMatchObject({ status: "cancelled", reason: "O cartão já mudou de etapa." });
+  });
+
+  test("the card's variables: the request's date, people and place, the value and the stage", async () => {
+    const tpl = await asAdmin().mutation(api.automations.saveTemplate, {
+      name: "Teste do cartão",
+      channel: "email",
+      audience: "external",
+      texts: { pt: { subject: "x", body: "{nome}|{data_pedido}|{pessoas}|{local}|{valor}|{etapa}" }, en: { subject: "x", body: "{nome}" } },
+    });
+    await asAdmin().mutation(api.automations.save, {
+      name: "Cartão aceite",
+      event: "card.stageEntered",
+      recipient: "client",
+      channel: "email",
+      templateId: tpl,
+      timing: { amount: 0, unit: "minutes", direction: "after" },
+      filters: { funnel: "medida", stages: ["confirmada"] },
+      respectQuietHours: false,
+      active: true,
+    });
+    const card = await quoteCard();
+    await write((db) => db.patch(card, { etapaId: "confirmada", movidoEm: 1 }));
+    const [r] = await cardRuns(card);
+    await deliver(r!._id);
+    expect(sent.at(-1)!.body.text).toBe("Ana|sábado, 12 de junho|80|Quinta da Penha Longa|1250 €|Reserva Confirmada");
+  });
+
+  test("a card automation needs its funnel and at least one stage", async () => {
+    const a = await automation("quoteAccepted");
+    const { _id, _creationTime, revision: _r, updatedAt: _u, updatedBy: _b, activatedAt: _x, seedKey: _s, ...rest } = a;
+    await expect(asAdmin().mutation(api.automations.save, { id: _id, ...rest, filters: { funnel: "medida" } })).rejects.toThrow();
+    await expect(asAdmin().mutation(api.automations.save, { id: _id, ...rest, filters: { funnel: "medida", stages: ["inexistente"] } })).rejects.toThrow();
+  });
+});
+
+describe("rejected applications", () => {
+  test("a rejection goes the next day, unless it was undone before", async () => {
+    await turnOn("applicationRejected");
+    const id = await write((db) => db.insert("driverApplications", { ...driverApplication, status: "reviewing", origem: "manual" } as never));
+    await write((db) => db.patch(id, { status: "rejected" }));
+    const [r] = await t.run((ctx) =>
+      ctx.db.query("automationRuns").withIndex("by_subject", (q) => q.eq("subjectTable", "driverApplications").eq("subjectId", id)).collect(),
+    );
+    expect(r!.dueAt).toBeGreaterThan(Date.now());
+    await write((db) => db.patch(id, { status: "reviewing" }));
+    await deliver(r!._id);
+    expect(await run(r!._id)).toMatchObject({ status: "cancelled", reason: "A candidatura já não está recusada." });
+  });
+});
+
 describe("the booking's buttons", () => {
   test("the confirmation keeps the empty lines for the operation, signed by who is operating", async () => {
     const id = await booking();
