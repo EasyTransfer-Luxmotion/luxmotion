@@ -198,19 +198,27 @@ const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 /*
  * Integrações → WhatsApp → «Código QR»: the instance's state and, while it
  * is not linked, the QR to read on the phone. The sheet calls this every few
- * seconds. The first connect only starts the session (state goes from
- * "close" to "connecting" and the answer has no image); the next ones return
- * the same QR until WhatsApp replaces it, so polling doesn't restart the
- * pairing (checked against development's Evolution 2.3, 2026-12-14).
+ * seconds, with `start` only on the first call (and on «Gerar outro»).
+ *
+ * Only `start` may open a session from "close". On a "close" instance the
+ * Evolution's connect opens a new socket without closing the one it has, and
+ * right after the phone reads the code WhatsApp makes the session restart
+ * (state "close" for a moment) while the Evolution reconnects by itself. The
+ * sheet, still polling, opened a second socket with the same session: the
+ * two replaced each other every second and a half for a whole day
+ * («conflict: replaced» in the logs), the phone stuck on «Mantenha a app
+ * aberta» and the panel saying «desligado» (development, 2026-12-15). On
+ * "connecting" the connect only returns the QR it already has.
  */
 export const linkPhone = action({
-  args: {},
-  handler: async (ctx): Promise<{ state: string; qr: string | null; pairingCode: string | null }> => {
+  args: { start: v.optional(v.boolean()) },
+  handler: async (ctx, a): Promise<{ state: string; qr: string | null; pairingCode: string | null }> => {
     await exigirAdminAccao(ctx, "integracoes", "editar");
     if (!evolutionConfigured()) throw new ConvexError("Faltam as variáveis da Evolution neste ambiente.");
     const s = await orFail(evolution<{ instance?: { state?: string } }>("/instance/connectionState/{instance}"));
     const state = s?.instance?.state ?? "unknown";
     if (state === "open") return { state, qr: null, pairingCode: null };
+    if (state !== "connecting" && !a.start) return { state, qr: null, pairingCode: null };
     const c = await orFail(evolution<{ base64?: string; pairingCode?: string | null }>("/instance/connect/{instance}"));
     const qr = typeof c?.base64 === "string" && c.base64.startsWith("data:image/") ? c.base64 : null;
     return { state, qr, pairingCode: c?.pairingCode ?? null };
