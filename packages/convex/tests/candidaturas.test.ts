@@ -238,8 +238,9 @@ describe("Parcerias", () => {
     expect(rows[0]).toMatchObject({ targetId: hotel, partnerName: "Hotel Avenida", kind: "ficha", by: "Admin", changes: [{ field: "nif", before: "500000000", after: "509999999" }] });
     expect(rows[1]).toMatchObject({ by: "Sistema", changes: [{ field: "telefone", after: "+351210000000" }] });
 
-    const page = await t.withIdentity(admin).query(api.partners.changesOf, { kind: "organizacoes", id: hotel });
-    expect(page?.map((r) => r.changes[0]!.field)).toEqual(["telefone", "nif"]);
+    const page = await t.withIdentity(admin).query(api.partners.changesOf, { kind: "organizacoes", id: hotel, page: 0, pageSize: 1 });
+    expect(page?.rows.map((r) => r.changes[0]!.field)).toEqual(["telefone"]);
+    expect(page?.total).toBe(2);
   });
 
   test("a driver's services: done, upcoming and per month, by the name on the booking", async () => {

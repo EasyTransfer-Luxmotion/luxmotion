@@ -6,22 +6,22 @@ import { inPortfolio } from "./lib/contactos";
 import { facts, driverKey } from "./lib/orderFacts";
 import { somarMeses, paraDia } from "./lib/orderLabels";
 import { DOCUMENTOS, estadoDaDocumentacao, type Tabela } from "./lib/avaliacao";
-import { distinctSorted, matchesSearch, pageArgs, pageOf } from "./lib/list";
+import { pageArgs, pageOf } from "./lib/list";
 
 /*
  * Parcerias (the back-office area, 2026-12-16): who is already ours — the
- * portfolio organisations, approved fleets and drivers — and, for each,
- * the numbers, documents and change history. The list itself is
- * contactos.lista with relacao «carteira»; the page numbers are
- * parceiros.detalhe. Everything here needs the «parcerias» module.
+ * portfolio organisations, approved fleets and drivers. Each has a page in
+ * the dashboard (/parceiros/<tipo>/<id>) with the numbers, documents and
+ * change history served here. The list itself is contactos.lista with
+ * relacao «carteira»; the record is contactos.ficha; a partner's checkout
+ * numbers are parceiros.detalhe. Everything here needs «parcerias».
  */
 
 const vKind = v.union(v.literal("organizacoes"), v.literal("contactos"));
 type Kind = "organizacoes" | "contactos";
 type Partner = Doc<"organizacoes"> | Doc<"contactos">;
 
-/* A bounded read for the lists below: what the team does is a few rows a
-   day, so this is years of it; past it the list says it is approximate. */
+/* A bounded read of one partner's history: years of it. */
 const SCAN = 2000;
 
 async function partnerOf(ctx: QueryCtx, kind: Kind, id: string): Promise<Partner | null> {
@@ -91,8 +91,6 @@ export const driverStats = query({
 /* ─── Documents ────────────────────────────────────────────────────── */
 
 const TIPO_ASSINATURA: Record<string, string> = { proposta: "Proposta", acordo: "Acordo", contrato: "Contrato" };
-const ESTADO_DOCUMENTACAO: Record<string, string> = { completa: "Completa", validar: "Por validar", falta: "Em falta" };
-const FUNIS_DE_PARCEIROS = new Set(["inbound", "outbound", "candidaturas"]);
 
 /* The agreements sent from a partner's cards, newest first. */
 async function agreementsOf(ctx: QueryCtx, kind: Kind, d: Partner) {
@@ -162,81 +160,6 @@ export const documentsOf = query({
   },
 });
 
-/*
- * Parcerias → Documentos: «acordos» (the agreements sent to partners from
- * the Inbound, Outbound and Candidaturas cards) or «motoristas» (each
- * approved driver's and fleet's documentation). Filtered and paged here.
- */
-export const documents = query({
-  args: {
-    ...pageArgs,
-    kind: v.union(v.literal("acordos"), v.literal("motoristas")),
-    estado: v.optional(v.string()),
-    search: v.optional(v.string()),
-  },
-  handler: async (ctx, a) => {
-    await exigirAdmin(ctx, "parcerias", "ver");
-    if (a.kind === "acordos") {
-      const sent = await ctx.db.query("assinaturas").withIndex("by_enviado").order("desc").take(SCAN);
-      const funnels = new Map<string, string | undefined>();
-      const rows = [];
-      for (const s of sent) {
-        const n = await ctx.db.get(s.negocioId);
-        if (!n) continue;
-        if (!funnels.has(n.funilId)) funnels.set(n.funilId, (await ctx.db.get(n.funilId))?.chave);
-        if (!FUNIS_DE_PARCEIROS.has(funnels.get(n.funilId) ?? "")) continue;
-        const org = n.organizacaoId ? await ctx.db.get(n.organizacaoId) : null;
-        const person = n.contactoId ? await ctx.db.get(n.contactoId) : null;
-        const partner = org ?? person;
-        rows.push({
-          id: s._id as string,
-          tipo: TIPO_ASSINATURA[s.tipo] ?? s.tipo,
-          documento: s.documento,
-          partner: partner?.nome ?? n.titulo,
-          partnerKind: (org ? "organizacoes" : person ? "contactos" : null) as Kind | null,
-          partnerId: (partner?._id as string | undefined) ?? null,
-          signatario: s.signatario.nome,
-          estado: s.estado,
-          enviadoEm: s.enviadoEm,
-          assinadoEm: s.assinadoEm ?? null,
-          driveUrl: s.driveUrl ?? null,
-          cardId: n._id as string,
-        });
-      }
-      const filtered = rows.filter((r) => (!a.estado || r.estado === a.estado) && matchesSearch(a.search, [r.partner, r.documento, r.signatario]));
-      return { kind: a.kind, ...pageOf(filtered, a), approximate: sent.length === SCAN, agreements: true as const };
-    }
-    /* The approved drivers and fleets, from the portfolio facts. */
-    const rows = [];
-    let readAll = true;
-    for (const kind of ["organizacoes", "contactos"] as const) {
-      const r = await facts.paginate(ctx, { namespace: ["ct", kind, "carteira", "nome"], order: "asc", pageSize: SCAN });
-      if (!r.isDone) readAll = false;
-      for (const i of r.page) {
-        const d = (await ctx.db.get(i.id as Id<"organizacoes"> | Id<"contactos">)) as Partner | null;
-        if (!d?.motorista) continue;
-        const docs = await applicationDocsOf(ctx, d);
-        if (!docs) continue;
-        rows.push({
-          id: d._id as string,
-          partner: d.nome,
-          partnerKind: kind as Kind,
-          partnerId: d._id as string,
-          tipo: d.motorista.tipo === "frota" ? "Frota" : "Motorista",
-          estado: docs.estado,
-          estadoRotulo: ESTADO_DOCUMENTACAO[docs.estado] ?? docs.estado,
-          emFalta: docs.ficheiros.filter((f) => f.obrigatorio && (!f.tem || f.estado === "recusado")).map((f) => f.titulo),
-          porValidar: docs.ficheiros.filter((f) => f.tem && f.estado !== "validado" && f.estado !== "recusado").map((f) => f.titulo),
-          tabela: docs.tabela,
-          candidaturaId: docs.candidaturaId,
-        });
-      }
-    }
-    const filtered = rows.filter((r) => (!a.estado || r.estado === a.estado) && matchesSearch(a.search, [r.partner]));
-    return { kind: a.kind, ...pageOf(filtered, a), approximate: !readAll, agreements: false as const };
-  },
-});
-
 /* ─── Change history ───────────────────────────────────────────────── */
 
 type ChangeRow = Doc<"partnerChanges">;
@@ -258,53 +181,18 @@ function idsOf(kind: Kind, d: Partner): string[] {
   return ids;
 }
 
-/* The last ten, for the partner's record. */
+/* The partner page's history, newest first, a page at a time (the record
+   and its page together). */
 export const changesOf = query({
-  args: { kind: vKind, id: v.string() },
-  handler: async (ctx, { kind, id }) => {
+  args: { kind: vKind, id: v.string(), ...pageArgs },
+  handler: async (ctx, { kind, id, ...a }) => {
     await exigirAdmin(ctx, "parcerias", "ver");
     const d = await partnerOf(ctx, kind, id);
     if (!d) return null;
     const rows: ChangeRow[] = [];
-    for (const tid of idsOf(kind, d)) rows.push(...(await ctx.db.query("partnerChanges").withIndex("by_target", (q) => q.eq("targetId", tid)).order("desc").take(10)));
-    return rows.sort((x, y) => y.at - x.at).slice(0, 10).map(rowOf);
-  },
-});
-
-/*
- * Parcerias → Alterações: every partner's, newest first. «partner» is a
- * record's id (its page comes with it); «since» is in days.
- */
-export const changes = query({
-  args: {
-    ...pageArgs,
-    partner: v.optional(v.string()),
-    partnerKind: v.optional(vKind),
-    by: v.optional(v.string()),
-    kind: v.optional(v.union(v.literal("ficha"), v.literal("pagina"))),
-    since: v.optional(v.number()),
-  },
-  handler: async (ctx, a) => {
-    await exigirAdmin(ctx, "parcerias", "ver");
-    const from = a.since ? Date.now() - a.since * 86_400_000 : 0;
-    let rows: ChangeRow[];
-    let approximate = false;
-    let partnerName: string | null = null;
-    if (a.partner && a.partnerKind) {
-      const d = await partnerOf(ctx, a.partnerKind, a.partner);
-      partnerName = d?.nome ?? null;
-      rows = [];
-      if (d)
-        for (const tid of idsOf(a.partnerKind, d))
-          rows.push(...(await ctx.db.query("partnerChanges").withIndex("by_target", (q) => q.eq("targetId", tid).gte("at", from)).order("desc").take(SCAN)));
-      rows.sort((x, y) => y.at - x.at);
-    } else {
-      rows = await ctx.db.query("partnerChanges").withIndex("by_at", (q) => q.gte("at", from)).order("desc").take(SCAN);
-      approximate = rows.length === SCAN;
-    }
-    const people = distinctSorted(rows.map((r) => r.by));
-    const filtered = rows.filter((r) => (!a.by || r.by === a.by) && (!a.kind || r.kind === a.kind));
-    const page = pageOf(filtered, a);
-    return { ...page, rows: page.rows.map(rowOf), approximate, people, partnerName };
+    for (const tid of idsOf(kind, d)) rows.push(...(await ctx.db.query("partnerChanges").withIndex("by_target", (q) => q.eq("targetId", tid)).order("desc").take(SCAN)));
+    rows.sort((x, y) => y.at - x.at);
+    const page = pageOf(rows, a);
+    return { ...page, rows: page.rows.map(rowOf), approximate: rows.length >= SCAN };
   },
 });

@@ -497,10 +497,14 @@ permissão do Inbound continua a ser `leads` (está gravado nos cargos);
   `equipa:modulosNovosNosCargos` (dá o `outbound` ao cargo Comercial).
 
 **Parcerias** (desde 2026-12-16; `partners.ts`, `lib/partnerChanges.ts`;
-área própria no dashboard). Quem **já é** nosso parceiro, separado de quem
-ainda estamos a ganhar (o Comercial): Parceiros, Páginas, Documentos,
-Alterações e Estatísticas (esta pede «Finanças»; era Finanças → Parceiros).
-Módulo de permissão `parcerias` (a chave das Páginas, gravada nos cargos).
+área própria no dashboard, com Parceiros e Páginas). Quem **já é** nosso
+parceiro, separado de quem ainda estamos a ganhar (o Comercial). Cada
+parceiro tem **uma página própria** (`/parceiros/empresas/<id>`,
+`/parceiros/motoristas/<id>`, não uma folha lateral) com a atividade, a
+ficha, os documentos e as alterações; não há listas gerais de documentos
+nem de alterações. A vista de todos os parceiros lado a lado continua em
+Finanças → Parceiros. Módulo de permissão `parcerias` (a chave das
+Páginas, gravada nos cargos).
 - **Quem é parceiro** é a relação `carteira` dos contactos (`inPortfolio`,
   `lib/contactos.ts`): organizações com `estadoCarteira` ou com candidatura
   de frota aprovada, e motoristas aprovados **sem** organização (os de uma

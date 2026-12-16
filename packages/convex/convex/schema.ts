@@ -2524,9 +2524,7 @@ export default defineSchema({
     driveUrl: v.optional(v.string()),
   })
     .index("by_envelope", ["envelopeId"])
-    .index("by_negocio", ["negocioId", "enviadoEm"])
-    /* Parcerias → Documentos: the newest first. */
-    .index("by_enviado", ["enviadoEm"]),
+    .index("by_negocio", ["negocioId", "enviadoEm"]),
   /*
    * WhatsApp (Evolution API), by phone number: what came in and what was
    * sent, from here or from the phone itself. The conversation is per
