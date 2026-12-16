@@ -59,7 +59,7 @@ const vFilters = {
 const clean = (xs: string[] | undefined) => (xs ?? []).map((x) => x.trim()).filter(Boolean).slice(0, 50);
 
 function needKey() {
-  if (!apolloConfigured()) throw new ConvexError("O Apollo não está ligado neste ambiente: falta a chave em Configurações → Integrações.");
+  if (!apolloConfigured()) throw new ConvexError("A pesquisa de prospects não está ligada neste ambiente: falta a chave em Configurações → Integrações.");
 }
 
 async function orFail<T>(p: Promise<T>): Promise<T> {
@@ -165,7 +165,7 @@ export const importPeople = action({
       const r = await orFail(bulkMatch(batch, a.revealPhone));
       credits += r.credits;
       const found = new Set(r.matches.map((m) => m.id));
-      for (const id of batch) if (!found.has(id)) skipped.push({ name: id, reason: "o Apollo não encontrou a pessoa" });
+      for (const id of batch) if (!found.has(id)) skipped.push({ name: id, reason: "a pessoa não foi encontrada" });
       const share = r.matches.length ? r.credits / r.matches.length : 0;
 
       const people: { person: MatchedPerson; contactId: string | null; credits: number }[] = [];
@@ -201,7 +201,7 @@ export const importPeople = action({
       const ready = saved.filter((x) => x.person.email && x.contactId);
       for (const x of saved) {
         if (!x.person.email) skipped.push({ name: x.person.name, reason: "sem email: fica em Prospect, fora da sequência" });
-        else if (!x.contactId) skipped.push({ name: x.person.name, reason: "o contacto não foi criado no Apollo: fica fora da sequência" });
+        else if (!x.contactId) skipped.push({ name: x.person.name, reason: "o contacto não foi criado: fica fora da sequência" });
       }
       inSequence = await enroll(ctx, a.sequence, ready.map((x) => ({ prospectId: x.prospectId, contactId: x.contactId!, name: x.person.name })), by, skipped);
     }
@@ -361,7 +361,7 @@ export const markInSequence = internalMutation({
         negocioId: n._id,
         tipo: "email",
         por: a.by,
-        texto: `Entrou na sequência «${a.sequence.name}» do Apollo.`,
+        texto: `Entrou na sequência «${a.sequence.name}».`,
         em: now,
         externo: { vendor: "apollo", id: `${a.sequence.id}:${p.apolloContactId ?? id}` },
       });
@@ -379,7 +379,7 @@ export const addCardToSequence = action({
     const acesso = await exigirAdminAccao(ctx, "outbound", "editar");
     needKey();
     const p = await ctx.runQuery(internal.apollo.prospectByCard, { negocioId: a.negocioId });
-    if (!p) throw new ConvexError("Este cartão não veio do Apollo.");
+    if (!p) throw new ConvexError("Este cartão não veio da pesquisa de prospects.");
     if (!p.email) throw new ConvexError("Esta pessoa não tem email: não pode entrar numa sequência.");
     if (p.sequence?.status === "active") throw new ConvexError(`Já está na sequência «${p.sequence.name}».`);
     let contactId = p.apolloContactId ?? null;
@@ -400,7 +400,7 @@ export const addCardToSequence = action({
     }
     const skipped: { name: string; reason: string }[] = [];
     const n = await enroll(ctx, a.sequence, [{ prospectId: p._id, contactId, name: p.name }], acesso.email ?? "desconhecido", skipped);
-    if (!n) throw new ConvexError(`O Apollo não a pôs na sequência: ${skipped[0]?.reason.replace(/^fora da sequência: /, "") ?? "sem motivo"}.`);
+    if (!n) throw new ConvexError(`Não entrou na sequência: ${skipped[0]?.reason.replace(/^fora da sequência: /, "") ?? "sem motivo"}.`);
     return null;
   },
 });
@@ -496,8 +496,8 @@ export const savePhones = internalMutation({
       await ctx.db.insert("negocioAtividades", {
         negocioId: n._id,
         tipo: "editado",
-        por: "Apollo",
-        texto: phone ? `Telemóvel encontrado no Apollo: ${phone}.` : "O Apollo não encontrou telemóvel.",
+        por: "Prospeção",
+        texto: phone ? `Telemóvel encontrado: ${phone}.` : "Não se encontrou telemóvel.",
         em: now,
       });
     }
@@ -550,12 +550,12 @@ export const applySequenceEvents = internalMutation({
       const n = p.negocioId ? await ctx.db.get(p.negocioId) : null;
       if (!n) continue;
       const label = REPLY_CLASS_LABEL[m.replyClass ?? ""] ?? "respondeu";
-      await moveCard(ctx, n, REPLIED_STAGE, SEQUENCE_STAGE, "Apollo");
+      await moveCard(ctx, n, REPLIED_STAGE, SEQUENCE_STAGE, "Prospeção");
       await ctx.db.insert("negocioAtividades", {
         negocioId: n._id,
         tipo: "email",
-        por: "Apollo",
-        texto: `Respondeu à sequência «${p.sequence!.name}» (${label})${m.subject ? `, ao email «${m.subject}»` : ""}. A resposta está na caixa da conta que envia, no Apollo.`,
+        por: "Prospeção",
+        texto: `Respondeu à sequência «${p.sequence!.name}» (${label})${m.subject ? `, ao email «${m.subject}»` : ""}. A resposta está na caixa da conta que envia.`,
         em: now,
         externo: { vendor: "apollo", id: m.id, url: p.apolloContactId ? `https://app.apollo.io/#/contacts/${p.apolloContactId}` : undefined },
       });
@@ -575,7 +575,7 @@ export const applySequenceEvents = internalMutation({
         await ctx.db.insert("negocioAtividades", {
           negocioId: p.negocioId,
           tipo: "email",
-          por: "Apollo",
+          por: "Prospeção",
           texto: `O email ${p.email ?? ""} fez bounce na sequência «${p.sequence!.name}»: procure outro contacto.`.replace("  ", " "),
           em: now,
           externo: { vendor: "apollo", id: m.id, estado: "devolvido" },

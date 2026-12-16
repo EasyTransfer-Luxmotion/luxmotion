@@ -323,7 +323,7 @@ export const VENDORS: readonly IntegrationVendor[] = [
     area: "comercial",
     name: "Apollo",
     purpose: "Prospects e sequências de email do Outbound.",
-    where: ["Comercial → Outbound: «Procurar no Apollo» e importar", "Cartão: a sequência, o cargo, o LinkedIn e as respostas", "Respostas no sininho"],
+    where: ["Comercial → Outbound: «Procurar prospects» e importar", "Cartão: a sequência, o cargo, o LinkedIn e as respostas", "Respostas no sininho"],
     notes: [
       "Procurar não gasta créditos; importar gasta cerca de 1 por email e até mais 8 por telemóvel.",
       "As sequências e as contas de email escrevem-se e ligam-se no Apollo; aqui escolhem-se.",

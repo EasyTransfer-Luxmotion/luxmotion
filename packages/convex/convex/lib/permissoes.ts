@@ -60,7 +60,7 @@ const DEFINICAO = [
       {
         chave: "outbound",
         titulo: "Outbound",
-        ajuda: "Os parceiros que vamos buscar: pesquisar e importar prospects do Apollo (gasta créditos), pô-los nas sequências de email e o seguimento até fechar.",
+        ajuda: "Os parceiros que vamos buscar: procurar e importar prospects (gasta créditos), pô-los nas sequências de email e o seguimento até fechar.",
       },
       { chave: "candidaturas", titulo: "Candidaturas", ajuda: "O funil dos motoristas e das empresas de motoristas que se candidataram. Os documentos pedem «Ver documentos pessoais»." },
       { chave: "parcerias", titulo: "Páginas", ajuda: "As páginas e os checkouts dos parceiros: endereço, aspeto, percentagem e frota de cada um." },

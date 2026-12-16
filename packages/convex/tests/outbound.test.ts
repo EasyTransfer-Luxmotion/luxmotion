@@ -189,7 +189,7 @@ describe("Apollo", () => {
     const r = await asAdmin().action(api.apollo.importPeople, { personIds: ["p1", "p2", "nobody"], segment: "Hotelaria", revealPhone: false });
     expect(r.imported).toBe(2);
     expect(r.credits).toBe(3);
-    expect(r.skipped).toEqual([{ name: "nobody", reason: "o Apollo não encontrou a pessoa" }]);
+    expect(r.skipped).toEqual([{ name: "nobody", reason: "a pessoa não foi encontrada" }]);
 
     const ps = await prospects();
     expect(ps.map((p) => p.name).sort()).toEqual(["João Matos", "Rita Lopes"]);
@@ -286,7 +286,7 @@ describe("Apollo", () => {
 
   test("without the key nothing is asked; a refused key says so in Portuguese", async () => {
     vi.stubEnv("APOLLO_API_KEY", "");
-    await expect(asAdmin().action(api.apollo.search, { titles: ["x"], page: 0, pageSize: 10 })).rejects.toThrow(/não está ligado/);
+    await expect(asAdmin().action(api.apollo.search, { titles: ["x"], page: 0, pageSize: 10 })).rejects.toThrow(/não está ligada/);
     await t.action(internal.apollo.pollSequences, {});
     expect(apollo.calls).toHaveLength(0);
 

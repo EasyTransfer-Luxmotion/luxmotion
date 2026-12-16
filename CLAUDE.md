@@ -471,7 +471,7 @@ permissão do Inbound continua a ser `leads` (está gravado nos cargos);
 `/partner-leads` reencaminha para `/inbound` no dashboard.
 
 **Outbound e Apollo** (`apollo.ts`, `lib/apollo.ts`; Comercial → Outbound →
-«Procurar no Apollo»). Módulo de permissão `outbound`.
+«Procurar prospects»). Módulo de permissão `outbound`.
 - **Só a importação gasta créditos.** A pesquisa é gratuita, mas não traz
   email, telefone nem o apelido. Importar (`people/bulk_match`) gasta cerca
   de 1 crédito por email e até mais 8 por telemóvel. O telemóvel escolhe-se

@@ -63,7 +63,7 @@ export async function apollo<T>(method: "GET" | "POST", path: string, query: Que
 
 /* What the person in the back-office reads when Apollo says no. */
 export function apolloFailure(e: unknown): string {
-  if (!(e instanceof ApolloError)) return "O Apollo não respondeu. Tente outra vez daqui a pouco.";
+  if (!(e instanceof ApolloError)) return "A pesquisa de prospects não respondeu. Tente outra vez daqui a pouco.";
   const reason = (() => {
     try {
       const j = JSON.parse(e.body) as { error?: string; message?: string; error_message?: string };
@@ -72,11 +72,11 @@ export function apolloFailure(e: unknown): string {
       return "";
     }
   })();
-  if (e.status === 401) return "O Apollo recusou a chave deste ambiente: veja Configurações → Integrações.";
-  if (e.status === 403) return `O plano do Apollo não dá acesso a isto pela API${reason ? ` («${reason}»)` : ""}.`;
-  if (e.status === 422) return `O Apollo recusou o pedido${reason ? `: «${reason}»` : ""}. Pode ser falta de créditos.`;
-  if (e.status === 429) return "O Apollo pediu para abrandar (limite de pedidos do plano). Tente daqui a um minuto.";
-  return `O Apollo respondeu ${e.status}${reason ? `: «${reason}»` : ""}.`;
+  if (e.status === 401) return "A pesquisa de prospects recusou a chave deste ambiente: veja Configurações → Integrações.";
+  if (e.status === 403) return `O plano da pesquisa de prospects não dá acesso a isto pela API${reason ? ` («${reason}»)` : ""}.`;
+  if (e.status === 422) return `A pesquisa de prospects recusou o pedido${reason ? `: «${reason}»` : ""}. Pode ser falta de créditos.`;
+  if (e.status === 429) return "Demasiados pedidos seguidos (limite do plano). Tente daqui a um minuto.";
+  return `A pesquisa de prospects respondeu ${e.status}${reason ? `: «${reason}»` : ""}.`;
 }
 
 /* ---------- People search (free) ---------- */
@@ -334,7 +334,7 @@ export function skipReason(code: string): string {
   if (c.includes("unsubscribed") || c.includes("opted_out")) return "pediu para não receber emails";
   if (c.includes("bounced")) return "o email já fez bounce";
   if (c.includes("same_company")) return "já há alguém da mesma empresa nesta sequência";
-  if (c.includes("not_found")) return "o contacto não existe no Apollo";
+  if (c.includes("not_found")) return "o contacto não existe";
   return code;
 }
 

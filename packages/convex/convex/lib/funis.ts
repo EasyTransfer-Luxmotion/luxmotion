@@ -56,7 +56,7 @@ export const ORIGENS_FUNIL = [
   { chave: "corporateRequests", titulo: "Proposta corporate", funil: "medida" },
   { chave: "partnerLeads", titulo: "Lead do site", funil: "inbound" },
   /* Outbound: a prospect found and imported from Apollo (apollo.ts). */
-  { chave: "prospects", titulo: "Apollo", funil: "outbound" },
+  { chave: "prospects", titulo: "Prospeção", funil: "outbound" },
   { chave: "driverApplications", titulo: "Candidatura de motorista", funil: "candidaturas" },
   { chave: "partnerApplications", titulo: "Candidatura de empresa", funil: "candidaturas" },
   /* Criado à mão: o funil é o do quadro onde se carregou em «Novo». */
