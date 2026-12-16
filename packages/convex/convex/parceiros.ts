@@ -4,7 +4,7 @@ import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
 import { acertarCartaoDaOrigem } from "./lib/funilEstado";
-import { attachPage } from "./lib/partnerPages";
+import { attachPage, partnerOfPage } from "./lib/partnerPages";
 import { urlDaImagem } from "./lib/imagens";
 import { frotaVisivel, reachOf } from "./lib/frota";
 import { facts, isTour } from "./lib/orderFacts";
@@ -594,6 +594,9 @@ export const remover = mutation({
     /* As reservas e os pedidos ficam com o partnershipName gravado, por isso
        o Início continua a mostrá-los com o nome. O logótipo não se apaga
        (ver guardar). */
+    /* The partner stays, without a page (lib/partnerPages.ts). */
+    const org = await partnerOfPage(ctx, id);
+    if (org?.carteira) await ctx.db.patch(org._id, { carteira: { ...org.carteira, partnershipId: undefined }, atualizadoEm: Date.now() });
     await ctx.db.delete(id);
   },
 });

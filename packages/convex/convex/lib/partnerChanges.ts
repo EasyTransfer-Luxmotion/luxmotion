@@ -62,7 +62,8 @@ const ORG_FIELDS: Field<Doc<"organizacoes">>[] = [
   { field: "etiquetas", label: "Etiquetas", get: (d) => d.etiquetas },
   { field: "notas", label: "Notas", get: (d) => d.notas, hidden: true },
   { field: "carteira.estado", label: "Estado na carteira", get: (d) => d.carteira?.estado, show: (x) => CARTEIRA[String(x)] ?? text(x) },
-  { field: "carteira.partnershipId", label: "Página", get: (d) => d.carteira?.partnershipId, hidden: true },
+  /* The id means nothing to whoever reads it: «Página: vazio → ligada». */
+  { field: "carteira.partnershipId", label: "Página", get: (d) => d.carteira?.partnershipId, show: (x) => (x ? "ligada" : undefined) },
   { field: "carteira.proximoAcompanhamento", label: "Próximo acompanhamento", get: (d) => d.carteira?.proximoAcompanhamento, show: (x) => (typeof x === "number" ? new Date(x).toISOString().slice(0, 10) : undefined) },
   ...(DRIVER_FIELDS as Field<Doc<"organizacoes">>[]),
 ];

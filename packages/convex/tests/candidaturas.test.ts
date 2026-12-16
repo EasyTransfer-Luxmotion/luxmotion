@@ -269,6 +269,13 @@ describe("Parcerias", () => {
     await expect(
       t.withIdentity(admin).mutation(api.parceiros.criar, { nome: "Hotel Mar 2", slug: "hotel-mar-2", template: "whitelabel", tema: {}, organizacaoId: hotel }),
     ).rejects.toThrow(/já tem uma página/);
+
+    /* A partner with a page isn't deleted; deleting the page keeps the partner. */
+    await expect(t.withIdentity(admin).mutation(api.contactos.apagar, { tipo: "organizacoes", id: hotel })).rejects.toThrow(/apague primeiro a página/);
+    await t.withIdentity(admin).mutation(api.parceiros.remover, { id: nova });
+    const h = await t.run((ctx) => ctx.db.get(hotel));
+    expect(h?.carteira?.partnershipId).toBeUndefined();
+    expect(h?.estadoCarteira).toBe("ativacao");
   });
 
   test("a driver's services: done, upcoming and per month, by the name on the booking", async () => {

@@ -617,6 +617,12 @@ async function passarEApagar(ctx: MutationCtx, tipo: "organizacoes" | "contactos
     const m = ctx.db.normalizeId("organizacoes", manter), x = ctx.db.normalizeId("organizacoes", apagar);
     const om = m && (await ctx.db.get(m)), ox = x && (await ctx.db.get(x));
     if (!om || !ox) throw new ConvexError("Uma das organizações já não existe.");
+    /* The page goes with the partner that stays (lib/partnerPages.ts); two
+       pages can't both stay. */
+    const pageX = ox.carteira?.partnershipId;
+    if (pageX && om.carteira?.partnershipId && om.carteira.partnershipId !== pageX) {
+      throw new ConvexError("As duas têm página de parceiro: apague primeiro uma delas.");
+    }
     await ctx.db.patch(om._id, {
       nif: om.nif ?? ox.nif,
       segmento: om.segmento ?? ox.segmento,
@@ -628,7 +634,7 @@ async function passarEApagar(ctx: MutationCtx, tipo: "organizacoes" | "contactos
       pais: om.pais ?? ox.pais,
       morada: om.morada ?? ox.morada,
       responsavel: om.responsavel ?? ox.responsavel,
-      carteira: om.carteira ?? ox.carteira,
+      carteira: om.carteira ? { ...om.carteira, partnershipId: om.carteira.partnershipId ?? pageX } : ox.carteira,
       estadoCarteira: om.estadoCarteira ?? ox.estadoCarteira,
       etiquetas: [...new Set([...om.etiquetas, ...ox.etiquetas])],
       notas: [om.notas, ox.notas].filter(Boolean).join("\n\n") || undefined,
@@ -673,7 +679,13 @@ export const apagar = mutation({
       throw new ConvexError("Tem reservas, pedidos ou pessoas ligadas: escolha para quem passam antes de apagar.");
     }
     const nid = tipo === "contactos" ? ctx.db.normalizeId("contactos", id) : ctx.db.normalizeId("organizacoes", id);
-    if (!nid || !(await ctx.db.get(nid))) throw new ConvexError("Este registo já não existe.");
+    const doc = nid ? await ctx.db.get(nid) : null;
+    if (!nid || !doc) throw new ConvexError("Este registo já não existe.");
+    /* Every page has a partner (lib/partnerPages.ts): deleting this one
+       would leave its page out of reach. */
+    if ("carteira" in doc && doc.carteira?.partnershipId) {
+      throw new ConvexError("Tem uma página de parceiro: apague primeiro a página, em «Página e checkout».");
+    }
     await ctx.db.delete(nid);
     return null;
   },
