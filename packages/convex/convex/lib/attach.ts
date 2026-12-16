@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { matchCrm } from "./crmLink";
+import { eChaveFunil, SCREEN_OF_FUNNEL } from "./funis";
 import { isVendorKey, vendorOf } from "./integrations";
 
 /*
@@ -109,7 +110,7 @@ export async function hrefOf(ctx: QueryCtx | MutationCtx, r: { negocioId: Id<"ne
     const n = await ctx.db.get(r.negocioId);
     const f = n ? await ctx.db.get(n.funilId) : null;
     if (n && f) {
-      const screen = f.chave === "parcerias" ? "/partner-leads" : f.chave === "medida" ? "/inbox" : "/orders";
+      const screen = eChaveFunil(f.chave) ? SCREEN_OF_FUNNEL[f.chave] : "/orders";
       return `${screen}?cartao=${n._id}`;
     }
   }

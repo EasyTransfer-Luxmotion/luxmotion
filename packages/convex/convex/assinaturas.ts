@@ -36,10 +36,11 @@ const MAX_BYTES = 25 * 1024 * 1024;
 const isApplication = (n: Doc<"negocios">) => n.origem === "driverApplications" || n.origem === "partnerApplications";
 
 /* What a card may send: the contract only from an application, the
-   agreement only from Parcerias, the proposal from the rest. */
+   agreement only from the partner funnels (Inbound, Outbound), the proposal
+   from the rest. */
 export function tipoDoCartao(chaveFunil: string, n: Doc<"negocios">): Tipo {
   if (isApplication(n)) return "contrato";
-  if (chaveFunil === "parcerias") return "acordo";
+  if (chaveFunil === "inbound" || chaveFunil === "outbound") return "acordo";
   return "proposta";
 }
 

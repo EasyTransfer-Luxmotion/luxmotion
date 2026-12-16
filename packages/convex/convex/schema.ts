@@ -2171,8 +2171,68 @@ export default defineSchema({
    * Pipedrive. As etapas configuram-se e têm um id que não muda quando se
    * lhes muda o nome — os cartões apontam para o id.
    */
+  /*
+   * Outbound: a person found in Apollo and imported (apollo.ts). The card in
+   * the outbound funnel points here (origem "prospects"). Email and phone
+   * come from Apollo's enrichment, which costs credits; the phone arrives
+   * later, by webhook, while phoneStatus is "pending".
+   */
+  prospects: defineTable({
+    apolloPersonId: v.string(),
+    apolloContactId: v.optional(v.string()),
+    name: v.string(),
+    title: v.optional(v.string()),
+    email: v.optional(v.string()),
+    emailStatus: v.optional(v.string()),
+    phone: v.optional(v.string()),
+    phoneStatus: v.optional(v.union(v.literal("pending"), v.literal("found"), v.literal("none"))),
+    /* bulk_match's request id while Apollo looks for the phone. */
+    phoneRequestId: v.optional(v.string()),
+    linkedinUrl: v.optional(v.string()),
+    city: v.optional(v.string()),
+    country: v.optional(v.string()),
+    organization: v.object({
+      name: v.string(),
+      domain: v.optional(v.string()),
+      apolloOrgId: v.optional(v.string()),
+      industry: v.optional(v.string()),
+      employees: v.optional(v.number()),
+      city: v.optional(v.string()),
+      country: v.optional(v.string()),
+    }),
+    sequence: v.optional(
+      v.object({
+        id: v.string(),
+        name: v.string(),
+        emailAccountId: v.string(),
+        /* active until a reply, a bounce or Apollo says it ended. */
+        status: v.union(v.literal("active"), v.literal("replied"), v.literal("bounced"), v.literal("finished")),
+        addedAt: v.number(),
+      }),
+    ),
+    segment: v.string(),
+    credits: v.number(),
+    importedBy: v.string(),
+    importedAt: v.number(),
+    negocioId: v.optional(v.id("negocios")),
+  })
+    .index("by_apollo_person", ["apolloPersonId"])
+    .index("by_apollo_contact", ["apolloContactId"])
+    .index("by_sequence_status", ["sequence.id", "sequence.status"])
+    .index("by_phone_request", ["phoneRequestId"]),
+
+  /* The Apollo sequences with someone of ours still in them: what
+     apollo.pollSequences reads every 15 minutes. A row goes when nobody is
+     left active in it. */
+  apolloSequencePolls: defineTable({
+    sequenceId: v.string(),
+    name: v.string(),
+    lastCheckedAt: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+  }).index("by_sequence", ["sequenceId"]),
+
   funis: defineTable({
-    /* lib/funis.ts → CHAVES_FUNIL: reservas, pedidos, candidaturas. */
+    /* lib/funis.ts → CHAVES_FUNIL. */
     chave: v.string(),
     etapas: v.array(
       v.object({

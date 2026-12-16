@@ -7,7 +7,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { exigirAdmin, lerAcesso, permite, temCapacidade, type Acesso } from "./lib/admin";
 import { chega, type Capacidade, type Nivel } from "./lib/permissoes";
-import { CHAVES_FUNIL, FUNIS, SEGMENTOS, eChaveFunil, moduloDoCartao, modulosDoFunil, segmentoDaOrigem, tituloDaOrigem, type ChaveFunil, type Etapa } from "./lib/funis";
+import { CHAVES_FUNIL, FUNIS, LEGACY_FUNNEL_KEYS, SEGMENTOS, eChaveFunil, moduloDoCartao, modulosDoFunil, segmentoDaOrigem, tituloDaOrigem, type ChaveFunil, type Etapa } from "./lib/funis";
 import { bookingOrders, colocarNoFunil, entrarNoFunil, entrarReservaNoFunil } from "./lib/funilEntrada";
 import { chargedAmount, isCheckoutExperience } from "./lib/chargedAmount";
 import { aplicarEtapaNaOrigem } from "./lib/funilEstado";
@@ -34,7 +34,7 @@ const FECHADOS_VISIVEIS_MS = 30 * 86_400_000;
 /* Uma coluna aberta com mais do que isto já não se trabalha a arrastar. */
 const MAX_POR_COLUNA = 300;
 
-const vChave = v.union(v.literal("reservas"), v.literal("medida"), v.literal("parcerias"), v.literal("candidaturas"));
+const vChave = v.union(v.literal("reservas"), v.literal("medida"), v.literal("inbound"), v.literal("outbound"), v.literal("candidaturas"));
 const vEtapa = v.object({
   id: v.string(),
   nome: v.string(),
@@ -626,7 +626,7 @@ export const mover = mutation({
     }
     if (mudaEtapa) await aplicarEtapaNaOrigem(ctx, n, funil.etapas, etapaId, quem(acesso));
     /* Onboarding concluído: a parceria ganha entra na Carteira (contactos.ts). */
-    if (mudaEtapa && funil.chave === "parcerias" && destino.tipo === "ganho") await ativarCarteira(ctx, n);
+    if (mudaEtapa && (funil.chave === "inbound" || funil.chave === "outbound") && destino.tipo === "ganho") await ativarCarteira(ctx, n);
 
     const agora = Date.now();
     await ctx.db.patch(id, {
@@ -950,8 +950,9 @@ export const fixBookingCardValues = internalMutation({
 });
 
 /*
- * Os três funis, com as etapas com que começam (lib/funis.ts). Pode correr
- * mais de uma vez: o que já existe fica. Apaga os que já não existem (os
+ * Os funis, com as etapas com que começam (lib/funis.ts). Pode correr
+ * mais de uma vez: o que já existe fica, e um funil que mudou de chave
+ * (LEGACY_FUNNEL_KEYS) muda de nome com os cartões. Apaga os que já não existem (os
  * da primeira versão, sem chave, o dos pedidos e o das candidaturas), com
  * os seus cartões, e o
  * módulo «funis» que a primeira versão deu aos cargos.
@@ -961,6 +962,22 @@ export const criarFunisIniciais = internalMutation({
   args: {},
   handler: async (ctx) => {
     const agora = Date.now();
+    /* Renamed keys first («parcerias» is «inbound» since 2026-12-16): the
+       loop below deletes every unknown key with its cards, and would have
+       taken the whole partners funnel. The automations that name the old
+       key follow. Idempotent. */
+    const renomeados: string[] = [];
+    for (const [antiga, nova] of Object.entries(LEGACY_FUNNEL_KEYS)) {
+      const velho = await ctx.db.query("funis").withIndex("by_chave", (q) => q.eq("chave", antiga)).first();
+      if (!velho) continue;
+      if (await funilPorChave(ctx, nova)) throw new ConvexError(`Há os funis «${antiga}» e «${nova}» ao mesmo tempo: junte-os à mão antes de correr isto.`);
+      await ctx.db.patch(velho._id, { chave: nova, atualizadoEm: agora });
+      renomeados.push(`${antiga} → ${nova}`);
+    }
+    for (const a of await ctx.db.query("automations").collect()) {
+      const nova = a.filters.funnel ? LEGACY_FUNNEL_KEYS[a.filters.funnel] : undefined;
+      if (nova) await ctx.db.patch(a._id, { filters: { ...a.filters, funnel: nova } });
+    }
     let apagados = 0;
     for (const f of await ctx.db.query("funis").collect()) {
       /* Os que já não existem (os da primeira versão, sem chave, e o dos
@@ -986,7 +1003,7 @@ export const criarFunisIniciais = internalMutation({
         await ctx.db.patch(c._id, { permissoes: c.permissoes.filter((p) => p.modulo !== "funis"), actualizadoEm: agora });
       }
     }
-    return { criados, cartoesAntigosApagados: apagados };
+    return { renomeados, criados, cartoesAntigosApagados: apagados };
   },
 });
 
@@ -1281,7 +1298,7 @@ export const responsaveis = query({
 export const moverCandidaturas = internalMutation({
   args: {},
   handler: async (ctx) => {
-    const parcerias = await funilPorChave(ctx, "parcerias");
+    const parcerias = await funilPorChave(ctx, "inbound");
     const destino = await funilPorChave(ctx, "candidaturas");
     if (!destino) throw new ConvexError("O funil das Candidaturas ainda não existe: corra primeiro funis:criarFunisIniciais.");
     if (!parcerias) return { movidos: 0 };

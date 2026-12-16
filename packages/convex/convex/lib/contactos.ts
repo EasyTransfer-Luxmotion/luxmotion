@@ -132,7 +132,7 @@ export function relacaoDaOrigem(origem: string | undefined): Relacao | null {
   /* As candidaturas de empresa são empresas de transporte (com motoristas
      e veículos): motoristas, como empresa. As de motorista, individuais. */
   if (origem === "driverApplications" || origem === "partnerApplications") return "motoristas";
-  if (origem === "partnerLeads") return "parceiros";
+  if (origem === "partnerLeads" || origem === "prospects") return "parceiros";
   /* As reservas e os seis formulários de pedido. */
   return "clientes";
 }

@@ -144,10 +144,8 @@ export function matchesBoardFilters(key: string, f: BoardFilters, today: string,
   }
   const since = periodStart(f.period, today);
   if (since !== undefined && x.criadoEm < since) return false;
-  if (key === "parcerias") {
-    if (f.record && x.origem !== RECORD_ORIGINS[f.record]) return false;
-    if (f.type && x.segmento !== f.type) return false;
-  }
+  if (key === "inbound" && f.record && x.origem !== RECORD_ORIGINS[f.record]) return false;
+  if ((key === "inbound" || key === "outbound") && f.type && x.segmento !== f.type) return false;
   if (key === "medida" && f.type) {
     const origin = QUOTE_TYPES[f.type];
     if (origin && x.origem !== origin) return false;

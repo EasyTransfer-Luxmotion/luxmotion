@@ -232,7 +232,7 @@ describe("Candidaturas: the CRM", () => {
     await apply();
     expect(cards(await board("candidaturas")).map((c) => c.titulo)).toHaveLength(1);
     expect(cards(await board("candidaturas"))[0]).toMatchObject({ registo: "manual", documentacao: "falta", categorias: ["business"] });
-    expect(cards(await board("parcerias"))).toHaveLength(0);
+    expect(cards(await board("inbound"))).toHaveLength(0);
   });
 
   test("filters: kind, registered by, zone, category, documents, owner", async () => {
@@ -293,7 +293,7 @@ describe("Candidaturas: the CRM", () => {
   });
 
   test("moving the old application cards out of Parcerias, by stage", async () => {
-    const parcerias = (await t.run((ctx) => ctx.db.query("funis").withIndex("by_chave", (q) => q.eq("chave", "parcerias")).first()))!;
+    const parcerias = (await t.run((ctx) => ctx.db.query("funis").withIndex("by_chave", (q) => q.eq("chave", "inbound")).first()))!;
     const mk = (etapaId: string, origem: "driverApplications" | "partnerLeads") =>
       t.run((ctx) =>
         ctx.db.insert("negocios", { funilId: parcerias._id, etapaId, ordem: 0, origem, titulo: etapaId, pessoa: { nome: "x" }, criadoEm: 0, atualizadoEm: 0, movidoEm: 0 }),

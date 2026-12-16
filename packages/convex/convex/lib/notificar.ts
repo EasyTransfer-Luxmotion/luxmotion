@@ -87,7 +87,7 @@ export function construirPedido(
   }
   /* partnerLeads */
   const empresa = typeof doc.companyName === "string" && doc.companyName.trim() ? ` · ${doc.companyName.trim()}` : "";
-  return { ...base, tipo: "lead", titulo: "Nova lead de parceria", detalhe: `${nome}${empresa}`, href: `/partner-leads?estado=todas&lead=${id}` };
+  return { ...base, tipo: "lead", titulo: "Nova lead de parceria", detalhe: `${nome}${empresa}`, href: `/inbound?estado=todas&lead=${id}` };
 }
 
 export async function notificarPedido(ctx: MutationCtx, tabela: Exclude<TabelaLead, "newsletterSubscriptions">, id: string) {

@@ -50,12 +50,18 @@ const DEFINICAO = [
   },
   {
     id: "parceiros",
-    titulo: "Parceiros",
-    /* Same names and order as the sidebar (2026-11-30): «Parcerias» there is
-       the leads funnel, and the partners' pages are «Páginas». The keys stay
-       (they are what the roles have saved). */
+    titulo: "Comercial",
+    /* Same names and order as the sidebar (2026-12-16): «Inbound» is the
+       leads funnel (it was «Parcerias»), «Outbound» the Apollo prospects,
+       and the partners' pages are «Páginas». The keys stay (they are what
+       the roles have saved). */
     modulos: [
-      { chave: "leads", titulo: "Parcerias", ajuda: "O funil das parcerias: as leads da página Hotéis e das páginas dos parceiros, e o seguimento comercial." },
+      { chave: "leads", titulo: "Inbound", ajuda: "O funil dos parceiros que chegam até nós: as leads da página Hotéis e das páginas dos parceiros, e o seguimento comercial." },
+      {
+        chave: "outbound",
+        titulo: "Outbound",
+        ajuda: "Os parceiros que vamos buscar: pesquisar e importar prospects do Apollo (gasta créditos), pô-los nas sequências de email e o seguimento até fechar.",
+      },
       { chave: "candidaturas", titulo: "Candidaturas", ajuda: "O funil dos motoristas e das empresas de motoristas que se candidataram. Os documentos pedem «Ver documentos pessoais»." },
       { chave: "parcerias", titulo: "Páginas", ajuda: "As páginas e os checkouts dos parceiros: endereço, aspeto, percentagem e frota de cada um." },
     ],
@@ -119,7 +125,7 @@ const DEFINICAO = [
       {
         chave: "integracoes",
         titulo: "Integrações",
-        ajuda: "O estado das ligações à CloudTalk, Calendly, Google Drive, DocuSign, Moloni, Moloni ON, WhatsApp e Resend, a verificação de cada uma e o programa que fatura.",
+        ajuda: "O estado das ligações à CloudTalk, Calendly, Google Drive, DocuSign, Moloni, Moloni ON, WhatsApp, Resend, Apollo e as restantes, a verificação de cada uma e o programa que fatura.",
       },
     ],
   },

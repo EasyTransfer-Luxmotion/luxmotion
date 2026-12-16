@@ -444,20 +444,54 @@ Pipedrive), avisar por email (`avisarPedido`) e medir a conversão
 (`medirPedidoDeOrcamento`) — esta última **só depois** de a mutation resolver,
 nunca ao carregar em enviar.
 
-**Funis substituem o Pipedrive.** Três funis (`lib/funis.ts`), cada um com
+**Funis substituem o Pipedrive.** Cinco funis (`lib/funis.ts`), cada um com
 quadro e lista no dashboard e os mesmos filtros nas duas vistas:
 Operação → Reservas (`reservas`: reservas pagas no site e nos sites dos
 parceiros, despacho), Operação → Orçamentos (`medida`: os pedidos de
-orçamento — casamentos, ultra-luxo, corporate, escolas) e Parcerias
-(`parcerias`: leads da página Hotéis e todas as candidaturas). Os segmentos
-são filtros, não funis. Não se criam funis: configuram-se as etapas. Cada
+orçamento — casamentos, ultra-luxo, corporate, escolas), Comercial → Inbound
+(`inbound`: os parceiros que chegam até nós, leads da página Hotéis e os
+criados à mão), Comercial → Outbound (`outbound`: os que vamos buscar ao
+Apollo) e Comercial → Candidaturas (`candidaturas`). Os segmentos são
+filtros, não funis. Não se criam funis: configuram-se as etapas. Cada
 registo cai sozinho na 1.ª etapa aberta do seu funil (`lib/funilEntrada.ts`),
 na mesma transação em que é gravado; o `by_origem` trava repetições. A etapa
 e o estado do registo andam juntos nos dois sentidos (`lib/funilEstado.ts`).
-O quadro das Parcerias junta dois módulos de permissão: abre com Leads ou
+O quadro do Inbound junta dois módulos de permissão: abre com Leads ou
 Candidaturas, e cada cartão pede o da sua origem (`moduloDoCartao`).
 Num ambiente novo: `npx convex run funis:criarFunisIniciais` e
 `funis:preencher '{"dias":30}'`.
+
+**O Inbound chamava-se Parcerias** (chave `parcerias`, ecrã `/partner-leads`)
+até 2026-12-16. O `criarFunisIniciais` **apaga os funis com chave que não
+conhece, com os cartões**: por isso muda primeiro o nome dos que estão em
+`LEGACY_FUNNEL_KEYS` (e o filtro das automações que os nomeiam). Para mudar
+outra chave, acrescentá-la lá, nunca só trocar em `CHAVES_FUNIL`. O
+`promover.sh` corre-o logo a seguir a publicar o Convex. O módulo de
+permissão do Inbound continua a ser `leads` (está gravado nos cargos);
+`/partner-leads` reencaminha para `/inbound` no dashboard.
+
+**Outbound e Apollo** (`apollo.ts`, `lib/apollo.ts`; Comercial → Outbound →
+«Procurar no Apollo»). Módulo de permissão `outbound`.
+- **Só a importação gasta créditos.** A pesquisa é gratuita, mas não traz
+  email, telefone nem o apelido. Importar (`people/bulk_match`) gasta cerca
+  de 1 crédito por email e até mais 8 por telemóvel. O telemóvel escolhe-se
+  em cada importação e chega minutos depois: lê-se em `webhook_result` por
+  uma action agendada (`fetchPhones`), sem webhook público.
+- Cada pessoa importada é um `prospects` e um cartão em «Prospect». Com
+  sequência, vira contacto no Apollo (`run_dedupe`), entra na sequência e o
+  cartão passa a «Em sequência». Quem não tem email fica em «Prospect».
+- **O Apollo não tem webhooks de atividade.** Um cron de 15 em 15 minutos
+  (`apollo:pollSequences`) lê as respostas (pelas classes de resposta, sem
+  «fora do escritório») e os bounces das sequências com alguém nosso ativo
+  (`apolloSequencePolls`). Uma resposta move o cartão para «Respondeu» só se
+  ainda estiver em «Em sequência», escreve na história e vai para o sino.
+- **As respostas ficam na caixa da conta que envia, no Apollo.** Não entram
+  nas Conversas. As sequências e as contas de email criam-se no Apollo; o
+  back-office só as escolhe.
+- Variável: `APOLLO_API_KEY` (plano pago, com acesso a todos os endpoints).
+  Sem ela, os ecrãs dizem que não está ligado e o cron não faz nada.
+- Num ambiente novo: `funis:criarFunisIniciais` e
+  `equipa:modulosNovosNosCargos` (dá o `outbound` ao cargo Comercial).
 
 **Atribuição.** Três coisas distintas, três campos distintos, nunca misturar:
 `partnershipName` (parceiro, relação comercial), `adSource` (origem observada

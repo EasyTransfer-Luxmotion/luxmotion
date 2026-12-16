@@ -7,7 +7,8 @@
 #      o branch de destino avança sem conflitos;
 #   2. tipos e testes do Convex;
 #   3. publica o Convex do ambiente (deploy key em ~/.config/luxmotion/);
-#   4. corre a migração dos agregados (orderFacts:backfill) e espera que acabe,
+#   4. acerta os funis (funis:criarFunisIniciais: chaves que mudaram e funis
+#      novos), corre a migração dos agregados (orderFacts:backfill) e espera que acabe,
 #      a dos carros para as tarifas (veiculos:migrarParaTarifas) e a dos
 #      veículos com tamanhos (frota:migrar) e a do valor dos orçamentos
 #      convertidos (funis:valorDosConvertidos), e os módulos novos nos cargos
@@ -92,6 +93,19 @@ convex() { (cd "$RAIZ/packages/convex" && env -u CONVEX_DEPLOYMENT npx convex "$
 simulacao="$(convex deploy -y --dry-run --codegen disable 2>&1 || true)"
 grep -q "Deploying to https://$DEPLOYMENT\." <<<"$simulacao" || falha "a simulação não aponta para $DEPLOYMENT: não publiquei"
 convex deploy -y --codegen disable
+
+# Logo a seguir a publicar: os funis que mudaram de chave («parcerias» passou a
+# «inbound», 2026-12-16) e os novos (Outbound). Até isto correr, uma lead da
+# página Hotéis fica gravada mas sem cartão. Muda o nome antes de apagar o que
+# não conhece, por isso não perde cartões. Idempotente.
+passo "Funis (funis:criarFunisIniciais)"
+convex run funis:criarFunisIniciais | node -e '
+  let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+    const r = JSON.parse(s.slice(s.indexOf("{")));
+    const partes = [...r.renomeados, ...r.criados.map((c) => "criado " + c)];
+    if (r.cartoesAntigosApagados) partes.push(r.cartoesAntigosApagados + " cartões de funis antigos apagados");
+    console.log("  " + (partes.length ? partes.join("; ") : "nada por acertar"));
+  });'
 
 # ── 4. Migração dos agregados ────────────────────────────────────────────
 passo "Migração dos agregados (orderFacts:backfill)"

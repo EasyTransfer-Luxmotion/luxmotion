@@ -34,7 +34,7 @@ async function seed() {
   const pick = <T,>(a: readonly T[]) => a[Math.floor(r() * a.length)]!;
   const etapas = [{ id: "e1", nome: "Novo", cor: "#000", tipo: "aberta" as const }];
   const funis = await t.run(async (ctx) =>
-    Promise.all(["reservas", "medida", "parcerias"].map((chave) => ctx.db.insert("funis", { chave, etapas, criadoEm: 0, atualizadoEm: 0 }))),
+    Promise.all(["reservas", "medida", "inbound"].map((chave) => ctx.db.insert("funis", { chave, etapas, criadoEm: 0, atualizadoEm: 0 }))),
   );
   const partner = await t.run((ctx) => ctx.db.insert("partnerships", { name: "Hotel Sol", slug: "hotel-sol", theme: {} }));
   const orgs: Id<"organizacoes">[] = [];

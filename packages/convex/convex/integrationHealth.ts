@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { aerodataboxRequest } from "./lib/aerodatabox";
+import { ApolloError, apiProfile } from "./lib/apollo";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { exigirAdminAccao } from "./lib/adminAccao";
@@ -198,6 +199,17 @@ const CHECKS: Partial<Record<VendorKey, (ctx: ActionCtx) => Promise<CheckResult>
     const r = await call(`https://${host}/${encodeURIComponent(zone)}/`, { headers: { AccessKey: env("BUNNY_STORAGE_PASSWORD"), Accept: "application/json" } });
     if (!r.ok) return refused("O Bunny", r);
     return { ok: true, detail: `Ligada à storage zone «${zone}»; CDN em ${env("BUNNY_CDN_URL")}.` };
+  },
+
+  /* Who the key acts as: free, no credits. */
+  async apollo() {
+    try {
+      const who = await apiProfile();
+      return { ok: true, detail: who ? `Ligada como ${who}.` : "Ligada." };
+    } catch (e) {
+      if (e instanceof ApolloError) return refused("O Apollo", new Response(e.body, { status: e.status }));
+      throw e;
+    }
   },
 
   /* An airport by code: 1 unit, a flight lookup would be 2. */

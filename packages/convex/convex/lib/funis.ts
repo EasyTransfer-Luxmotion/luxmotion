@@ -1,6 +1,6 @@
 /*
- * Os três funis do back-office — Serviços do website, Serviços por medida e
- * Parcerias — e o que
+ * Os funis do back-office — Reservas, Orçamentos, Inbound, Outbound e
+ * Candidaturas — e o que
  * eles e o dashboard têm de dizer da mesma maneira: que origens caem em cada
  * um, que módulo de permissão o abre, as etapas com que começa e as cores.
  *
@@ -14,13 +14,29 @@
 
 /* «reservas» é Operação → Reservas (os transfers pagos no site e nos sites
    dos parceiros: despacho); «medida» é Operação → Orçamentos (casamentos,
-   ultra-luxo, corporate, escolas: venda); «parcerias» é a aquisição de
-   parceiros (leads da página Hotéis e todas as candidaturas). Os que houve
+   ultra-luxo, corporate, escolas: venda); «inbound» é a aquisição de
+   parceiros que chegam até nós (leads da página Hotéis), «outbound» a dos
+   que vamos buscar ao Apollo. Os que houve
    antes («pedidos», «candidaturas») apaga-os criarFunisIniciais. */
 /* «candidaturas» (dashboard spec v1.0, 5) is the CRM of drivers' and
    fleets' applications, apart from the commercial partnerships since 2026-11-27. */
-export const CHAVES_FUNIL = ["reservas", "medida", "parcerias", "candidaturas"] as const;
+/* «inbound» was «parcerias» until 2026-12-16 (the partners that come to us,
+   beside the «outbound» ones we go and find in Apollo): criarFunisIniciais
+   renames the stored row through LEGACY_FUNNEL_KEYS before it deletes
+   anything unknown, or the funnel would go with all its cards. */
+export const CHAVES_FUNIL = ["reservas", "medida", "inbound", "outbound", "candidaturas"] as const;
 export type ChaveFunil = (typeof CHAVES_FUNIL)[number];
+
+export const LEGACY_FUNNEL_KEYS: Readonly<Record<string, ChaveFunil>> = { parcerias: "inbound" };
+
+/* The back-office screen of each funnel (bell links, «open the card»). */
+export const SCREEN_OF_FUNNEL: Record<ChaveFunil, string> = {
+  reservas: "/orders",
+  medida: "/inbox",
+  inbound: "/inbound",
+  outbound: "/outbound",
+  candidaturas: "/applications",
+};
 
 export function eChaveFunil(x: string): x is ChaveFunil {
   return (CHAVES_FUNIL as readonly string[]).includes(x);
@@ -38,7 +54,9 @@ export const ORIGENS_FUNIL = [
   { chave: "weddingQuoteSubmissions", titulo: "Casamento", funil: "medida" },
   { chave: "schoolQuoteSubmissions", titulo: "Escolas", funil: "medida" },
   { chave: "corporateRequests", titulo: "Proposta corporate", funil: "medida" },
-  { chave: "partnerLeads", titulo: "Lead do site", funil: "parcerias" },
+  { chave: "partnerLeads", titulo: "Lead do site", funil: "inbound" },
+  /* Outbound: a prospect found and imported from Apollo (apollo.ts). */
+  { chave: "prospects", titulo: "Apollo", funil: "outbound" },
   { chave: "driverApplications", titulo: "Candidatura de motorista", funil: "candidaturas" },
   { chave: "partnerApplications", titulo: "Candidatura de empresa", funil: "candidaturas" },
   /* Criado à mão: o funil é o do quadro onde se carregou em «Novo». */
@@ -92,7 +110,7 @@ export const CORES_ETAPA = [
 export type Etapa = { id: string; nome: string; cor: string; tipo: TipoEtapa };
 
 /*
- * O quadro das Parcerias junta leads e candidaturas, que são dois módulos de
+ * O quadro do Inbound (antes Parcerias) junta leads e candidaturas, que são dois módulos de
  * permissão. Com um só («leads»), o Comercial via as candidaturas dos
  * motoristas (nome, telefone, zona) sem ter Candidaturas, e a Operação, que
  * trata delas, não abria o quadro. Cada cartão segue o módulo da sua origem;
@@ -100,22 +118,24 @@ export type Etapa = { id: string; nome: string; cor: string; tipo: TipoEtapa };
  */
 const ORIGENS_CANDIDATURA = new Set(["partnerApplications", "driverApplications"]);
 
-export function moduloDoCartao(chave: ChaveFunil, origem: string): "reservas" | "pedidos" | "leads" | "candidaturas" {
+type FunnelModule = "reservas" | "pedidos" | "leads" | "outbound" | "candidaturas";
+
+export function moduloDoCartao(chave: ChaveFunil, origem: string): FunnelModule {
   /* An application card still in the partnerships funnel (before the move
      to its own CRM) keeps needing Candidaturas. */
-  if (chave === "parcerias" && ORIGENS_CANDIDATURA.has(origem)) return "candidaturas";
+  if (chave === "inbound" && ORIGENS_CANDIDATURA.has(origem)) return "candidaturas";
   return FUNIS[chave].modulo;
 }
 
-export function modulosDoFunil(chave: ChaveFunil): ("reservas" | "pedidos" | "leads" | "candidaturas")[] {
-  return chave === "parcerias" ? ["leads", "candidaturas"] : [FUNIS[chave].modulo];
+export function modulosDoFunil(chave: ChaveFunil): FunnelModule[] {
+  return chave === "inbound" ? ["leads", "candidaturas"] : [FUNIS[chave].modulo];
 }
 
 /* Cada funil: o nome, o módulo de permissão que o abre (o do ecrã onde vive),
    se se criam cartões à mão, e as etapas com que começa. */
 export const FUNIS: Record<
   ChaveFunil,
-  { titulo: string; modulo: "reservas" | "pedidos" | "leads" | "candidaturas"; manual: boolean; etapas: Etapa[] }
+  { titulo: string; modulo: FunnelModule; manual: boolean; etapas: Etapa[] }
 > = {
   reservas: {
     titulo: "Reservas",
@@ -142,8 +162,8 @@ export const FUNIS: Record<
       { id: "perdido", nome: "Perdido", cor: "#dc2626", tipo: "perdido" },
     ],
   },
-  parcerias: {
-    titulo: "Parcerias",
+  inbound: {
+    titulo: "Inbound",
     modulo: "leads",
     manual: true,
     etapas: [
@@ -156,6 +176,23 @@ export const FUNIS: Record<
       { id: "reativacao", nome: "Reativação", cor: "#b8954f", tipo: "aberta" },
       { id: "onboarding", nome: "Onboarding", cor: "#16a34a", tipo: "ganho" },
       { id: "perdido", nome: "Perdido", cor: "#dc2626", tipo: "perdido" },
+    ],
+  },
+  /* The partners we go and find: prospects imported from Apollo, put in one
+     of its email sequences, and worked to the end here (not handed to the
+     inbound funnel). «Em sequência» and «Respondeu» are moved by apollo.ts. */
+  outbound: {
+    titulo: "Outbound",
+    modulo: "outbound",
+    manual: true,
+    etapas: [
+      { id: "prospect", nome: "Prospect", cor: "#64748b", tipo: "aberta" },
+      { id: "sequence", nome: "Em sequência", cor: "#3b82f6", tipo: "aberta" },
+      { id: "replied", nome: "Respondeu", cor: "#d97706", tipo: "aberta" },
+      { id: "meeting", nome: "Reunião", cor: "#8b5cf6", tipo: "aberta" },
+      { id: "proposal", nome: "Proposta", cor: "#0d9488", tipo: "aberta" },
+      { id: "won", nome: "Parceiro ganho", cor: "#16a34a", tipo: "ganho" },
+      { id: "lost", nome: "Perdido", cor: "#dc2626", tipo: "perdido" },
     ],
   },
   /* Dashboard spec v1.0, 5.1. Applications come from the site or are
@@ -181,13 +218,16 @@ export const FUNIS: Record<
  * Os segmentos de cada funil: no arranque, um filtro (não um funil cada).
  * Vêm da origem do cartão; num cartão criado à mão escolhe-se.
  */
+const PARTNER_SEGMENTS = ["Hotelaria", "Weddings", "Agências e operadores", "Restauração", "Outro"];
+
 export const SEGMENTOS: Record<ChaveFunil, string[]> = {
   /* Bookings and quotes: the type of service (lib/tipoServico.ts). */
   reservas: ["Transfer", "Tour", "Casamento", "Corporate", "Escolas", "Ultra Luxo", "Eventos"],
   medida: ["Transfer", "Tour", "Casamento", "Corporate", "Escolas", "Ultra Luxo", "Eventos"],
   /* Without the drivers: applications have their own funnel since the
      dashboard spec, and the filter offered two segments that were always empty. */
-  parcerias: ["Hotelaria", "Weddings", "Agências e operadores", "Restauração", "Outro"],
+  inbound: PARTNER_SEGMENTS,
+  outbound: PARTNER_SEGMENTS,
   candidaturas: ["Motoristas", "Empresas de motoristas"],
 };
 

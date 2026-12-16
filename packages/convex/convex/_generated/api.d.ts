@@ -10,6 +10,7 @@
 
 import type * as acesso from "../acesso.js";
 import type * as addonImages from "../addonImages.js";
+import type * as apollo from "../apollo.js";
 import type * as artigos from "../artigos.js";
 import type * as assinaturas from "../assinaturas.js";
 import type * as automations from "../automations.js";
@@ -63,6 +64,7 @@ import type * as lib_admin from "../lib/admin.js";
 import type * as lib_adminAccao from "../lib/adminAccao.js";
 import type * as lib_aerodatabox from "../lib/aerodatabox.js";
 import type * as lib_aeroportos from "../lib/aeroportos.js";
+import type * as lib_apollo from "../lib/apollo.js";
 import type * as lib_attach from "../lib/attach.js";
 import type * as lib_automations_counts from "../lib/automations/counts.js";
 import type * as lib_automations_engine from "../lib/automations/engine.js";
@@ -197,6 +199,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   acesso: typeof acesso;
   addonImages: typeof addonImages;
+  apollo: typeof apollo;
   artigos: typeof artigos;
   assinaturas: typeof assinaturas;
   automations: typeof automations;
@@ -250,6 +253,7 @@ declare const fullApi: ApiFromModules<{
   "lib/adminAccao": typeof lib_adminAccao;
   "lib/aerodatabox": typeof lib_aerodatabox;
   "lib/aeroportos": typeof lib_aeroportos;
+  "lib/apollo": typeof lib_apollo;
   "lib/attach": typeof lib_attach;
   "lib/automations/counts": typeof lib_automations_counts;
   "lib/automations/engine": typeof lib_automations_engine;

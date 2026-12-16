@@ -393,7 +393,7 @@ describe("Applications and partners", () => {
     await withDocusign();
     fakeVendors();
     const { negocioId, organizacaoId } = await t.run(async (ctx) => {
-      const funil = (await ctx.db.query("funis").collect()).find((f) => f.chave === "parcerias")!;
+      const funil = (await ctx.db.query("funis").collect()).find((f) => f.chave === "inbound")!;
       const organizacaoId = await ctx.db.insert("organizacoes", { nome: "Hotel Avenida", nomeNormalizado: "hotel avenida", etiquetas: [], criadoEm: 0, atualizadoEm: 0 });
       const negocioId = await ctx.db.insert("negocios", {
         funilId: funil._id,
@@ -415,7 +415,7 @@ describe("Applications and partners", () => {
     await postDocusign("envelope-completed", "env-1");
     const signedAt = (await t.run((ctx) => ctx.db.query("assinaturas").first()))!.assinadoEm!;
     /* Won later: the Carteira's acceptance is the day it signed. */
-    const ganho = (await t.run((ctx) => ctx.db.query("funis").collect())).find((f) => f.chave === "parcerias")!.etapas.find((e) => e.tipo === "ganho")!;
+    const ganho = (await t.run((ctx) => ctx.db.query("funis").collect())).find((f) => f.chave === "inbound")!.etapas.find((e) => e.tipo === "ganho")!;
     await as().mutation(api.funis.mover, { id: negocioId, etapaId: ganho.id });
     expect((await t.run((ctx) => ctx.db.get(organizacaoId)))!.carteira!.aceiteEm).toBe(signedAt);
   });

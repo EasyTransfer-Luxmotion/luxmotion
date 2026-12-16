@@ -65,9 +65,9 @@ async function servicosDoDia(ctx: QueryCtx, dia: string): Promise<number> {
  * novos), que não dizia se já alguém lhes tinha pegado. null sem funil —
  * aí fica o número antigo.
  */
-async function naPrimeiraEtapa(ctx: QueryCtx, chave: string, ver: (origem: string) => boolean = () => true): Promise<number | null> {
+async function naPrimeiraEtapa(ctx: QueryCtx, chave: string, ver: (origem: string) => boolean = () => true, etapaId?: string): Promise<number | null> {
   const funil = await ctx.db.query("funis").withIndex("by_chave", (q) => q.eq("chave", chave)).first();
-  const primeira = funil?.etapas.find((e) => e.tipo === "aberta");
+  const primeira = etapaId ? funil?.etapas.find((e) => e.id === etapaId) : funil?.etapas.find((e) => e.tipo === "aberta");
   if (!funil || !primeira) return null;
   const docs = await ctx.db
     .query("negocios")
@@ -126,14 +126,18 @@ export const porTratar = query({
     ]);
 
     const [leadsQuadro, pedidosQuadro, servicosQuadro] = await Promise.all([
-      /* As Parcerias juntam leads e candidaturas: conta só os cartões que esta
+      /* O Inbound junta leads e candidaturas: conta só os cartões que esta
          pessoa vê no quadro (ver moduloDoCartao). */
       ve("leads") || ve("candidaturas")
-        ? naPrimeiraEtapa(ctx, "parcerias", (o) => ve(moduloDoCartao("parcerias", o)))
+        ? naPrimeiraEtapa(ctx, "inbound", (o) => ve(moduloDoCartao("inbound", o)))
         : Promise.resolve(0),
       ve("pedidos") ? naPrimeiraEtapa(ctx, "medida") : Promise.resolve(0),
       ve("reservas") ? naPrimeiraEtapa(ctx, "reservas") : Promise.resolve(0),
     ]);
+
+    /* Outbound: who replied to a sequence and is waiting for us (apollo.ts
+       moves them to «Respondeu»). */
+    const outbound = ve("outbound") ? ((await naPrimeiraEtapa(ctx, "outbound", undefined, "replied")) ?? 0) : 0;
 
     /* Applications have their own CRM: the cards in its first stage. */
     const candidaturasQuadro = ve("candidaturas") ? await naPrimeiraEtapa(ctx, "candidaturas") : null;
@@ -153,6 +157,7 @@ export const porTratar = query({
          atribuir. */
       reservasHoje: servicosQuadro ?? reservasHoje,
       conversas: conversas ?? 0,
+      outbound,
       limite: LIMITE,
     };
   },

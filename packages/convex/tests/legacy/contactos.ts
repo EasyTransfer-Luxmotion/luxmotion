@@ -101,7 +101,7 @@ async function segmentos(ctx: QueryCtx, contactos: Doc<"contactos">[], orgs: Doc
   const chaves = new Map((await ctx.db.query("funis").collect()).map((f) => [f._id as string, f.chave]));
   for (const n of await ctx.db.query("negocios").collect()) {
     const chave = chaves.get(n.funilId);
-    const r: Relacao | null = chave === "parcerias" ? (relacaoDaOrigem(n.origem) === "motoristas" ? "motoristas" : "parceiros") : chave ? "clientes" : null;
+    const r: Relacao | null = chave === "inbound" || chave === "outbound" ? (relacaoDaOrigem(n.origem) === "motoristas" ? "motoristas" : "parceiros") : chave ? "clientes" : null;
     juntar(n.contactoId, r);
     juntar(n.organizacaoId, r);
   }

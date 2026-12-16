@@ -73,4 +73,8 @@ crons.daily(
   {},
 );
 
+// Outbound: the replies and bounces of the Apollo sequences (Apollo has no
+// activity webhooks). Does nothing when no sequence has anyone of ours.
+crons.interval("poll apollo sequences", { minutes: 15 }, internal.apollo.pollSequences, {});
+
 export default crons;

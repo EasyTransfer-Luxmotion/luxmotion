@@ -17,6 +17,7 @@ import {
 } from "./lib/conversations";
 import { cartoesDe, reservasDe } from "./contactos";
 import { brandOf, renderEmail } from "./lib/emailTemplates";
+import { eChaveFunil, SCREEN_OF_FUNNEL } from "./lib/funis";
 import { pageArgs } from "./lib/list";
 import { facts } from "./lib/orderFacts";
 import { RESEND_DEFAULT_FROM, sendEmail } from "./lib/resend";
@@ -182,7 +183,6 @@ export const detail = query({
   },
 });
 
-const SCREEN_OF_FUNNEL: Record<string, string> = { parcerias: "/partner-leads", medida: "/inbox", candidaturas: "/applications" };
 
 async function personOf(ctx: QueryCtx, contactoId: Id<"contactos">, thisThread: Id<"conversations">) {
   const [cards, bookings, threads] = await Promise.all([
@@ -203,7 +203,7 @@ async function personOf(ctx: QueryCtx, contactoId: Id<"contactos">, thisThread: 
       etapa: k.etapa,
       cor: k.cor,
       aberto: k.tipo === "aberta",
-      href: `${SCREEN_OF_FUNNEL[k.chave ?? ""] ?? "/orders"}?cartao=${k.id}`,
+      href: `${k.chave && eChaveFunil(k.chave) ? SCREEN_OF_FUNNEL[k.chave] : "/orders"}?cartao=${k.id}`,
     })),
     cardCount: cards.length,
     bookings: bookings.slice(0, 5),

@@ -914,11 +914,12 @@ const CARGOS_INICIAIS: { nome: string; descricao: string; permissoes: Partial<Re
   },
   {
     nome: "Comercial",
-    descricao: "Orçamentos, parcerias e as fichas dos clientes; vê reservas e o catálogo para responder a clientes.",
+    descricao: "Orçamentos, inbound e outbound, parcerias e as fichas dos clientes; vê reservas e o catálogo para responder a clientes.",
     permissoes: {
       pedidos: "editar",
       parcerias: "editar",
       leads: "editar",
+      outbound: "editar",
       contactos: "editar",
       reservas: "ver",
       tours: "ver",

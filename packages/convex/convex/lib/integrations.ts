@@ -12,12 +12,13 @@
  */
 
 export const INTEGRATION_AREAS = [
-  /* Four groups in the panel, not one per vendor kind: ten headings for
+  /* A few groups in the panel, not one per vendor kind: ten headings for
      sixteen cards read as a list of headings. */
   { id: "mensagens", title: "Mensagens e chamadas" },
   { id: "pagamentos", title: "Pagamentos e faturação" },
   { id: "operacao", title: "Operação" },
   { id: "site", title: "Site e conteúdos" },
+  { id: "comercial", title: "Comercial" },
 ] as const;
 
 export type IntegrationArea = (typeof INTEGRATION_AREAS)[number]["id"];
@@ -65,6 +66,7 @@ export const VENDOR_KEYS = [
   "aerodatabox",
   "featurable",
   "googleMaps",
+  "apollo",
 ] as const;
 export type VendorKey = (typeof VENDOR_KEYS)[number];
 
@@ -315,6 +317,22 @@ export const VENDORS: readonly IntegrationVendor[] = [
     env: [{ name: "GOOGLE_MAPS_API_KEY", label: "Chave da API" }],
     webhook: false,
     docs: "https://developers.google.com/maps/documentation/geocoding",
+  },
+  {
+    key: "apollo",
+    area: "comercial",
+    name: "Apollo",
+    purpose: "Prospects e sequências de email do Outbound.",
+    where: ["Comercial → Outbound: «Procurar no Apollo» e importar", "Cartão: a sequência, o cargo, o LinkedIn e as respostas", "Respostas no sininho"],
+    notes: [
+      "Procurar não gasta créditos; importar gasta cerca de 1 por email e até mais 8 por telemóvel.",
+      "As sequências e as contas de email escrevem-se e ligam-se no Apollo; aqui escolhem-se.",
+      "Sem webhooks de atividade: as respostas e os bounces leem-se de 15 em 15 minutos.",
+      "A API pede um plano pago.",
+    ],
+    env: [{ name: "APOLLO_API_KEY", label: "Chave da API (Settings → Integrations → API, com acesso a todos os endpoints)" }],
+    webhook: false,
+    docs: "https://docs.apollo.io/reference/authentication",
   },
 ];
 

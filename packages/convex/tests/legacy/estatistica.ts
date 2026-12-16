@@ -488,7 +488,7 @@ export const parceiros = query({
     /* A angariação: o funil das Parcerias no período. */
     const funil = await ctx.db
       .query("funis")
-      .filter((q) => q.eq(q.field("chave"), "parcerias"))
+      .filter((q) => q.eq(q.field("chave"), "inbound"))
       .first();
     let recebidas = 0;
     let ganhas = 0;

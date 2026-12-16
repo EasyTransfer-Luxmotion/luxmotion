@@ -37,7 +37,7 @@ const LINK_BACKOFFICE: Record<TabelaLead, string> = {
   schoolQuoteSubmissions: "/inbox?tipo=escolas",
   corporateRequests: "/inbox?tipo=corporate",
   newsletterSubscriptions: "/inbox?tipo=newsletter",
-  partnerLeads: "/partner-leads",
+  partnerLeads: "/inbound",
   partnerApplications: "/applications?tipo=parceiros",
   driverApplications: "/applications?tipo=condutores",
 };
