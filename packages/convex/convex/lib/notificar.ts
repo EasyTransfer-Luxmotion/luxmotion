@@ -79,11 +79,11 @@ export function construirPedido(
     return { ...base, tipo: "pedido", titulo: `Novo pedido · ${p.rotulo}`, detalhe: nome, href: `/inbox?estado=todos&pedido=${p.tipo}:${id}` };
   }
   if (tabela === "driverApplications") {
-    return { ...base, tipo: "candidatura", titulo: "Nova candidatura · Motorista", detalhe: nome, href: `/applications?estado=todos&candidatura=motoristas:${id}` };
+    return { ...base, tipo: "candidatura", titulo: "Nova candidatura · Motorista", detalhe: nome, href: `/inbound?funil=candidaturas&estado=todos&candidatura=motoristas:${id}` };
   }
   if (tabela === "partnerApplications") {
     const empresa = typeof doc.companyName === "string" ? doc.companyName : nome;
-    return { ...base, tipo: "candidatura", titulo: "Nova candidatura · Empresa parceira", detalhe: empresa, href: `/applications?estado=todos&candidatura=parceiros:${id}` };
+    return { ...base, tipo: "candidatura", titulo: "Nova candidatura · Empresa parceira", detalhe: empresa, href: `/inbound?funil=candidaturas&estado=todos&candidatura=parceiros:${id}` };
   }
   /* partnerLeads */
   const empresa = typeof doc.companyName === "string" && doc.companyName.trim() ? ` · ${doc.companyName.trim()}` : "";

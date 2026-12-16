@@ -5,6 +5,7 @@ import { onOrderPaid } from "./invoicing";
 import { onCardStage, onOrderChange, onPersonChange } from "./automations/engine";
 import { onRunChange } from "./automations/counts";
 import { syncConversationFacts } from "./conversations";
+import { onContactForHistory, onOrgForHistory, onPageForHistory } from "./partnerChanges";
 import type { DataModel } from "../_generated/dataModel";
 import { LEAD_TABLES, requestSearchText, searchTextOf, syncLeadFacts, syncAddonFacts, syncNewsletterFacts, syncOrderFacts } from "./orderFacts";
 
@@ -49,9 +50,15 @@ triggers.register("automationRuns", async (ctx, change) => {
 
 triggers.register("contactos", async (ctx, change) => {
   await onContactChange(ctx, change.oldDoc, change.newDoc);
+  /* Parcerias → Alterações (lib/partnerChanges.ts). */
+  await onContactForHistory(ctx, change.oldDoc, change.newDoc);
 });
 triggers.register("organizacoes", async (ctx, change) => {
   await onOrgChange(ctx, change.oldDoc, change.newDoc);
+  await onOrgForHistory(ctx, change.oldDoc, change.newDoc);
+});
+triggers.register("partnerships", async (ctx, change) => {
+  await onPageForHistory(ctx, change.oldDoc, change.newDoc);
 });
 triggers.register("negocios", async (ctx, change) => {
   await onCardChange(ctx, change.oldDoc, change.newDoc);

@@ -119,6 +119,21 @@ export async function ligarContacto(ctx: MutationCtx, n: Novo): Promise<{ contac
 export const RELACOES = ["clientes", "parceiros", "motoristas"] as const;
 export type Relacao = (typeof RELACOES)[number];
 
+/*
+ * Parcerias → Parceiros: who is already ours. An organisation in the
+ * portfolio (a won partnership) or an approved fleet, and a driver approved
+ * on their own; a driver of a fleet is under the fleet. Worked out from the
+ * record, like the relations, so it never drifts from what happened.
+ */
+export function inPortfolio(
+  kind: "contactos" | "organizacoes",
+  d: { estadoCarteira?: string; organizacaoId?: unknown; motorista?: { candidatura: { estado: string } } },
+): boolean {
+  const approved = d.motorista?.candidatura.estado === "approved";
+  if (kind === "organizacoes") return Boolean(d.estadoCarteira) || approved;
+  return approved && !d.organizacaoId;
+}
+
 export function eRelacao(x: string): x is Relacao {
   return (RELACOES as readonly string[]).includes(x);
 }

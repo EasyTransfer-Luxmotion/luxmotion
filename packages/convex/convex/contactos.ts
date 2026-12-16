@@ -4,7 +4,7 @@ import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { exigirAdmin, lerAcesso, permite, temCapacidade } from "./lib/admin";
-import { RELACOES, ligarContacto, ligarOrganizacao, normalizarEmail, normalizarNome, normalizarTelefone, relacaoDaOrigem, type Relacao } from "./lib/contactos";
+import { RELACOES, inPortfolio, ligarContacto, ligarOrganizacao, normalizarEmail, normalizarNome, normalizarTelefone, relacaoDaOrigem, type Relacao } from "./lib/contactos";
 import { FUNIS, segmentoDaOrigem, tituloDaOrigem, type ChaveFunil } from "./lib/funis";
 import { local } from "./inicio";
 import { facts } from "./lib/orderFacts";
@@ -24,6 +24,8 @@ import { contactSortKey, rotuloDaOrigem, type ContactSort } from "./lib/contactF
 
 const vTipo = v.union(v.literal("organizacoes"), v.literal("contactos"));
 const vRelacao = v.union(...RELACOES.map((r) => v.literal(r)));
+/* The lists also serve Parcerias → Parceiros: «carteira» (lib/contactos.ts, inPortfolio). */
+const vRelacaoLista = v.union(...RELACOES.map((r) => v.literal(r)), v.literal("carteira"));
 const vEstadoCarteira = v.union(v.literal("ativacao"), v.literal("ativa"), v.literal("semAtividade"), v.literal("suspensa"), v.literal("terminada"));
 
 function semAcentos(s: string) {
@@ -171,7 +173,7 @@ const COLUNAS_CONTACTOS = ["contacto", "pessoas", "vendas", "reservas", "gasto",
 export const lista = query({
   args: {
     tipo: vTipo,
-    relacao: v.optional(vRelacao),
+    relacao: v.optional(vRelacaoLista),
     pesquisa: v.optional(v.string()),
     segmento: v.optional(v.string()),
     responsavel: v.optional(v.string()),
@@ -188,7 +190,8 @@ export const lista = query({
     porPagina: v.number(),
   },
   handler: async (ctx, a) => {
-    await exigirAdmin(ctx, "contactos", "ver");
+    /* The partners are Parcerias'; everyone else, Contactos'. */
+    await exigirAdmin(ctx, a.relacao === "carteira" ? "parcerias" : "contactos", "ver");
     const verValores = temCapacidade(await lerAcesso(ctx), "valores");
     const tipo = a.tipo;
     const rel = a.relacao ?? "all";
@@ -239,7 +242,8 @@ export const lista = query({
     const comFiltros = Boolean(a.segmento || a.responsavel || a.idioma || a.localidade || a.etiqueta || a.origem || a.carteira || a.reservas || a.pedidos || a.ultima);
     const porPagina = Math.min(Math.max(1, Math.floor(a.porPagina)), 100);
     const naRelacao = (d: Registo) =>
-      rel === "all" || ((d.relacoes ?? ["clientes"]).includes(rel) && !(tipo === "contactos" && rel === "motoristas" && (d as Doc<"contactos">).organizacaoId));
+      rel === "all" ||
+      (rel === "carteira" && inPortfolio(tipo, d)) || ((d.relacoes ?? ["clientes"]).includes(rel) && !(tipo === "contactos" && rel === "motoristas" && (d as Doc<"contactos">).organizacaoId));
     const comparar = (x: Registo, y: Registo) => {
       const vx = contactSortKey(x, ordem);
       const vy = contactSortKey(y, ordem);
@@ -392,7 +396,14 @@ function semFaturacao<T extends { motorista?: { faturacao?: unknown } }>(d: T, v
 export const ficha = query({
   args: { tipo: vTipo, id: v.string() },
   handler: async (ctx, { tipo, id }) => {
-    await exigirAdmin(ctx, "contactos", "ver");
+    /* Parcerias opens its partners without Contactos; the rest stays Contactos'. */
+    const acesso = await lerAcesso(ctx);
+    if (!permite(acesso, "contactos", "ver")) {
+      await exigirAdmin(ctx, "parcerias", "ver");
+      const nid = ctx.db.normalizeId(tipo, id);
+      const d = nid ? await ctx.db.get(nid) : null;
+      if (d && !inPortfolio(tipo, d as Registo)) throw new ConvexError("Sem permissão para ver este contacto.");
+    }
     const verFaturacao = permite(await lerAcesso(ctx), "candidaturas");
     if (tipo === "organizacoes") {
       const oid = ctx.db.normalizeId("organizacoes", id);

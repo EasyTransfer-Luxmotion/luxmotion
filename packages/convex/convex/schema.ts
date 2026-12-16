@@ -2224,6 +2224,25 @@ export default defineSchema({
   /* The Apollo sequences with someone of ours still in them: what
      apollo.pollSequences reads every 15 minutes. A row goes when nobody is
      left active in it. */
+  /*
+   * Parcerias → Alterações: what changed in a partner's record or page,
+   * who changed it and when. Written by the triggers (lib/partnerChanges.ts)
+   * in the same transaction as the change; only the fields a person reads,
+   * never the ones the triggers keep (numbers, search text).
+   */
+  partnerChanges: defineTable({
+    target: v.union(v.literal("organizacao"), v.literal("contacto"), v.literal("partnership")),
+    targetId: v.string(),
+    partnerName: v.string(),
+    /* «ficha» (the record) or «pagina» (the checkout page). */
+    kind: v.union(v.literal("ficha"), v.literal("pagina")),
+    changes: v.array(v.object({ field: v.string(), label: v.string(), before: v.optional(v.string()), after: v.optional(v.string()) })),
+    by: v.string(),
+    at: v.number(),
+  })
+    .index("by_target", ["targetId", "at"])
+    .index("by_at", ["at"]),
+
   apolloSequencePolls: defineTable({
     sequenceId: v.string(),
     name: v.string(),
@@ -2505,7 +2524,9 @@ export default defineSchema({
     driveUrl: v.optional(v.string()),
   })
     .index("by_envelope", ["envelopeId"])
-    .index("by_negocio", ["negocioId", "enviadoEm"]),
+    .index("by_negocio", ["negocioId", "enviadoEm"])
+    /* Parcerias → Documentos: the newest first. */
+    .index("by_enviado", ["enviadoEm"]),
   /*
    * WhatsApp (Evolution API), by phone number: what came in and what was
    * sent, from here or from the phone itself. The conversation is per

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
+import { screenHref } from "../convex/lib/funis";
 import { triggers } from "../convex/lib/triggers";
 import { makeTest } from "./convex";
 
@@ -180,5 +181,96 @@ describe("applications reach Contactos whole", () => {
     const semAcesso = await t.withIdentity(ana).query(api.contactos.ficha, { tipo: "contactos", id });
     expect(semAcesso && "contacto" in semAcesso && semAcesso.contacto.motorista).toBeTruthy();
     expect(semAcesso && "contacto" in semAcesso && (semAcesso.contacto.motorista as Record<string, unknown>).faturacao).toBeUndefined();
+  });
+});
+
+/*
+ * Parcerias (partners.ts, lib/partnerChanges.ts): who counts as a partner,
+ * the history of what changed in their record, and the services each
+ * driver drove (the ["driver", name] facts).
+ */
+describe("Parcerias", () => {
+  const w = <T>(fn: (db: Parameters<Parameters<typeof t.run>[0]>[0]["db"]) => Promise<T>) => t.run(async (ctx) => fn(triggers.wrapDB(ctx).db));
+  const wAs = <T>(fn: (db: Parameters<Parameters<typeof t.run>[0]>[0]["db"]) => Promise<T>) => t.withIdentity(admin).run(async (ctx) => fn(triggers.wrapDB(ctx).db));
+  const partners = (tipo: "contactos" | "organizacoes") =>
+    t.withIdentity(admin).query(api.contactos.lista, { tipo, relacao: "carteira", pagina: 0, porPagina: 50 });
+  const changes = () => t.run((ctx) => ctx.db.query("partnerChanges").collect());
+
+  test("a card of an application opens inside Inbound, the rest as before", () => {
+    expect(screenHref("candidaturas", "cartao=c1")).toBe("/inbound?funil=candidaturas&cartao=c1");
+    expect(screenHref("inbound", "cartao=c1")).toBe("/inbound?cartao=c1");
+    expect(screenHref(null, "cartao=c1")).toBe("/orders?cartao=c1");
+  });
+
+  test("a partner is a company in the portfolio or an approved driver of their own, never a fleet's driver", async () => {
+    await t.mutation(api.driverApplications.submit, motorista);
+    await t.mutation(api.partnerApplications.submit, frota);
+    const rui = (await t.run((ctx) => ctx.db.query("contactos").collect())).find((c) => c.nome.startsWith("Rui"))!;
+    const fleet = (await t.run((ctx) => ctx.db.query("organizacoes").collect()))[0]!;
+    const hotel = await w((db) => db.insert("organizacoes", { nome: "Hotel Avenida", nomeNormalizado: "hotel avenida", etiquetas: [], criadoEm: 0, atualizadoEm: 0 }));
+
+    /* Nobody yet: the applications are not approved, the hotel is a lead. */
+    expect((await partners("contactos")).linhas).toHaveLength(0);
+    expect((await partners("organizacoes")).linhas).toHaveLength(0);
+
+    await w((db) => db.patch(rui.motorista!.candidatura.id as never, { status: "approved" } as never));
+    await w((db) => db.patch(fleet.motorista!.candidatura.id as never, { status: "approved" } as never));
+    await w((db) => db.patch(hotel, { carteira: { estado: "ativa", aceiteEm: 0 }, estadoCarteira: "ativa" } as never));
+
+    expect((await partners("contactos")).linhas.map((l) => l.nome)).toEqual([rui.nome]);
+    expect((await partners("organizacoes")).linhas.map((l) => l.nome).sort()).toEqual(["Hotel Avenida", fleet.nome].sort());
+  });
+
+  test("a change a person reads writes a line with who made it; the numbers the triggers keep write nothing", async () => {
+    const hotel = await w((db) =>
+      db.insert("organizacoes", { nome: "Hotel Avenida", nomeNormalizado: "hotel avenida", nif: "500000000", etiquetas: [], carteira: { estado: "ativa", aceiteEm: 0 } as never, estadoCarteira: "ativa", criadoEm: 0, atualizadoEm: 0 }),
+    );
+    const lead = await w((db) => db.insert("organizacoes", { nome: "Hotel Lead", nomeNormalizado: "hotel lead", etiquetas: [], criadoEm: 0, atualizadoEm: 0 }));
+
+    await wAs((db) => db.patch(hotel, { nif: "509999999" }));
+    await w((db) => db.patch(hotel, { nReservas: 4, atualizadoEm: 5 } as never));
+    await w((db) => db.patch(hotel, { telefone: "+351210000000" }));
+    /* Not a partner: no history. */
+    await wAs((db) => db.patch(lead, { nif: "501111111" }));
+
+    const rows = (await changes()).sort((a, b) => a.at - b.at);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ targetId: hotel, partnerName: "Hotel Avenida", kind: "ficha", by: "Admin", changes: [{ field: "nif", before: "500000000", after: "509999999" }] });
+    expect(rows[1]).toMatchObject({ by: "Sistema", changes: [{ field: "telefone", after: "+351210000000" }] });
+
+    const page = await t.withIdentity(admin).query(api.partners.changesOf, { kind: "organizacoes", id: hotel });
+    expect(page?.map((r) => r.changes[0]!.field)).toEqual(["telefone", "nif"]);
+  });
+
+  test("a driver's services: done, upcoming and per month, by the name on the booking", async () => {
+    await t.mutation(api.driverApplications.submit, motorista);
+    const rui = (await t.run((ctx) => ctx.db.query("contactos").collect()))[0]!;
+    await w((db) => db.patch(rui.motorista!.candidatura.id as never, { status: "approved" } as never));
+    const order = (n: number, date: string, status: string, driver: string) =>
+      w((db) =>
+        db.insert("orders", {
+          orderNumber: `LT${n}`,
+          status,
+          departure: { location: "Lisboa" },
+          arrival: { location: "Porto" },
+          departureDate: `${date}T09:00`,
+          passengers: 2,
+          isRoundTrip: false,
+          motorista: driver,
+          createdAt: 0,
+          updatedAt: 0,
+        } as never),
+      );
+    vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
+    /* The name as the team typed it: spaces and case do not split it. */
+    await order(1, "2026-11-03", "completed", "rui  costa");
+    await order(2, "2026-12-01", "paid", "Rui Costa");
+    await order(3, "2026-12-20", "confirmed", " Rui Costa ");
+    await order(4, "2026-12-02", "cancelled", "Rui Costa");
+    await order(5, "2026-12-02", "paid", "Outro Motorista");
+
+    const s = await t.withIdentity(admin).query(api.partners.driverStats, { kind: "contactos", id: rui._id, month: "2026-12" });
+    expect(s).toMatchObject({ done: 2, upcoming: 1, last: "2026-12-01" });
+    expect(s!.series.slice(-2)).toEqual([1, 2]);
   });
 });

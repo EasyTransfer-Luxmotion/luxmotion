@@ -35,8 +35,16 @@ export const SCREEN_OF_FUNNEL: Record<ChaveFunil, string> = {
   medida: "/inbox",
   inbound: "/inbound",
   outbound: "/outbound",
-  candidaturas: "/applications",
+  /* Applications live inside Inbound since 2026-12-16 (/applications redirects). */
+  candidaturas: "/inbound?funil=candidaturas",
 };
+
+/* A funnel's screen with more of the address: «?» or «&», as the screen
+   already carries a query (Candidaturas does). Unknown keys open Reservas. */
+export function screenHref(chave: string | null | undefined, query: string): string {
+  const screen = chave && eChaveFunil(chave) ? SCREEN_OF_FUNNEL[chave] : "/orders";
+  return `${screen}${screen.includes("?") ? "&" : "?"}${query}`;
+}
 
 export function eChaveFunil(x: string): x is ChaveFunil {
   return (CHAVES_FUNIL as readonly string[]).includes(x);

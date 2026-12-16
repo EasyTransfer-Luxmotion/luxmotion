@@ -451,7 +451,10 @@ parceiros, despacho), Operação → Orçamentos (`medida`: os pedidos de
 orçamento — casamentos, ultra-luxo, corporate, escolas), Comercial → Inbound
 (`inbound`: os parceiros que chegam até nós, leads da página Hotéis e os
 criados à mão), Comercial → Outbound (`outbound`: os que vamos buscar ao
-Apollo) e Comercial → Candidaturas (`candidaturas`). Os segmentos são
+Apollo) e as candidaturas (`candidaturas`), que desde 2026-12-16 vivem dentro
+do Inbound (`/inbound?funil=candidaturas`; `/applications` reencaminha). Os
+links para um cartão fazem-se com `screenHref` (`lib/funis.ts`), que junta
+o `?cartao=` com `&` quando o ecrã já leva query. Os segmentos são
 filtros, não funis. Não se criam funis: configuram-se as etapas. Cada
 registo cai sozinho na 1.ª etapa aberta do seu funil (`lib/funilEntrada.ts`),
 na mesma transação em que é gravado; o `by_origem` trava repetições. A etapa
@@ -492,6 +495,28 @@ permissão do Inbound continua a ser `leads` (está gravado nos cargos);
   Sem ela, os ecrãs dizem que não está ligado e o cron não faz nada.
 - Num ambiente novo: `funis:criarFunisIniciais` e
   `equipa:modulosNovosNosCargos` (dá o `outbound` ao cargo Comercial).
+
+**Parcerias** (desde 2026-12-16; `partners.ts`, `lib/partnerChanges.ts`;
+área própria no dashboard). Quem **já é** nosso parceiro, separado de quem
+ainda estamos a ganhar (o Comercial): Parceiros, Páginas, Documentos,
+Alterações e Estatísticas (esta pede «Finanças»; era Finanças → Parceiros).
+Módulo de permissão `parcerias` (a chave das Páginas, gravada nos cargos).
+- **Quem é parceiro** é a relação `carteira` dos contactos (`inPortfolio`,
+  `lib/contactos.ts`): organizações com `estadoCarteira` ou com candidatura
+  de frota aprovada, e motoristas aprovados **sem** organização (os de uma
+  frota contam pela frota). A lista vem do agregado (`["ct", tipo,
+  "carteira", ordem]`). Contactos ficou só com Clientes; os endereços
+  antigos de Parceiros e Motoristas reencaminham para `/parceiros`.
+- **Alterações**: cada gravação que muda o que se lê na ficha ou na página
+  de um parceiro escreve uma linha em `partnerChanges`, nos gatilhos, com
+  quem (nome da sessão; «Sistema» sem sessão) e o antes e depois. Os campos
+  que os gatilhos mantêm (`nReservas`, gasto, procura, `atualizadoEm`) ficam
+  de fora, ou cada reserva enchia o histórico. Um campo novo que interesse a
+  quem lê acrescenta-se às listas de `lib/partnerChanges.ts`.
+- **Serviços por motorista**: as encomendas guardam o motorista pelo nome,
+  por isso há um namespace `["driver", nome normalizado]` no `orderFacts`
+  (`driverKey`). Depois de publicar num ambiente: `npx convex run
+  orderFacts:backfill '{}'`, que também preenche a relação `carteira`.
 
 **Atribuição.** Três coisas distintas, três campos distintos, nunca misturar:
 `partnershipName` (parceiro, relação comercial), `adSource` (origem observada

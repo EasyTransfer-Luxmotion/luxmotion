@@ -38,8 +38,8 @@ const LINK_BACKOFFICE: Record<TabelaLead, string> = {
   corporateRequests: "/inbox?tipo=corporate",
   newsletterSubscriptions: "/inbox?tipo=newsletter",
   partnerLeads: "/inbound",
-  partnerApplications: "/applications?tipo=parceiros",
-  driverApplications: "/applications?tipo=condutores",
+  partnerApplications: "/inbound?funil=candidaturas&tipo=parceiros",
+  driverApplications: "/inbound?funil=candidaturas&tipo=condutores",
 };
 
 /* Um erro do Resend costuma ser passageiro (limite de envios, avaria de

@@ -52,18 +52,34 @@ const DEFINICAO = [
     id: "parceiros",
     titulo: "Comercial",
     /* Same names and order as the sidebar (2026-12-16): «Inbound» is the
-       leads funnel (it was «Parcerias»), «Outbound» the Apollo prospects,
-       and the partners' pages are «Páginas». The keys stay (they are what
+       leads funnel (it was «Parcerias») and, with it, the applications;
+       «Outbound» the prospects we go and find. The keys stay (they are what
        the roles have saved). */
     modulos: [
-      { chave: "leads", titulo: "Inbound", ajuda: "O funil dos parceiros que chegam até nós: as leads da página Hotéis e das páginas dos parceiros, e o seguimento comercial." },
+      { chave: "leads", titulo: "Inbound · Leads", ajuda: "O funil dos parceiros que chegam até nós: as leads da página Hotéis e das páginas dos parceiros, e o seguimento comercial." },
       {
         chave: "outbound",
         titulo: "Outbound",
         ajuda: "Os parceiros que vamos buscar: procurar e importar prospects (gasta créditos), pô-los nas sequências de email e o seguimento até fechar.",
       },
-      { chave: "candidaturas", titulo: "Candidaturas", ajuda: "O funil dos motoristas e das empresas de motoristas que se candidataram. Os documentos pedem «Ver documentos pessoais»." },
-      { chave: "parcerias", titulo: "Páginas", ajuda: "As páginas e os checkouts dos parceiros: endereço, aspeto, percentagem e frota de cada um." },
+      {
+        chave: "candidaturas",
+        titulo: "Inbound · Candidaturas",
+        ajuda: "No Inbound, o funil dos motoristas e das empresas de motoristas que se candidataram. Os documentos pedem «Ver documentos pessoais».",
+      },
+    ],
+  },
+  {
+    /* Who is already ours (2026-12-16): the partners, their pages,
+       documents and change history. The key «parcerias» was «Páginas». */
+    id: "parcerias",
+    titulo: "Parcerias",
+    modulos: [
+      {
+        chave: "parcerias",
+        titulo: "Parcerias",
+        ajuda: "Os parceiros (hotéis, casamentos, agências, frotas e motoristas), as suas páginas e checkouts, os documentos e o histórico das alterações. As estatísticas pedem «Finanças».",
+      },
     ],
   },
   /* The same areas as the sidebar (2026-11-28): Frota, Catálogo, Conteúdos. */

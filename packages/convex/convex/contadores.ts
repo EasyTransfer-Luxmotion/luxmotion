@@ -148,7 +148,11 @@ export const porTratar = query({
       ? await facts.countBatch(ctx, [{ namespace: conversationNs({ status: "open", unread: true }) }])
       : [0];
 
+    /* Comercial → Inbound shows the leads and the applications together
+       (2026-12-16): one number for the menu, each part only if seen. */
+    const inbound = (ve("leads") ? (leadsQuadro ?? leads) : 0) + (ve("candidaturas") ? (candidaturasQuadro ?? candidaturas) : 0);
     return {
+      inbound,
       pedidos: pedidosQuadro ?? pedidos,
       candidaturas: candidaturasQuadro ?? candidaturas,
       avaliacoes,

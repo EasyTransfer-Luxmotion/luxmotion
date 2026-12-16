@@ -105,6 +105,13 @@ export async function legOf(ctx: Reader, o: Doc<"orders">): Promise<{ isReturn: 
 export const isTour = (o: Doc<"orders">) => Boolean(o.tourBookingId) || (o.orderNumber ?? "").startsWith("TB");
 
 /* What one order is filed under. Pure apart from reading the other leg. */
+/* A driver as the facts file them: the name as written, without case or
+   stray spaces («Rui  Costa» and «rui costa» are the same person). */
+export function driverKey(name: string | null | undefined): string | null {
+  const k = (name ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return k || null;
+}
+
 export async function factsOf(ctx: Reader, o: Doc<"orders">): Promise<FactEntry[]> {
   const view = VIEW_OF[o.status];
   const slot = slotOf(view, o._id);
@@ -147,6 +154,11 @@ export async function factsOf(ctx: Reader, o: Doc<"orders">): Promise<FactEntry[
     const leg = isReturn ? "r" : "o";
     if (o.contactoId) out.push({ ns: ["contact", o.contactoId, leg], key: o._creationTime, sum: money });
     if (o.organizacaoId) out.push({ ns: ["org", o.organizacaoId, leg], key: o._creationTime, sum: money });
+    /* The driver's services (Parcerias → the partner's numbers): each leg
+       is a trip someone drove, by trip date. The order keeps the driver's
+       name, not an id (funis.atribuirMotorista). */
+    const driver = driverKey(o.motorista);
+    if (driver) out.push({ ns: ["driver", driver], key: o.departureDate, sum: 0 });
     /* The partner's numbers (parceiros.lista/detalhe): bookings count the
        outbound legs only, revenue both. Filed by the outbound's creation, the
        moment the partner sold it. */
