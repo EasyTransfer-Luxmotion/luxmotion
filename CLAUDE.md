@@ -496,15 +496,24 @@ permissão do Inbound continua a ser `leads` (está gravado nos cargos);
 - Num ambiente novo: `funis:criarFunisIniciais` e
   `equipa:modulosNovosNosCargos` (dá o `outbound` ao cargo Comercial).
 
-**Parcerias** (desde 2026-12-16; `partners.ts`, `lib/partnerChanges.ts`;
-área própria no dashboard, com Parceiros e Páginas). Quem **já é** nosso
-parceiro, separado de quem ainda estamos a ganhar (o Comercial). Cada
-parceiro tem **uma página própria** (`/parceiros/empresas/<id>`,
-`/parceiros/motoristas/<id>`, não uma folha lateral) com a atividade, a
-ficha, os documentos e as alterações; não há listas gerais de documentos
-nem de alterações. A vista de todos os parceiros lado a lado continua em
-Finanças → Parceiros. Módulo de permissão `parcerias` (a chave das
-Páginas, gravada nos cargos).
+**Parcerias** (desde 2026-12-16; `partners.ts`, `lib/partnerChanges.ts`,
+`lib/partnerPages.ts`; área própria no dashboard, só com Parceiros). Quem
+**já é** nosso parceiro, separado de quem ainda estamos a ganhar (o
+Comercial). Cada parceiro tem **uma página própria**
+(`/parceiros/empresas/<id>`, `/parceiros/motoristas/<id>`, não uma folha
+lateral) com dois separadores: «Resumo» (atividade, ficha, documentos e
+alterações) e «Página e checkout» (o editor da página de marca branca, com
+a pré-visualização). Não há listas gerais de documentos, de alterações nem
+de páginas; a vista de todos lado a lado continua em Finanças → Parceiros.
+Módulo de permissão `parcerias` (gravado nos cargos).
+- **Toda a página (`partnerships`) tem um parceiro**: a organização da
+  carteira com `carteira.partnershipId` a apontar para ela (índice
+  `by_pagina`). `parceiros.criar` liga-a ao parceiro (`organizacaoId`) ou, sem
+  ele, à organização com o mesmo nome, ou a uma nova. As páginas de antes
+  ganham parceiro com `npx convex run partners:attachPages` (idempotente; o
+  `promover.sh` corre-o). Os links antigos (`/partnerships?parceria=`,
+  `/partnerships/<id>`, os emails da verificação diária) abrem o parceiro
+  nesse separador.
 - **Quem é parceiro** é a relação `carteira` dos contactos (`inPortfolio`,
   `lib/contactos.ts`): organizações com `estadoCarteira` ou com candidatura
   de frota aprovada, e motoristas aprovados **sem** organização (os de uma

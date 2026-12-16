@@ -4,6 +4,7 @@ import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
 import { acertarCartaoDaOrigem } from "./lib/funilEstado";
+import { attachPage } from "./lib/partnerPages";
 import { urlDaImagem } from "./lib/imagens";
 import { frotaVisivel, reachOf } from "./lib/frota";
 import { facts, isTour } from "./lib/orderFacts";
@@ -421,6 +422,9 @@ export const criar = mutation({
     /* As cores por omissão vivem no dashboard (dynamic-theme-provider), como
        no ecrã antigo; o servidor só as guarda. */
     tema: v.any(),
+    /* The partner the page is for (its page in Parcerias). Without one, the
+       partner with the same name, or a new one (lib/partnerPages.ts). */
+    organizacaoId: v.optional(v.id("organizacoes")),
   },
   handler: async (ctx, a) => {
     await exigirAdmin(ctx, "parcerias");
@@ -437,8 +441,14 @@ export const criar = mutation({
     }
     if (Object.keys(erros).length) throw new ConvexError({ tipo: "invalido", mensagem: "Há campos por corrigir.", erros });
 
+    if (a.organizacaoId) {
+      const o = await ctx.db.get(a.organizacaoId);
+      if (!o) throw new ConvexError("Este parceiro já não existe.");
+      if (o.carteira?.partnershipId) throw new ConvexError(`${o.nome} já tem uma página.`);
+    }
+
     const agora = Date.now();
-    return await ctx.db.insert("partnerships", {
+    const id = await ctx.db.insert("partnerships", {
       name: nome,
       slug,
       theme: a.tema ?? {},
@@ -448,6 +458,9 @@ export const criar = mutation({
       createdAt: agora,
       updatedAt: agora,
     });
+    const r = await attachPage(ctx, (await ctx.db.get(id))!, a.organizacaoId);
+    if ("error" in r) throw new ConvexError(r.error);
+    return id;
   },
 });
 

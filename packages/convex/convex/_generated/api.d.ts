@@ -124,6 +124,7 @@ import type * as lib_ownerProfiles from "../lib/ownerProfiles.js";
 import type * as lib_pagination from "../lib/pagination.js";
 import type * as lib_parceriaPorSlug from "../lib/parceriaPorSlug.js";
 import type * as lib_partnerChanges from "../lib/partnerChanges.js";
+import type * as lib_partnerPages from "../lib/partnerPages.js";
 import type * as lib_perfilMotorista from "../lib/perfilMotorista.js";
 import type * as lib_permissoes from "../lib/permissoes.js";
 import type * as lib_precoTours from "../lib/precoTours.js";
@@ -315,6 +316,7 @@ declare const fullApi: ApiFromModules<{
   "lib/pagination": typeof lib_pagination;
   "lib/parceriaPorSlug": typeof lib_parceriaPorSlug;
   "lib/partnerChanges": typeof lib_partnerChanges;
+  "lib/partnerPages": typeof lib_partnerPages;
   "lib/perfilMotorista": typeof lib_perfilMotorista;
   "lib/permissoes": typeof lib_permissoes;
   "lib/precoTours": typeof lib_precoTours;

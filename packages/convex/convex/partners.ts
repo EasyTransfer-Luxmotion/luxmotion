@@ -1,5 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
+import { internalMutation } from "./functions";
+import { attachPage, partnerOfPage } from "./lib/partnerPages";
 import type { Doc, Id } from "./_generated/dataModel";
 import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
 import { inPortfolio } from "./lib/contactos";
@@ -194,5 +196,40 @@ export const changesOf = query({
     rows.sort((x, y) => y.at - x.at);
     const page = pageOf(rows, a);
     return { ...page, rows: page.rows.map(rowOf), approximate: rows.length >= SCAN };
+  },
+});
+
+/* ─── Pages ────────────────────────────────────────────────────────── */
+
+/* The partner a page belongs to: old links to /partnerships/<id> open the
+   partner's page, on its «Página e checkout» tab. */
+export const ofPage = query({
+  args: { pageId: v.string() },
+  handler: async (ctx, { pageId }) => {
+    await exigirAdmin(ctx, "parcerias", "ver");
+    const id = ctx.db.normalizeId("partnerships", pageId);
+    const org = id ? await partnerOfPage(ctx, id) : null;
+    return org ? { kind: "organizacoes" as const, id: org._id as string } : null;
+  },
+});
+
+/*
+ * Every page made before 2026-12-16 gets a partner (lib/partnerPages.ts):
+ * the organisation with the same name, or a new one, in the portfolio.
+ * Idempotent; scripts/promover.sh runs it after publishing.
+ */
+export const attachPages = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const attached: string[] = [];
+    const created: string[] = [];
+    const failed: string[] = [];
+    for await (const page of ctx.db.query("partnerships")) {
+      if (await partnerOfPage(ctx, page._id)) continue;
+      const r = await attachPage(ctx, page);
+      if ("error" in r) failed.push(`${page.name}: ${r.error}`);
+      else (r.created ? created : attached).push(page.name);
+    }
+    return { attached, created, failed };
   },
 });

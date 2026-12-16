@@ -2690,7 +2690,9 @@ export default defineSchema({
     .index("by_nome_normalizado", ["nomeNormalizado"])
     .index("by_grupo", ["grupoId"])
     .index("by_email", ["email"])
-    .index("by_estado_carteira", ["estadoCarteira"]),
+    .index("by_estado_carteira", ["estadoCarteira"])
+    /* The partner of a page (lib/partnerPages.ts): every page has one. */
+    .index("by_pagina", ["carteira.partnershipId"]),
 
   contactos: defineTable({
     nome: v.string(),

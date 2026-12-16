@@ -8,7 +8,8 @@
 #   2. tipos e testes do Convex;
 #   3. publica o Convex do ambiente (deploy key em ~/.config/luxmotion/);
 #   4. acerta os funis (funis:criarFunisIniciais: chaves que mudaram e funis
-#      novos), corre a migração dos agregados (orderFacts:backfill) e espera que acabe,
+#      novos), dá um parceiro a cada página (partners:attachPages), corre a
+#      migração dos agregados (orderFacts:backfill) e espera que acabe,
 #      a dos carros para as tarifas (veiculos:migrarParaTarifas) e a dos
 #      veículos com tamanhos (frota:migrar) e a do valor dos orçamentos
 #      convertidos (funis:valorDosConvertidos), e os módulos novos nos cargos
@@ -105,6 +106,20 @@ convex run funis:criarFunisIniciais | node -e '
     const partes = [...r.renomeados, ...r.criados.map((c) => "criado " + c)];
     if (r.cartoesAntigosApagados) partes.push(r.cartoesAntigosApagados + " cartões de funis antigos apagados");
     console.log("  " + (partes.length ? partes.join("; ") : "nada por acertar"));
+  });'
+
+# Cada página de parceiro tem um parceiro (2026-12-16): as antigas ganham a
+# organização com o mesmo nome, ou uma nova, na carteira. Antes dos agregados,
+# para entrarem na lista de Parceiros. Idempotente.
+passo "Páginas com parceiro (partners:attachPages)"
+convex run partners:attachPages | node -e '
+  let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+    const r = JSON.parse(s.slice(s.indexOf("{")));
+    const partes = [];
+    if (r.attached.length) partes.push(r.attached.length + " ligadas a parceiros que já existiam");
+    if (r.created.length) partes.push(r.created.length + " com parceiro novo");
+    if (r.failed.length) partes.push("por ligar: " + r.failed.join("; "));
+    console.log("  " + (partes.length ? partes.join(", ") : "todas já tinham parceiro"));
   });'
 
 # ── 4. Migração dos agregados ────────────────────────────────────────────

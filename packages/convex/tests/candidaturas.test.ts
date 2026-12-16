@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api } from "../convex/_generated/api";
+import { api, internal } from "../convex/_generated/api";
 import { screenHref } from "../convex/lib/funis";
 import { triggers } from "../convex/lib/triggers";
 import { makeTest } from "./convex";
@@ -241,6 +241,34 @@ describe("Parcerias", () => {
     const page = await t.withIdentity(admin).query(api.partners.changesOf, { kind: "organizacoes", id: hotel, page: 0, pageSize: 1 });
     expect(page?.rows.map((r) => r.changes[0]!.field)).toEqual(["telefone"]);
     expect(page?.total).toBe(2);
+  });
+
+  test("every page belongs to a partner: the old ones get one, a new one is tied to its partner", async () => {
+    const page = (name: string, status?: string) =>
+      w((db) => db.insert("partnerships", { name, slug: name.toLowerCase().replace(/\W+/g, "-"), theme: {}, status, createdAt: 1 }));
+    const live = await page("Pestana", "active");
+    const draft = await page("Quinta Azul");
+    /* Same name as an organisation we know: that one becomes the partner. */
+    const known = await w((db) => db.insert("organizacoes", { nome: "Quinta Azul", nomeNormalizado: "quinta azul", etiquetas: [], criadoEm: 0, atualizadoEm: 0 }));
+
+    const r = await t.mutation(internal.partners.attachPages, {});
+    expect(r).toEqual({ attached: ["Quinta Azul"], created: ["Pestana"], failed: [] });
+    /* Running it again changes nothing. */
+    expect(await t.mutation(internal.partners.attachPages, {})).toEqual({ attached: [], created: [], failed: [] });
+
+    const orgs = await t.run((ctx) => ctx.db.query("organizacoes").collect());
+    const pestana = orgs.find((o) => o.nome === "Pestana")!;
+    expect(pestana).toMatchObject({ estadoCarteira: "ativa", carteira: { partnershipId: live } });
+    expect(orgs.find((o) => o._id === known)).toMatchObject({ estadoCarteira: "ativacao", carteira: { partnershipId: draft } });
+    expect(await t.withIdentity(admin).query(api.partners.ofPage, { pageId: live })).toEqual({ kind: "organizacoes", id: pestana._id });
+
+    /* A new page from the partner's page is tied to it; a second is refused. */
+    const hotel = await w((db) => db.insert("organizacoes", { nome: "Hotel Mar", nomeNormalizado: "hotel mar", etiquetas: [], criadoEm: 0, atualizadoEm: 0 }));
+    const nova = await t.withIdentity(admin).mutation(api.parceiros.criar, { nome: "Hotel Mar", slug: "hotel-mar", template: "whitelabel", tema: {}, organizacaoId: hotel });
+    expect(await t.withIdentity(admin).query(api.partners.ofPage, { pageId: nova })).toEqual({ kind: "organizacoes", id: hotel });
+    await expect(
+      t.withIdentity(admin).mutation(api.parceiros.criar, { nome: "Hotel Mar 2", slug: "hotel-mar-2", template: "whitelabel", tema: {}, organizacaoId: hotel }),
+    ).rejects.toThrow(/já tem uma página/);
   });
 
   test("a driver's services: done, upcoming and per month, by the name on the booking", async () => {
