@@ -199,7 +199,11 @@ node -e '
   fs.writeFileSync(file, JSON.stringify(d, null, 2) + "\n");
 ' "$DASH/convex-contracts.json" "$AMB" "$SHA"
 if [ -n "$(git -C "$DASH" status --porcelain convex-contracts.json)" ]; then
-  (cd "$DASH" && node scripts/sync-convex.mjs >/dev/null && pnpm exec tsc --noEmit) || {
+  # The sync checks the types of this environment against its Convex URL
+  # (convex-contracts.json); without them it validated development, or
+  # stopped asking for NEXT_PUBLIC_CONVEX_URL.
+  URL_AMB="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).environments[process.argv[2]].urls[0])' "$DASH/convex-contracts.json" "$AMB")"
+  (cd "$DASH" && CONVEX_TYPES_ENV="$AMB" NEXT_PUBLIC_CONVEX_URL="$URL_AMB" GITHUB_TOKEN="${GITHUB_TOKEN:-$(gh auth token)}" node scripts/sync-convex.mjs >/dev/null && pnpm exec tsc --noEmit) || {
     git -C "$DASH" checkout convex-contracts.json
     falha "o dashboard não compila com o Convex de $SHA"
   }
