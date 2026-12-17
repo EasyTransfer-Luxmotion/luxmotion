@@ -83,7 +83,10 @@ describe("«Ligar ao Google»", () => {
       access_type: "offline",
       prompt: "consent",
     });
-    expect(u.searchParams.get("scope")).toContain("https://www.googleapis.com/auth/drive");
+    /* Only what the back-office uses: never what the account gave other
+       clients of the project (n8n's Gmail). */
+    expect(u.searchParams.get("scope")!.split(" ")).toEqual(["openid", "email", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/calendar"]);
+    expect(u.searchParams.has("include_granted_scopes")).toBe(false);
     expect(u.searchParams.get("state")).toMatch(/^[0-9a-f]{48}$/);
 
     const r = await callback(`code=bom&state=${u.searchParams.get("state")}`);

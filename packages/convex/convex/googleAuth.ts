@@ -84,7 +84,8 @@ export const start = action({
          consent screen is shown, and a second link would come without one. */
       access_type: "offline",
       prompt: "consent",
-      include_granted_scopes: "true",
+      /* No include_granted_scopes: the project also holds the n8n client,
+         and with it Google added that account's Gmail grants to ours. */
       state,
     });
     return { url: `${GOOGLE_AUTHORIZE}?${q}` };
