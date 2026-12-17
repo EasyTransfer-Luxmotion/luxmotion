@@ -185,6 +185,45 @@ type RawMatch = {
 
 const s = (x: string | null | undefined) => (x && x.trim() ? x.trim() : undefined);
 
+/* Apollo names places in English («Lisbon», «Oporto»), and the cards are
+   read in Portuguese: the card titled «Hotel Roma · Lisbon». Only the
+   places we work with; anything else stays as Apollo wrote it. */
+const PLACES_PT: Record<string, string> = {
+  lisbon: "Lisboa",
+  oporto: "Porto",
+  braga: "Braga",
+  evora: "Évora",
+  "setubal": "Setúbal",
+  "sintra": "Sintra",
+  "cascais": "Cascais",
+  "funchal": "Funchal",
+  "azores": "Açores",
+  "madeira": "Madeira",
+  "algarve": "Algarve",
+  "lisbon district": "Distrito de Lisboa",
+  "porto district": "Distrito do Porto",
+  "faro district": "Distrito de Faro",
+  spain: "Espanha",
+  france: "França",
+  "united kingdom": "Reino Unido",
+  germany: "Alemanha",
+  netherlands: "Países Baixos",
+  belgium: "Bélgica",
+  switzerland: "Suíça",
+  italy: "Itália",
+  ireland: "Irlanda",
+  "united states": "Estados Unidos",
+  brazil: "Brasil",
+  seville: "Sevilha",
+  london: "Londres",
+};
+
+export function placePt(x: string | null | undefined): string | undefined {
+  const v = s(x);
+  if (!v) return undefined;
+  return PLACES_PT[v.toLowerCase()] ?? v;
+}
+
 function matchOf(m: RawMatch): MatchedPerson {
   const name = s(m.name) ?? ([m.first_name, m.last_name].filter(Boolean).join(" ") || "Sem nome");
   /* Apollo writes "email_not_unlocked@domain.com" when the email exists but
@@ -199,16 +238,16 @@ function matchOf(m: RawMatch): MatchedPerson {
     email,
     emailStatus: s(m.email_status),
     linkedinUrl: s(m.linkedin_url),
-    city: s(m.city),
-    country: s(m.country),
+    city: placePt(m.city),
+    country: placePt(m.country),
     organization: {
       id: m.organization?.id,
       name: s(m.organization?.name) ?? "Sem empresa",
       domain: s(m.organization?.primary_domain),
       industry: s(m.organization?.industry),
       employees: m.organization?.estimated_num_employees ?? undefined,
-      city: s(m.organization?.city),
-      country: s(m.organization?.country),
+      city: placePt(m.organization?.city),
+      country: placePt(m.organization?.country),
     },
   };
 }

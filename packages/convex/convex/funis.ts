@@ -125,7 +125,10 @@ async function filtraveis(ctx: QueryCtx, n: Doc<"negocios">) {
     segmento: n.segmento ?? segmentoDaOrigem(n.origem),
     tipoServico: null as string | null,
     atraso: 0,
-    canal: n.origem === "manual" ? (n.canal ?? "outro") : "site",
+    /* How it came in: by hand (the channel picked), from the site, or none
+       for an imported prospect, whose origin already says «Prospeção» (it
+       read «site» on every Outbound card). */
+    canal: n.origem === "manual" ? (n.canal ?? "outro") : n.origem === "prospects" ? null : ("site" as string | null),
     categorias: [] as string[],
     registo: null as "site" | "manual" | null,
     documentacao: null as Documentacao | null,

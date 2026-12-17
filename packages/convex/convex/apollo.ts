@@ -14,6 +14,7 @@ import {
   listEmailAccounts,
   listSequences,
   phoneResult,
+  placePt,
   searchPeople,
   sequenceMessages,
   skipReason,
@@ -598,5 +599,35 @@ export const pollFailed = internalMutation({
   handler: async (ctx, a) => {
     const poll = await ctx.db.query("apolloSequencePolls").withIndex("by_sequence", (q) => q.eq("sequenceId", a.sequenceId)).first();
     if (poll) await ctx.db.patch(poll._id, { lastError: a.error, lastCheckedAt: Date.now() });
+  },
+});
+
+/* The prospects imported before the places were translated: their city and
+   country, the card's title («Hotel Roma · Lisbon») and the place line of
+   its note. A page at a time; safe to run again. Run until done is true:
+   npx convex run apollo:translatePlaces '{}' */
+export const translatePlaces = internalMutation({
+  args: { cursor: v.optional(v.string()) },
+  handler: async (ctx, a) => {
+    const page = await ctx.db.query("prospects").paginate({ cursor: a.cursor ?? null, numItems: 100 });
+    let changed = 0;
+    for (const p of page.page) {
+      const city = placePt(p.city);
+      const country = placePt(p.country);
+      const org = { ...p.organization, city: placePt(p.organization.city), country: placePt(p.organization.country) };
+      if (city === p.city && country === p.country && org.city === p.organization.city && org.country === p.organization.country) continue;
+      await ctx.db.patch(p._id, { city, country, organization: org });
+      changed++;
+      const n = p.negocioId ? await ctx.db.get(p.negocioId) : null;
+      if (!n) continue;
+      const oldTown = p.organization.city ?? p.city;
+      const newTown = org.city ?? city;
+      const titulo = oldTown && newTown && n.titulo.endsWith(` · ${oldTown}`) ? n.titulo.slice(0, -oldTown.length) + newTown : n.titulo;
+      const oldWhere = [p.city, p.country].filter(Boolean).join(", ");
+      const newWhere = [city, country].filter(Boolean).join(", ");
+      const nota = n.nota && oldWhere ? n.nota.split("\n").map((l) => (l === oldWhere ? newWhere : l)).join("\n") : n.nota;
+      if (titulo !== n.titulo || nota !== n.nota) await ctx.db.patch(n._id, { titulo, nota });
+    }
+    return { changed, done: page.isDone, cursor: page.continueCursor };
   },
 });

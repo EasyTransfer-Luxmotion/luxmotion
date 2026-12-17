@@ -72,9 +72,9 @@ function fakeApollo() {
               email: p.email ?? null,
               email_status: p.email ? "verified" : null,
               linkedin_url: `https://linkedin.com/in/${id}`,
-              city: "Lisboa",
+              city: "Lisbon",
               country: "Portugal",
-              organization: { id: `org-${id}`, name: p.org, primary_domain: `${id}.pt`, industry: "hospitality", estimated_num_employees: 80, city: "Lisboa", country: "Portugal" },
+              organization: { id: `org-${id}`, name: p.org, primary_domain: `${id}.pt`, industry: "hospitality", estimated_num_employees: 80, city: "Lisbon", country: "Portugal" },
             };
           }),
         });
@@ -198,6 +198,11 @@ describe("Apollo", () => {
     const card = (await cardOf(rita.negocioId!))!;
     expect(card).toMatchObject({ origem: "prospects", etapaId: "prospect", segmento: "Hotelaria", organizacao: "Hotel Avenida" });
     expect(card.funilId).toBe((await funnel("outbound"))!._id);
+    // Apollo writes «Lisbon»; the card is read in Portuguese, and it came from prospecting, not the site.
+    expect(rita).toMatchObject({ city: "Lisboa", organization: { city: "Lisboa" } });
+    expect(card.titulo).toBe("Hotel Avenida · Lisboa");
+    expect(card.nota).toContain("Lisboa, Portugal");
+    expect((await asAdmin().query(api.funis.negocio, { id: card._id }))!.canal).toBeNull();
     const contacto = (await t.run((ctx) => ctx.db.get(card.contactoId!)))!;
     expect(contacto.email).toBe("rita@avenida.pt");
     expect(card.organizacaoId).toBeTruthy();
@@ -207,6 +212,22 @@ describe("Apollo", () => {
     expect(again.skipped[0]!.reason).toBe("já tinha sido importado");
     expect(await prospects()).toHaveLength(2);
     expect(apollo.calls.filter((c) => c.path === "/people/bulk_match")).toHaveLength(1);
+  });
+
+  test("translatePlaces fixes the prospects imported with Apollo's English names, and twice changes nothing", async () => {
+    await asAdmin().action(api.apollo.importPeople, { personIds: ["p1"], segment: "Hotelaria", revealPhone: false });
+    const [rita] = await prospects();
+    // As it was saved before the translation.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(rita!._id, { city: "Lisbon", organization: { ...rita!.organization, city: "Lisbon" } });
+      await ctx.db.patch(rita!.negocioId!, { titulo: "Hotel Avenida · Lisbon", nota: "Director\nLisbon, Portugal\nhttps://linkedin.com/in/p1" });
+    });
+    expect(await t.mutation(internal.apollo.translatePlaces, {})).toMatchObject({ changed: 1, done: true });
+    const card = (await cardOf(rita!.negocioId!))!;
+    expect(card.titulo).toBe("Hotel Avenida · Lisboa");
+    expect(card.nota).toBe("Director\nLisboa, Portugal\nhttps://linkedin.com/in/p1");
+    expect((await prospects())[0]).toMatchObject({ city: "Lisboa", organization: { city: "Lisboa" } });
+    expect(await t.mutation(internal.apollo.translatePlaces, {})).toMatchObject({ changed: 0 });
   });
 
   test("with a sequence: who has email goes in and the card moves; without email stays in Prospect with the reason", async () => {
