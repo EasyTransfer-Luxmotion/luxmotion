@@ -10,7 +10,7 @@ import { exigirAdminAccao } from "./lib/adminAccao";
 import { hrefOf, markEvent } from "./lib/attach";
 import { normalizarEmail } from "./lib/contactos";
 import { docusignConfigured, DocusignError, failureMessage, RANK, readDocusignEvent, sendEnvelope, signedDocument, voidEnvelope, type EstadoAssinatura } from "./lib/docusign";
-import { downloadFile, driveConfigured, DriveError, uploadFile } from "./lib/googleDrive";
+import { downloadFile, DriveError, openDrive, uploadFile } from "./lib/googleDrive";
 import { notificar } from "./lib/notificar";
 
 /*
@@ -130,8 +130,10 @@ export const enviar = action({
         pdf = await blob.arrayBuffer();
         documento = a.ficheiro.nome;
       } else if (a.driveFileId) {
+        const d = await openDrive(ctx).catch(() => null);
+        if (!d) throw new ConvexError("O Google Drive não está ligado neste ambiente: escolha um PDF do computador.");
         try {
-          const f = await downloadFile(a.driveFileId);
+          const f = await downloadFile(d, a.driveFileId);
           pdf = f.data;
           documento = f.nome;
         } catch (e) {
@@ -360,9 +362,11 @@ export const keepSigned = internalAction({
     if (!a) return;
     try {
       const pdf = await signedDocument(a.envelopeId);
-      if (driveConfigured()) {
-        const folder = await ensureFolder(ctx, "negocio", a.negocioId, a.por);
-        const up = await uploadFile(folder.folderId, withSigned(a.documento), pdf, "application/pdf");
+      /* A Drive link that Google refuses throws here, and is tried again. */
+      const d = await openDrive(ctx);
+      if (d) {
+        const folder = await ensureFolder(ctx, d, "negocio", a.negocioId, a.por);
+        const up = await uploadFile(d, folder.folderId, withSigned(a.documento), pdf, "application/pdf");
         await ctx.runMutation(internal.assinaturas.saveSigned, { id, driveUrl: up.url });
       } else {
         const ficheiro = await ctx.storage.store(new Blob([pdf], { type: "application/pdf" }));

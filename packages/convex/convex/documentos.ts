@@ -7,7 +7,7 @@ import { cardAccess } from "./funis";
 import { exigirAdmin } from "./lib/admin";
 import { exigirAdminAccao } from "./lib/adminAccao";
 import { DOCUMENTOS, type Tabela } from "./lib/avaliacao";
-import { createFolder, driveConfigured, DriveError, failureMessage, listFolder, folderExists, sharedDriveId, uploadFile, type DriveFile } from "./lib/googleDrive";
+import { createFolder, driveLinked, DriveError, failureMessage, listFolder, folderExists, openDrive, uploadFile, type Drive, type DriveFile } from "./lib/googleDrive";
 
 /*
  * «Documentos»: a Google Drive folder per contact, company and card, in
@@ -90,7 +90,7 @@ export const pasta = query({
   handler: async (ctx, { alvo, alvoId }) => {
     await describe(ctx, alvo, alvoId, "ver");
     const f = await folderOf(ctx, alvo, alvoId);
-    return { configurado: driveConfigured(), pasta: f ? { url: f.url, nome: f.nome } : null };
+    return { configurado: await driveLinked(ctx), pasta: f ? { url: f.url, nome: f.nome } : null };
   },
 });
 
@@ -140,27 +140,34 @@ export const forgetFolder = internalMutation({
  * deleted by hand in Drive is made again: the id kept here would point
  * nowhere.
  */
-export async function ensureFolder(ctx: ActionCtx, alvo: Parent["alvo"], alvoId: string, por: string): Promise<{ folderId: string; url: string }> {
+export async function ensureFolder(ctx: ActionCtx, d: Drive, alvo: Parent["alvo"], alvoId: string, por: string): Promise<{ folderId: string; url: string }> {
   const p = await ctx.runQuery(internal.documentos.plan, { alvo, alvoId });
-  if (p.existing && (await folderExists(p.existing.folderId))) return p.existing;
+  if (p.existing && (await folderExists(d, p.existing.folderId))) return p.existing;
   if (p.existing) await ctx.runMutation(internal.documentos.forgetFolder, { alvo, alvoId });
-  const parentId = p.parent ? (await ensureFolder(ctx, p.parent.alvo, p.parent.alvoId, por)).folderId : sharedDriveId();
-  const made = await createFolder(p.nome, parentId);
+  const parentId = p.parent ? (await ensureFolder(ctx, d, p.parent.alvo, p.parent.alvoId, por)).folderId : d.driveId;
+  const made = await createFolder(d, p.nome, parentId);
   return await ctx.runMutation(internal.documentos.saveFolder, { alvo, alvoId, folderId: made.id, url: made.url, nome: p.nome, por });
 }
 
-const requireDrive = () => {
-  if (!driveConfigured()) throw new ConvexError("O Google Drive não está ligado neste ambiente: veja Configurações → Integrações.");
-};
+async function requireDrive(ctx: ActionCtx): Promise<Drive> {
+  let d: Drive | null;
+  try {
+    d = await openDrive(ctx);
+  } catch (e) {
+    throw new ConvexError(failureMessage(e));
+  }
+  if (!d) throw new ConvexError("O Google Drive não está ligado neste ambiente: veja Configurações → Integrações.");
+  return d;
+}
 
 export const criarPasta = action({
   args: { alvo: vAlvo, alvoId: v.string() },
   handler: async (ctx, { alvo, alvoId }): Promise<{ url: string }> => {
     const acesso = await exigirAdminAccao(ctx, undefined, "ver");
     await ctx.runQuery(internal.documentos.check, { alvo, alvoId, nivel: "editar" });
-    requireDrive();
+    const d = await requireDrive(ctx);
     try {
-      return { url: (await ensureFolder(ctx, alvo, alvoId, acesso.email ?? "desconhecido")).url };
+      return { url: (await ensureFolder(ctx, d, alvo, alvoId, acesso.email ?? "desconhecido")).url };
     } catch (e) {
       console.error("[Drive] pasta não criada:", e instanceof DriveError ? `${e.status} ${e.body.slice(0, 300)}` : e);
       throw new ConvexError(failureMessage(e));
@@ -173,13 +180,14 @@ export const ficheiros = action({
   args: { alvo: vAlvo, alvoId: v.string() },
   handler: async (ctx, { alvo, alvoId }): Promise<{ pasta: { url: string } | null; ficheiros: DriveFile[] }> => {
     await ctx.runQuery(internal.documentos.check, { alvo, alvoId, nivel: "ver" });
-    if (!driveConfigured()) return { pasta: null, ficheiros: [] };
     const p = await ctx.runQuery(internal.documentos.plan, { alvo, alvoId });
     if (!p.existing) return { pasta: null, ficheiros: [] };
     try {
-      const files = await listFolder(p.existing.folderId);
+      const d = await openDrive(ctx);
+      if (!d) return { pasta: null, ficheiros: [] };
+      const files = await listFolder(d, p.existing.folderId);
       /* An empty answer is also what a deleted folder gives. */
-      if (!files.length && !(await folderExists(p.existing.folderId))) {
+      if (!files.length && !(await folderExists(d, p.existing.folderId))) {
         await ctx.runMutation(internal.documentos.forgetFolder, { alvo, alvoId });
         return { pasta: null, ficheiros: [] };
       }
@@ -207,16 +215,16 @@ export const carregar = action({
     const acesso = await exigirAdminAccao(ctx, undefined, "ver");
     try {
       await ctx.runQuery(internal.documentos.check, { alvo: a.alvo, alvoId: a.alvoId, nivel: "editar" });
-      requireDrive();
+      const d = await requireDrive(ctx);
       const blob = await ctx.storage.get(a.ficheiro);
       if (!blob) throw new ConvexError("O ficheiro não chegou: volte a escolhê-lo.");
       if (blob.size > MAX_BYTES) throw new ConvexError("O ficheiro passa de 25 MB.");
       const por = acesso.email ?? "desconhecido";
-      const folder = await ensureFolder(ctx, a.alvo, a.alvoId, por);
+      const folder = await ensureFolder(ctx, d, a.alvo, a.alvoId, por);
       const nome = a.nome.trim() || "documento";
       let up: { id: string; url: string };
       try {
-        up = await uploadFile(folder.folderId, nome, await blob.arrayBuffer(), blob.type);
+        up = await uploadFile(d, folder.folderId, nome, await blob.arrayBuffer(), blob.type);
       } catch (e) {
         console.error("[Drive] ficheiro não enviado:", e instanceof DriveError ? `${e.status} ${e.body.slice(0, 300)}` : e);
         throw new ConvexError(failureMessage(e));
@@ -283,18 +291,19 @@ const EXT: Record<string, string> = { "application/pdf": "pdf", "image/jpeg": "j
 export const arquivarCandidatura = internalAction({
   args: { negocioId: v.id("negocios"), por: v.string() },
   handler: async (ctx, { negocioId, por }) => {
-    if (!driveConfigured()) return { arquivados: 0 };
+    const d = await openDrive(ctx);
+    if (!d) return { arquivados: 0 };
     const app = await ctx.runQuery(internal.documentos.applicationFiles, { negocioId });
     if (!app || !app.files.length) return { arquivados: 0 };
-    const folder = await ensureFolder(ctx, "negocio", negocioId, por);
-    const there = new Set((await listFolder(folder.folderId)).map((f) => f.nome));
+    const folder = await ensureFolder(ctx, d, "negocio", negocioId, por);
+    const there = new Set((await listFolder(d, folder.folderId)).map((f) => f.nome));
     let arquivados = 0;
     for (const f of app.files) {
       const blob = await ctx.storage.get(f.ficheiro);
       if (!blob) continue;
       const nome = `${f.titulo} · ${app.pessoa}.${EXT[blob.type] ?? "bin"}`;
       if (there.has(nome)) continue;
-      await uploadFile(folder.folderId, nome, await blob.arrayBuffer(), blob.type);
+      await uploadFile(d, folder.folderId, nome, await blob.arrayBuffer(), blob.type);
       arquivados++;
     }
     if (arquivados) {

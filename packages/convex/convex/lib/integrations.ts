@@ -114,10 +114,15 @@ export const VENDORS: readonly IntegrationVendor[] = [
     name: "Google Drive",
     purpose: "Uma pasta por cliente, pedido e parceiro.",
     where: ["«Documentos» nos contactos, empresas e cartões", "Candidaturas aprovadas, arquivadas", "Cópias assinadas do DocuSign"],
-    notes: ["Precisa de Google Workspace com Shared Drive.", "A service account entra na Shared Drive como gestor de conteúdos."],
+    notes: [
+      "Precisa de Google Workspace com uma Drive partilhada.",
+      "Liga-se com «Ligar ao Google»: a conta escolhida tem de ser gestor de conteúdos da Drive partilhada.",
+      "Na Google Cloud: ecrã de consentimento «Interno» e um cliente OAuth «Aplicação Web» com o endereço de retorno deste ambiente.",
+      "Se essa conta perder o acesso, liga-se outra vez; as pastas já feitas ficam.",
+    ],
     env: [
-      { name: "GOOGLE_SERVICE_ACCOUNT_JSON", label: "Chave JSON da service account" },
-      { name: "GOOGLE_DRIVE_SHARED_DRIVE_ID", label: "Id da Shared Drive" },
+      { name: "GOOGLE_OAUTH_CLIENT_ID", label: "ID do cliente OAuth" },
+      { name: "GOOGLE_OAUTH_CLIENT_SECRET", label: "Chave secreta do cliente OAuth" },
     ],
     webhook: false,
     docs: "https://developers.google.com/drive/api/guides/about-sdk",

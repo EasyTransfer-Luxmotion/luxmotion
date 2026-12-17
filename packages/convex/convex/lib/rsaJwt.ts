@@ -1,11 +1,12 @@
 /*
- * RS256 JWTs for the token endpoints of Google (service account) and
- * DocuSign (JWT grant), with Web Crypto: the default Convex runtime has it,
- * so the health checks don't need the Node runtime.
+ * RS256 JWTs for DocuSign's token endpoint (JWT grant), with Web Crypto:
+ * the default Convex runtime has it, so the health checks don't need the
+ * Node runtime. (Google used it too until «Ligar ao Google» replaced the
+ * service account.)
  *
- * Google's keys are PKCS#8 ("BEGIN PRIVATE KEY"); DocuSign hands out PKCS#1
- * ("BEGIN RSA PRIVATE KEY"), which Web Crypto can't import, so that one is
- * wrapped into PKCS#8 first. Keys pasted into an env var often arrive with
+ * PKCS#8 keys ("BEGIN PRIVATE KEY") import as they are; DocuSign hands out
+ * PKCS#1 ("BEGIN RSA PRIVATE KEY"), which Web Crypto can't import, so that
+ * one is wrapped into PKCS#8 first. Keys pasted into an env var often arrive with
  * literal "\n": those are turned back into line breaks.
  */
 

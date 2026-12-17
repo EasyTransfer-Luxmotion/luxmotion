@@ -9,7 +9,7 @@ import { safeStorageDelete } from "./lib/storage";
 import { enfileirarLead } from "./lib/leadQueue";
 import { avisarPedido } from "./lib/avisoPedido";
 import { docusignConfigured } from "./lib/docusign";
-import { driveConfigured } from "./lib/googleDrive";
+import { driveLinked } from "./lib/googleDrive";
 import {
   CONTRATO,
   DOCUMENTOS,
@@ -344,7 +344,7 @@ async function estadoDoContrato(ctx: QueryCtx, tabela: Tabela, id: string, av: D
 /* An approved application's files are copied to Drive (documentos.ts):
    deleting the application later deletes them here. */
 export async function arquivarNoDrive(ctx: MutationCtx, negocioId: Id<"negocios">, por: string) {
-  if (driveConfigured()) await ctx.scheduler.runAfter(0, internal.documentos.arquivarCandidatura, { negocioId, por });
+  if (await driveLinked(ctx)) await ctx.scheduler.runAfter(0, internal.documentos.arquivarCandidatura, { negocioId, por });
 }
 
 /* The evaluation of one application: its documents with their state, the

@@ -901,4 +901,20 @@ http.route({
   }),
 });
 
+/* «Ligar ao Google»: the same, with the state googleAuth.start gave. */
+http.route({
+  path: "/integrations/google/callback",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const u = new URL(request.url);
+    await ctx.runAction(internal.googleAuth.finish, {
+      code: u.searchParams.get("code") ?? undefined,
+      state: u.searchParams.get("state") ?? undefined,
+      error: u.searchParams.get("error") ?? undefined,
+    });
+    const admin = (process.env.ADMIN_BASE_URL ?? "https://www.easytransferportugal.com/admin").replace(/\/$/, "");
+    return new Response(null, { status: 302, headers: { Location: `${admin}/integracoes?categoria=operacao&integracao=googleDrive` } });
+  }),
+});
+
 export default http;

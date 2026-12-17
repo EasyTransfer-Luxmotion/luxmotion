@@ -45,9 +45,20 @@ async function privateKeyPem() {
   return pemCache;
 }
 
+/* Linked with «Ligar ao Google», with a token still valid for the hour. */
 async function withDrive() {
-  vi.stubEnv("GOOGLE_SERVICE_ACCOUNT_JSON", JSON.stringify({ client_email: "drive@luxmotion.iam.gserviceaccount.com", private_key: await privateKeyPem() }));
-  vi.stubEnv("GOOGLE_DRIVE_SHARED_DRIVE_ID", "SHARED");
+  vi.stubEnv("GOOGLE_OAUTH_CLIENT_ID", "client-id");
+  vi.stubEnv("GOOGLE_OAUTH_CLIENT_SECRET", "client-secret");
+  await t.run((ctx) =>
+    ctx.db.insert("googleAuth", {
+      refreshToken: "refresh",
+      accessToken: "g-token",
+      accessExpiresAt: Date.now() + 3_600_000,
+      email: "geral@example.com",
+      driveId: "SHARED",
+      drives: [{ id: "SHARED", name: "LuxMotion" }],
+    }),
+  );
 }
 async function withDocusign() {
   vi.stubEnv("DOCUSIGN_INTEGRATION_KEY", "ik");

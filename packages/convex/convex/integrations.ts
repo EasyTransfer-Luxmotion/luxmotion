@@ -16,6 +16,7 @@ import {
   vendorOf,
 } from "./lib/integrations";
 import { notificar } from "./lib/notificar";
+import { driveLinked } from "./lib/googleDrive";
 import { WEBHOOK_SECRET_ENV } from "./lib/webhookSignatures";
 
 /*
@@ -204,7 +205,7 @@ export const available = query({
   args: {},
   handler: async (ctx) => {
     await exigirAdmin(ctx, undefined, "ver");
-    const on = (key: "cloudtalk" | "calendly" | "evolution" | "googleDrive" | "docusign") => missingEnv(vendorOf(key)).length === 0;
+    const on = (key: "cloudtalk" | "calendly" | "evolution" | "docusign") => missingEnv(vendorOf(key)).length === 0;
     /* Writing to customers from here is a capability of its own: without
        it, «Email» and «WhatsApp» stay the computer's own. */
     const mensagens = temCapacidade(await lerAcesso(ctx), "mensagens");
@@ -213,7 +214,8 @@ export const available = query({
       calendly: on("calendly"),
       email: mensagens && resendConfigured(),
       whatsapp: mensagens && on("evolution"),
-      drive: on("googleDrive"),
+      /* The Drive needs the link and a Shared Drive, not just the client. */
+      drive: await driveLinked(ctx),
       docusign: on("docusign"),
     };
   },

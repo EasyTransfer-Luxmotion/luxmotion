@@ -2373,6 +2373,26 @@ export default defineSchema({
     error: v.optional(v.string()),
   }),
 
+  /* The Google link (googleAuth.ts): one row. A Workspace account signed in
+     with «Ligar ao Google»; Drive uses its tokens and the Shared Drive
+     picked on the card. */
+  googleAuth: defineTable({
+    accessToken: v.optional(v.string()),
+    accessExpiresAt: v.optional(v.number()),
+    refreshToken: v.optional(v.string()),
+    refreshedAt: v.optional(v.number()),
+    email: v.optional(v.string()),
+    connectedAt: v.optional(v.number()),
+    connectedBy: v.optional(v.string()),
+    driveId: v.optional(v.string()),
+    drives: v.optional(v.array(v.object({ id: v.string(), name: v.string() }))),
+    /* The state sent with «Ligar ao Google»: the callback must bring it back. */
+    pendingState: v.optional(v.string()),
+    pendingSince: v.optional(v.number()),
+    pendingBy: v.optional(v.string()),
+    error: v.optional(v.string()),
+  }),
+
   integrationChecks: defineTable({
     vendor: v.string(),
     ok: v.boolean(),

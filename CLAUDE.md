@@ -412,6 +412,20 @@ ligar um ambiente, tem de apontar para `/integrations/moloni/callback` do
 Convex desse ambiente (o cartão mostra-o). `MOLONI_USERNAME` e
 `MOLONI_PASSWORD` já não se leem.
 
+**Google Drive liga-se por «Ligar ao Google»** (`googleAuth.ts`,
+`lib/googleAuth.ts`, desde 2026-12-17), no cartão Google Drive das
+Integrações: uma conta do Workspace entra uma vez e a Drive partilhada
+escolhe-se no cartão. Substituiu a conta de serviço porque a organização na
+Google Cloud proíbe chaves de contas de serviço
+(`iam.disableServiceAccountKeyCreation`). Precisa de `GOOGLE_OAUTH_CLIENT_ID`
+e `GOOGLE_OAUTH_CLIENT_SECRET` de um cliente OAuth «Aplicação Web» com o
+ecrã de consentimento **Interno** (num «Externo» em teste, a ligação morre
+ao fim de 7 dias), e o `/integrations/google/callback` do Convex de cada
+ambiente nos URIs de redirecionamento (o mesmo cliente serve os três). Já
+pede o âmbito do Calendar, para não ser preciso ligar outra vez quando
+entrar. Se a conta perder o acesso, o cartão diz e liga-se outra vez; as
+pastas já feitas ficam.
+
 **Voos no checkout: AeroDataBox** (`flights.ts`, desde 2026-12-14). A
 Amadeus fechou a API a 2026-07-17 e respondia 410 a tudo. A chave é
 `AERODATABOX_API_KEY`, e `AERODATABOX_GATEWAY` diz onde foi comprada:

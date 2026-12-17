@@ -11,14 +11,15 @@ import { FEATURABLE_DEFAULT_WIDGET } from "./googleReviews";
 import { checkConnection as checkMoloni } from "./lib/moloni";
 import { checkConnection as checkMoloniOn } from "./lib/moloniOn";
 import { DEFAULT_TEXT_MODEL } from "./lib/openai";
+import { googleAccessToken, googleFailure } from "./lib/googleAuth";
 import { isVendorKey, missingEnv, VENDORS, type IntegrationVendor, type VendorKey } from "./lib/integrations";
 
 /*
  * Does each integration still work? For every vendor with its variables set,
  * the cheapest authenticated read that proves the credentials (no writes, no
  * messages). Runs daily (crons.ts) and from the panel's «Verificar agora».
- * Google and DocuSign sign their tokens with RSA: Web Crypto, in the default
- * runtime (lib/rsaJwt.ts).
+ * DocuSign signs its tokens with RSA: Web Crypto, in the default runtime
+ * (lib/rsaJwt.ts).
  */
 
 type CheckResult = { ok: boolean; detail: string };
@@ -78,39 +79,26 @@ const CHECKS: Partial<Record<VendorKey, (ctx: ActionCtx) => Promise<CheckResult>
     return { ok: true, detail: `Ligada como ${j?.resource?.name ?? "conta sem nome"}${j?.resource?.scheduling_url ? ` (${j.resource.scheduling_url})` : ""}.` };
   },
 
-  async googleDrive() {
-    let key: { client_email?: string; private_key?: string };
+  /* The linked account (googleAuth.ts), and that it still reaches the
+     Shared Drive picked on the card. */
+  async googleDrive(ctx) {
+    const l = await ctx.runQuery(internal.googleAuth.current, {});
+    if (!l?.refreshToken) return { ok: false, detail: l?.error ?? "Ainda não está ligado: carregue em «Ligar ao Google»." };
+    const who = l.email ?? "a conta ligada";
+    if (!l.driveId) return { ok: false, detail: `Ligado como ${who}: falta escolher a Drive partilhada.` };
+    let token: string;
     try {
-      key = JSON.parse(env("GOOGLE_SERVICE_ACCOUNT_JSON"));
-    } catch {
-      return { ok: false, detail: "GOOGLE_SERVICE_ACCOUNT_JSON não é um JSON válido: cole o ficheiro da chave inteiro." };
-    }
-    if (!key.client_email || !key.private_key) return { ok: false, detail: "A chave JSON não tem client_email e private_key." };
-    const now = Math.floor(Date.now() / 1000);
-    let assertion: string;
-    try {
-      assertion = await signRs256Jwt(
-        { iss: key.client_email, scope: "https://www.googleapis.com/auth/drive", aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600 },
-        key.private_key,
-      );
+      token = await googleAccessToken(ctx, l);
     } catch (e) {
-      return { ok: false, detail: `Não foi possível assinar com a chave privada: ${e instanceof Error ? e.message : String(e)}` };
+      return { ok: false, detail: googleFailure(e) };
     }
-    const t = await call("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
+    const d = await call(`https://www.googleapis.com/drive/v3/drives/${encodeURIComponent(l.driveId)}?fields=name`, {
+      headers: { Authorization: `Bearer ${token}` },
     });
-    if (!t.ok) return refused("A Google", t);
-    const { access_token } = (await t.json()) as { access_token: string };
-    /* about proves the key; the drive proves the account is a member of it. */
-    const d = await call(`https://www.googleapis.com/drive/v3/drives/${encodeURIComponent(env("GOOGLE_DRIVE_SHARED_DRIVE_ID"))}?fields=name`, {
-      headers: { Authorization: `Bearer ${access_token}` },
-    });
-    if (d.status === 404) return { ok: false, detail: `A service account (${key.client_email}) não é membro da Shared Drive, ou o id está errado.` };
+    if (d.status === 404) return { ok: false, detail: `${who} já não é membro da Drive partilhada escolhida.` };
     if (!d.ok) return refused("O Google Drive", d);
     const drive = (await d.json()) as { name?: string };
-    return { ok: true, detail: `Ligada à Shared Drive «${drive.name ?? "sem nome"}» como ${key.client_email}.` };
+    return { ok: true, detail: `Ligado como ${who} à Drive partilhada «${drive.name ?? "sem nome"}».` };
   },
 
   async docusign() {
