@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { simulated, simulatedId } from "./lib/simulated";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, internalQuery, query, type ActionCtx } from "./_generated/server";
 import { bellFor, conversationSearchText, previewOf, recordMessage, updateStatus } from "./lib/conversations";
@@ -263,6 +264,8 @@ async function pageOf(): Promise<{ pageId: string; pageToken: string }> {
 /* One message to one person (their IGSID). Past 24 h since their last
    message it goes as a human agent, which Meta allows up to 7 days. */
 export async function sendInstagram(igsid: string, content: { text: string } | { imageUrl: string }, humanAgent: boolean): Promise<string | undefined> {
+  /* Simulated (lib/simulated.ts): the account is production's. */
+  if (simulated()) return simulatedId();
   const { pageId, pageToken } = await pageOf();
   const message = "text" in content ? { text: content.text } : { attachment: { type: "image", payload: { url: content.imageUrl } } };
   const res = await fetch(`${graphBase()}/${pageId}/messages?access_token=${encodeURIComponent(pageToken)}`, {

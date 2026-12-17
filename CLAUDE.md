@@ -438,6 +438,18 @@ comercial. A pesquisa nunca falha para o cliente: sem resposta, guarda o
 número e segue. O campo da encomenda continua `amadeusFlightInfo` (dados
 gravados, lidos pelo site e pelo dashboard).
 
+**Modo simulado fora de produção** (`lib/simulated.ts`, desde 2026-12-17).
+Development e staging têm as mesmas chaves que produção (o mesmo WhatsApp,
+Instagram, Moloni, DocuSign, CloudTalk e Apollo) e `INTEGRATIONS_SIMULATED=true`:
+nada do que escreve lá fora sai. O envio responde com um id `sim-…`, a
+fatura é «SIM-…» com id negativo e um PDF que diz que é simulada, a
+importação do Apollo inventa pessoas `@exemplo.test` sem gastar créditos, e
+mexer na instância do WhatsApp (o webhook) é recusado. As leituras continuam
+reais. Produção **nunca** tem a variável. **Um envio novo para fora passa por
+`simulated()`**, na camada mais baixa da integração, ou dev e staging
+escrevem a clientes a sério. O Google Drive não é simulado: dev e staging
+escolhem uma Drive partilhada de testes no cartão.
+
 **Stripe em development e staging**: uma sandbox para cada — "Development" e
 "Staging" — cada uma com um único webhook, para o Convex do seu ambiente.
 Cartão de teste `4242 4242 4242 4242`. As contas Stripe novas recusam

@@ -1,4 +1,5 @@
 import { signRs256Jwt } from "./rsaJwt";
+import { isSimulatedId, simulated, simulatedId, simulatedPdf } from "./simulated";
 
 /*
  * DocuSign eSignature REST v2.1, as one sending user (DOCUSIGN_USER_ID)
@@ -103,6 +104,8 @@ export async function sendEnvelope(a: {
   signer: { name: string; email: string };
   webhookUrl: string;
 }): Promise<{ envelopeId: string }> {
+  /* Simulated (lib/simulated.ts): nobody gets a contract to sign. */
+  if (simulated()) return { envelopeId: simulatedId() };
   const bytes = new Uint8Array(a.pdf);
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -133,12 +136,14 @@ export async function sendEnvelope(a: {
 /* The signed PDF with DocuSign's certificate of completion at the end:
    the one file that proves who signed what, and when. */
 export async function signedDocument(envelopeId: string): Promise<ArrayBuffer> {
+  if (isSimulatedId(envelopeId)) return simulatedPdf("Contrato assinado");
   const r = await call(`/envelopes/${encodeURIComponent(envelopeId)}/documents/combined?certificate=true`);
   return await r.arrayBuffer();
 }
 
 /* Takes it back before it is signed. */
 export async function voidEnvelope(envelopeId: string, reason: string): Promise<void> {
+  if (simulated() || isSimulatedId(envelopeId)) return;
   await call(`/envelopes/${encodeURIComponent(envelopeId)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },

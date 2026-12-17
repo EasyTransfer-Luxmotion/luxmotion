@@ -14,6 +14,8 @@
  * emailer_messages/search (apollo.pollSequences).
  */
 
+import { isSimulatedId, simulated, simulatedId } from "./simulated";
+
 const BASE = "https://api.apollo.io/api/v1";
 const TIMEOUT = 20_000;
 
@@ -224,6 +226,22 @@ export function placePt(x: string | null | undefined): string | undefined {
   return PLACES_PT[v.toLowerCase()] ?? v;
 }
 
+function simulatedPerson(id: string): MatchedPerson {
+  const tag = id.slice(-4);
+  return {
+    id,
+    firstName: "Pessoa",
+    lastName: `Simulada ${tag}`,
+    name: `Pessoa Simulada ${tag}`,
+    title: "General Manager",
+    email: `pessoa.${id.toLowerCase()}@exemplo.test`,
+    emailStatus: "verified",
+    city: "Lisboa",
+    country: "Portugal",
+    organization: { name: `Hotel Simulado ${tag}`, domain: "exemplo.test", industry: "hospitality", city: "Lisboa", country: "Portugal" },
+  };
+}
+
 function matchOf(m: RawMatch): MatchedPerson {
   const name = s(m.name) ?? ([m.first_name, m.last_name].filter(Boolean).join(" ") || "Sem nome");
   /* Apollo writes "email_not_unlocked@domain.com" when the email exists but
@@ -256,6 +274,11 @@ function matchOf(m: RawMatch): MatchedPerson {
    now with the emails and later, under phoneRequestId, with the numbers. */
 export async function bulkMatch(ids: string[], revealPhone: boolean): Promise<{ matches: MatchedPerson[]; credits: number; phoneRequestId: string | null }> {
   if (ids.length > 10) throw new Error("bulkMatch takes at most 10 ids");
+  /* Simulated (lib/simulated.ts): importing spends real credits. The
+     people are made up, with an email nobody reads and no credits. */
+  if (simulated()) {
+    return { matches: ids.map(simulatedPerson), credits: 0, phoneRequestId: revealPhone ? simulatedId() : null };
+  }
   const j = await apollo<{ matches?: (RawMatch | null)[]; credits_consumed?: number; request_id_str?: string; request_id?: string | number }>(
     "POST",
     "/people/bulk_match",
@@ -277,6 +300,7 @@ type RawPhonePerson = { id?: string; phone_numbers?: { sanitized_number?: string
    answers 404 RESULT_PENDING. The body of the result is the one the webhook
    would have received: people[] with phone_numbers[]; the mobile first. */
 export async function phoneResult(requestId: string): Promise<PhoneResult> {
+  if (isSimulatedId(requestId)) return { status: "done", phones: [] };
   let j: { webhook_status?: string; failure_reason?: string; webhook_result?: unknown } | null;
   try {
     j = await apollo("GET", `/webhook_result/${encodeURIComponent(requestId)}`);
@@ -308,6 +332,7 @@ export async function phoneResult(requestId: string): Promise<PhoneResult> {
    our Apollo account. run_dedupe returns the one already there instead of a
    second copy. */
 export async function upsertContact(p: MatchedPerson): Promise<string> {
+  if (simulated()) return simulatedId();
   const j = await apollo<{ contact?: { id?: string } }>("POST", "/contacts", {}, {
     first_name: p.firstName,
     last_name: p.lastName,
@@ -350,6 +375,8 @@ export async function listEmailAccounts(): Promise<EmailAccount[]> {
 
 /* Returns the contacts Apollo would not put in (contact id → its reason). */
 export async function addToSequence(sequenceId: string, contactIds: string[], emailAccountId: string): Promise<Record<string, string>> {
+  /* Simulated: nobody gets the sequence's emails. */
+  if (simulated()) return {};
   const j = await apollo<{ skipped_contact_ids?: Record<string, string> | string[] }>("POST", `/emailer_campaigns/${encodeURIComponent(sequenceId)}/add_contact_ids`, {
     emailer_campaign_id: sequenceId,
     contact_ids: contactIds,

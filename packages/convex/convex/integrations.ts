@@ -18,6 +18,7 @@ import {
 import { notificar } from "./lib/notificar";
 import { driveLinked } from "./lib/googleDrive";
 import { WEBHOOK_SECRET_ENV } from "./lib/webhookSignatures";
+import { SIMULATED_VENDORS, simulated } from "./lib/simulated";
 
 /*
  * The Integrations panel (Configurações → Integrações) and what the
@@ -36,6 +37,7 @@ export const panel = query({
     await exigirAdmin(ctx, "integracoes", "ver");
     const now = Date.now();
     const siteUrl = (process.env.CONVEX_SITE_URL ?? "").replace(/\/$/, "");
+    const isSim = simulated();
     const vendors = await Promise.all(
       VENDORS.map(async (vendor) => {
         const check = await ctx.db.query("integrationChecks").withIndex("by_vendor", (q) => q.eq("vendor", vendor.key)).first();
@@ -56,6 +58,7 @@ export const panel = query({
           notes: vendor.notes,
           parked: vendor.parked ?? null,
           docs: vendor.docs,
+          simulated: isSim && SIMULATED_VENDORS.includes(vendor.key),
           status: statusOf(vendor, check),
           missing: missingEnv(vendor),
           env: vendor.env.map((e) => ({ name: e.name, label: e.label, optional: !!e.optional, set: !!process.env[e.name]?.trim() })),
@@ -75,7 +78,7 @@ export const panel = query({
         };
       }),
     );
-    return { areas: INTEGRATION_AREAS.map((a) => ({ id: a.id, title: a.title })), vendors };
+    return { areas: INTEGRATION_AREAS.map((a) => ({ id: a.id, title: a.title })), vendors, simulated: isSim };
   },
 });
 

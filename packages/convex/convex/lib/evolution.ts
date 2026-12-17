@@ -11,6 +11,9 @@
  * anyone.
  */
 
+import { ConvexError } from "convex/values";
+import { simulated, simulatedId } from "./simulated";
+
 const TIMEOUT = 15_000;
 
 const env = (name: string) => process.env[name]?.trim() ?? "";
@@ -29,6 +32,13 @@ export class EvolutionError extends Error {
 }
 
 export async function evolution<T>(path: string, init: RequestInit = {}): Promise<T> {
+  /* Simulated (lib/simulated.ts): the instance is production's. Messages
+     answer as sent; changing the instance (its webhook) would take it from
+     production, so it is refused. Reads (state, media) stay real. */
+  if (simulated() && (init.method ?? "GET").toUpperCase() !== "GET") {
+    if (path.startsWith("/message/send")) return { key: { id: simulatedId() }, status: "PENDING" } as T;
+    if (!path.startsWith("/chat/getBase64")) throw new ConvexError("Modo simulado: este ambiente não mexe na instância do WhatsApp, que é a de produção.");
+  }
   const base = env("EVOLUTION_API_URL").replace(/\/$/, "");
   const r = await fetch(`${base}${path.replace("{instance}", encodeURIComponent(env("EVOLUTION_INSTANCE")))}`, {
     ...init,

@@ -1,5 +1,6 @@
 import type { QueryCtx } from "../_generated/server";
 import type { InvoicingProvider, ProviderKey } from "./invoicingShared";
+import { isSimulatedId, simulated, simulatedPdf } from "./simulated";
 import { moloniProvider } from "./moloni";
 import { moloniOnProvider } from "./moloniOn";
 
@@ -12,9 +13,35 @@ import { moloniOnProvider } from "./moloniOn";
  * go there after a switch.
  */
 
+/* Simulated (lib/simulated.ts): the company is production's, and a test
+   payment must never become a real invoice. Documents get a negative id
+   and a «SIM-» number; their PDF says it is simulated. Documents issued
+   for real still open their real PDF. */
+function withSimulation(p: InvoicingProvider): InvoicingProvider {
+  const fake = (total: number, emailTo?: { email: string }) => ({
+    documentId: -Math.floor(1 + Math.random() * 1e9),
+    number: `SIM-${Date.now().toString().slice(-7)}`,
+    total,
+    customerId: 0,
+    emailedTo: emailTo?.email,
+  });
+  return {
+    ...p,
+    prepare: (ctx) => (simulated() ? Promise.resolve() : p.prepare(ctx)),
+    issueInvoiceReceipt: async (input, emailTo) =>
+      simulated() ? fake(Math.round(input.lines.reduce((t, l) => t + l.gross, 0) * 100) / 100, emailTo) : p.issueInvoiceReceipt(input, emailTo),
+    issueCreditNote: async (id, reason, emailTo) => (simulated() ? fake(0, emailTo) : p.issueCreditNote(id, reason, emailTo)),
+    documentPdf: async (kind, id) =>
+      isSimulatedId(id)
+        ? { bytes: simulatedPdf(kind === "creditNote" ? "Nota de credito" : "Fatura-recibo"), filename: `${kind === "creditNote" ? "nota-de-credito" : "fatura-recibo"}-simulada.pdf` }
+        : p.documentPdf(kind, id),
+    sendDocument: async (kind, id, to, message) => (simulated() || isSimulatedId(id) ? undefined : p.sendDocument(kind, id, to, message)),
+  };
+}
+
 export const PROVIDERS: Record<ProviderKey, InvoicingProvider> = {
-  moloni: moloniProvider,
-  moloniOn: moloniOnProvider,
+  moloni: withSimulation(moloniProvider),
+  moloniOn: withSimulation(moloniOnProvider),
 };
 
 export const PROVIDER_KEYS = Object.keys(PROVIDERS) as ProviderKey[];

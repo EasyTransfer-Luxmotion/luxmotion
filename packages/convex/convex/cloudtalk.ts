@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import { simulated } from "./lib/simulated";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalAction } from "./_generated/server";
@@ -40,6 +41,8 @@ export const call = action({
     }
     const agent = agents.find((a) => a.email === email);
     if (!agent) throw new ConvexError(`Não há agente da CloudTalk com o email ${email}.`);
+    /* Simulated (lib/simulated.ts): the phones are production's; nobody's rings. */
+    if (simulated()) return { agent: agent.name || agent.email };
     const r = await classic("/calls/create.json", { method: "POST", body: JSON.stringify({ agent_id: Number(agent.id), callee_number: number }) });
     if (!r.ok) throw new ConvexError(callFailureMessage(r.status));
     return { agent: agent.name || agent.email };

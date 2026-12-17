@@ -10,6 +10,8 @@
  *   RESEND_FROM     sender, from a domain verified in Resend
  */
 
+import { simulated, simulatedId } from "./simulated";
+
 const ENDPOINT = "https://api.resend.com";
 export const RESEND_DEFAULT_FROM = "LuxMotion <onboarding@resend.dev>";
 
@@ -49,6 +51,8 @@ export function resendConfigured(): boolean {
 export async function sendEmail(email: ResendEmail): Promise<ResendResult> {
   const key = process.env.RESEND_API_KEY;
   if (!key) return { ok: false, reason: "noKey" };
+  /* Simulated (lib/simulated.ts): answers as sent, to nobody. */
+  if (simulated()) return { ok: true, id: simulatedId() };
   try {
     const r = await fetch(`${ENDPOINT}/emails`, {
       method: "POST",
