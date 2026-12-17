@@ -54,6 +54,7 @@ export const VENDOR_KEYS = [
   "cloudtalk",
   "calendly",
   "googleDrive",
+  "googleCalendar",
   "docusign",
   "moloni",
   "moloniOn",
@@ -126,6 +127,25 @@ export const VENDORS: readonly IntegrationVendor[] = [
     ],
     webhook: false,
     docs: "https://developers.google.com/drive/api/guides/about-sdk",
+  },
+  {
+    /* The same «Ligar ao Google» as the Drive (googleAuth.ts): its own card
+       so the panel says whether the agenda answers too. */
+    key: "googleCalendar",
+    area: "operacao",
+    name: "Google Calendar",
+    purpose: "A agenda da conta ligada ao Google.",
+    where: ["Ainda não entra em nenhum ecrã: a ligação já autoriza a agenda"],
+    notes: [
+      "Usa a mesma ligação do Google Drive: «Ligar ao Google» num cartão serve os dois.",
+      "A Google Calendar API tem de estar ativa no projeto da Google Cloud.",
+    ],
+    env: [
+      { name: "GOOGLE_OAUTH_CLIENT_ID", label: "ID do cliente OAuth" },
+      { name: "GOOGLE_OAUTH_CLIENT_SECRET", label: "Chave secreta do cliente OAuth" },
+    ],
+    webhook: false,
+    docs: "https://developers.google.com/calendar/api/guides/overview",
   },
   {
     key: "docusign",

@@ -57,6 +57,18 @@ async function refused(vendor: string, r: Response): Promise<CheckResult> {
   return { ok: false, detail: `${vendor} respondeu ${r.status}. ${body}`.trim() };
 }
 
+/* The Google link both Google cards stand on, with a token for this
+   check, or why there is none. */
+async function googleLink(ctx: ActionCtx): Promise<CheckResult | { token: string; who: string; driveId: string | null }> {
+  const l = await ctx.runQuery(internal.googleAuth.current, {});
+  if (!l?.refreshToken) return { ok: false, detail: l?.error ?? "Ainda não está ligado: carregue em «Ligar ao Google»." };
+  try {
+    return { token: await googleAccessToken(ctx, l), who: l.email ?? "a conta ligada", driveId: l.driveId ?? null };
+  } catch (e) {
+    return { ok: false, detail: googleFailure(e) };
+  }
+}
+
 const CHECKS: Partial<Record<VendorKey, (ctx: ActionCtx) => Promise<CheckResult>>> = {
   /* The Classic API: it is the one «Ligar» and the recordings use, and the
      agents it lists are who can call from the back-office. */
@@ -82,23 +94,41 @@ const CHECKS: Partial<Record<VendorKey, (ctx: ActionCtx) => Promise<CheckResult>
   /* The linked account (googleAuth.ts), and that it still reaches the
      Shared Drive picked on the card. */
   async googleDrive(ctx) {
-    const l = await ctx.runQuery(internal.googleAuth.current, {});
-    if (!l?.refreshToken) return { ok: false, detail: l?.error ?? "Ainda não está ligado: carregue em «Ligar ao Google»." };
-    const who = l.email ?? "a conta ligada";
-    if (!l.driveId) return { ok: false, detail: `Ligado como ${who}: falta escolher a Drive partilhada.` };
-    let token: string;
-    try {
-      token = await googleAccessToken(ctx, l);
-    } catch (e) {
-      return { ok: false, detail: googleFailure(e) };
-    }
-    const d = await call(`https://www.googleapis.com/drive/v3/drives/${encodeURIComponent(l.driveId)}?fields=name`, {
-      headers: { Authorization: `Bearer ${token}` },
+    const g = await googleLink(ctx);
+    if ("ok" in g) return g;
+    if (!g.driveId) return { ok: false, detail: `Ligado como ${g.who}: falta escolher a Drive partilhada.` };
+    const d = await call(`https://www.googleapis.com/drive/v3/drives/${encodeURIComponent(g.driveId)}?fields=name`, {
+      headers: { Authorization: `Bearer ${g.token}` },
     });
-    if (d.status === 404) return { ok: false, detail: `${who} já não é membro da Drive partilhada escolhida.` };
+    if (d.status === 404) return { ok: false, detail: `${g.who} já não é membro da Drive partilhada escolhida.` };
     if (!d.ok) return refused("O Google Drive", d);
     const drive = (await d.json()) as { name?: string };
-    return { ok: true, detail: `Ligado como ${who} à Drive partilhada «${drive.name ?? "sem nome"}».` };
+    return { ok: true, detail: `Ligado como ${g.who} à Drive partilhada «${drive.name ?? "sem nome"}».` };
+  },
+
+  /* The same link, and that the agenda answers: the API switched on in the
+     project and the calendar scope granted. */
+  async googleCalendar(ctx) {
+    const g = await googleLink(ctx);
+    if ("ok" in g) return g;
+    const r = await call("https://www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=50&fields=items(summary,primary)", {
+      headers: { Authorization: `Bearer ${g.token}` },
+    });
+    if (r.status === 403) {
+      const body = await r.text().catch(() => "");
+      if (body.includes("accessNotConfigured") || body.includes("SERVICE_DISABLED")) {
+        return { ok: false, detail: "A Google Calendar API não está ativa no projeto da Google Cloud: ative-a em APIs e serviços → Biblioteca." };
+      }
+      if (body.includes("insufficient") || body.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT")) {
+        return { ok: false, detail: "A ligação foi feita sem a agenda: carregue em «Ligar ao Google» outra vez." };
+      }
+      return { ok: false, detail: `A Google Calendar recusou o pedido (403). Resposta: «${reasonOf(body)}».` };
+    }
+    if (!r.ok) return refused("A Google Calendar", r);
+    const j = (await r.json()) as { items?: { summary?: string; primary?: boolean }[] };
+    const primary = j.items?.find((c) => c.primary);
+    const n = j.items?.length ?? 0;
+    return { ok: true, detail: `Ligado como ${g.who}; ${n} ${n === 1 ? "agenda" : "agendas"}${primary?.summary ? `, a principal «${primary.summary}»` : ""}.` };
   },
 
   async docusign() {

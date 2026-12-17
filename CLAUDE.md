@@ -423,7 +423,10 @@ ecrã de consentimento **Interno** (num «Externo» em teste, a ligação morre
 ao fim de 7 dias), e o `/integrations/google/callback` do Convex de cada
 ambiente nos URIs de redirecionamento (o mesmo cliente serve os três). Já
 pede o âmbito do Calendar, para não ser preciso ligar outra vez quando
-entrar. Se a conta perder o acesso, o cartão diz e liga-se outra vez; as
+entrar; o cartão Google Calendar usa a mesma ligação e só verifica que a
+agenda responde (a Calendar API tem de estar ativa no projeto). O pedido
+**não** leva `include_granted_scopes`: o projeto tem também o cliente do
+n8n, e com ele a Google juntava ao nosso o acesso ao Gmail dessa conta. Se a conta perder o acesso, o cartão diz e liga-se outra vez; as
 pastas já feitas ficam.
 
 **Voos no checkout: AeroDataBox** (`flights.ts`, desde 2026-12-14). A

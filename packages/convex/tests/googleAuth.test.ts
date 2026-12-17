@@ -19,6 +19,7 @@ let t: ReturnType<typeof makeTest>;
 let drives: { id: string; name: string }[];
 let tokenCalls: URLSearchParams[];
 let refreshRefused: boolean;
+let calendar: "ok" | "disabled";
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
@@ -30,6 +31,7 @@ beforeEach(() => {
   drives = [{ id: "D1", name: "LuxMotion" }];
   tokenCalls = [];
   refreshRefused = false;
+  calendar = "ok";
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -45,6 +47,10 @@ beforeEach(() => {
         return Response.json({ access_token: "acc-2", expires_in: 3599 });
       }
       if (url.startsWith("https://www.googleapis.com/drive/v3/drives?")) return Response.json({ drives });
+      if (url.startsWith("https://www.googleapis.com/calendar/v3/users/me/calendarList")) {
+        if (calendar === "disabled") return Response.json({ error: { code: 403, status: "PERMISSION_DENIED", errors: [{ reason: "accessNotConfigured" }] } }, { status: 403 });
+        return Response.json({ items: [{ summary: "geral@example.com", primary: true }, { summary: "Feriados em Portugal" }] });
+      }
       const one = /^https:\/\/www\.googleapis\.com\/drive\/v3\/drives\/([^?]+)/.exec(url);
       if (one) {
         const d = drives.find((x) => x.id === one[1]);
@@ -152,6 +158,20 @@ describe("«Ligar ao Google»", () => {
     expect((await as().query(api.googleAuth.status, {})).error).toContain("deixou de aceitar a ligação");
     const failed = await t.run((ctx) => ctx.db.query("integrationChecks").withIndex("by_vendor", (q) => q.eq("vendor", "googleDrive")).first());
     expect(failed!.ok).toBe(false);
+  });
+
+  test("the Calendar card stands on the same link: it answers, or says the API is off in the project", async () => {
+    const checkOf = (vendor: string) => t.run((ctx) => ctx.db.query("integrationChecks").withIndex("by_vendor", (q) => q.eq("vendor", vendor)).first());
+    await as().action(api.integrationHealth.checkNow, { vendor: "googleCalendar" });
+    expect(await checkOf("googleCalendar")).toMatchObject({ ok: false, detail: "Ainda não está ligado: carregue em «Ligar ao Google»." });
+
+    await callback(`code=bom&state=${await press()}`);
+    await as().action(api.integrationHealth.checkNow, { vendor: "googleCalendar" });
+    expect(await checkOf("googleCalendar")).toMatchObject({ ok: true, detail: "Ligado como geral@example.com; 2 agendas, a principal «geral@example.com»." });
+
+    calendar = "disabled";
+    await as().action(api.integrationHealth.checkNow, { vendor: "googleCalendar" });
+    expect((await checkOf("googleCalendar"))!.detail).toContain("Google Calendar API não está ativa");
   });
 
   test("without the OAuth client the button explains what is missing; «Desligar» forgets the tokens", async () => {
