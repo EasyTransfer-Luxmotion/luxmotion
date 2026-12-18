@@ -1,12 +1,13 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { mutation } from "./functions";
+import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
 import { acertarCartaoDaOrigem } from "./lib/funilEstado";
 import { safeStorageDelete } from "./lib/storage";
 import { enfileirarLead } from "./lib/leadQueue";
+import { normalizarTelefone } from "./lib/contactos";
 import { avisarPedido } from "./lib/avisoPedido";
 import { docusignConfigured } from "./lib/docusign";
 import { driveLinked } from "./lib/googleDrive";
@@ -523,5 +524,136 @@ export const criarManual = mutation({
     await enfileirarLead(ctx, tabela, id);
     await avisarPedido(ctx, tabela, id);
     return id;
+  },
+});
+
+/* ───────────────────────── Importação de motoristas ─────────────────────── */
+
+const vImportedDriver = v.object({
+  line: v.number(),
+  name: v.string(),
+  phone: v.string(),
+  zone: v.union(v.string(), v.null()),
+  category: v.union(v.string(), v.null()),
+  model: v.union(v.string(), v.null()),
+  year: v.union(v.number(), v.null()),
+  passengers: v.union(v.number(), v.null()),
+  notes: v.union(v.string(), v.null()),
+  english: v.union(v.number(), v.null()),
+});
+
+/* The operation's spreadsheet says Normal, Luxo Normal and Van; the
+   application form's categories (CATEGORIAS) are what the board shows. */
+const IMPORTED_CATEGORY: Record<string, string> = { normal: "classic", "luxo normal": "businessClass", van: "van" };
+
+/* «JORGE TORMENTA», «Patricia silva»: each word capitalised, so the name
+   on a booking reads the same as the others. */
+const tidyName = (s: string) =>
+  s
+    .trim()
+    .replace(/\s+/g, " ")
+    .split(" ")
+    .map((w) => (w === w.toLowerCase() || w === w.toUpperCase() ? w.charAt(0).toLocaleUpperCase("pt") + w.slice(1).toLocaleLowerCase("pt") : w))
+    .join(" ");
+
+const tidyPlace = (s: string | null) => (s?.trim() ? s.trim().charAt(0).toLocaleUpperCase("pt") + s.trim().slice(1) : "");
+
+/* English from 1 to 5, in the form's three levels. */
+const englishLevel = (n: number) => (n >= 4 ? "fluent" : n >= 3 ? "intermediate" : "survival") as "fluent" | "intermediate" | "survival";
+
+/*
+ * Drivers the operation already works with, from its spreadsheet: approved
+ * applications registered by hand, so they are in Parcerias, in a
+ * booking's driver suggestions and found by «Enviar ao motorista». The
+ * documents and the contract are asked for later, on each one's page.
+ * No bell or email: they aren't new requests. Someone whose phone is
+ * already on an application is left alone, so running it again adds
+ * nothing.
+ *   npx convex run candidaturas:importDrivers '{"source":"…","drivers":[…]}'
+ */
+export const importDrivers = internalMutation({
+  args: { source: v.string(), drivers: v.array(vImportedDriver) },
+  handler: async (ctx, { source, drivers }) => {
+    const known = new Set<string>();
+    for await (const d of ctx.db.query("driverApplications")) {
+      for (const p of [d.phone, d.whatsapp]) {
+        const n = normalizarTelefone(p);
+        if (n) known.add(n);
+      }
+    }
+    let position = (await ctx.db.query("driverApplications").order("desc").first())?.queuePosition ?? 0;
+    const created: string[] = [];
+    const skipped: string[] = [];
+    for (const d of drivers) {
+      const name = tidyName(d.name);
+      const phone = normalizarTelefone(d.phone);
+      if (!phone) {
+        skipped.push(`${name} (telefone inválido)`);
+        continue;
+      }
+      if (known.has(phone)) {
+        skipped.push(`${name} (já existe)`);
+        continue;
+      }
+      known.add(phone);
+      const category = d.category?.trim().toLowerCase() ?? "";
+      const now = Date.now();
+      const id = await ctx.db.insert("driverApplications", {
+        status: "approved",
+        reviewedAt: now,
+        queuePosition: ++position,
+        createdAt: now,
+        termsAccepted: false,
+        origem: "manual",
+        internalNotes: [
+          d.notes?.trim(),
+          d.zone?.trim() ? `Zona: ${tidyPlace(d.zone)}` : null,
+          d.english !== null ? `Inglês: ${d.english}/5` : null,
+          `Importado de ${source} (linha ${d.line}).`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        operatingZone: tidyPlace(d.zone),
+        fullName: name,
+        email: "",
+        representativeEmail: "",
+        phone,
+        whatsapp: phone,
+        languages: d.english !== null ? [{ code: "en", level: englishLevel(d.english) }] : [],
+        referral: "importação",
+        vehicleCategory: IMPORTED_CATEGORY[category] ?? category,
+        vehicleBrand: "",
+        vehicleModel: d.model?.trim() ?? "",
+        vehiclePlate: "",
+        vehicleColor: "",
+        vehicleYear: d.year !== null ? String(d.year) : "",
+        vehicleOwnership: "",
+        vehiclePassengerCapacity: d.passengers !== null ? String(d.passengers) : "",
+        vehicleLuggageCapacity: "",
+        vehicleTvdeLicensed: "",
+        vehicleInteriorPhotoIds: [],
+        vehicleExteriorPhotoIds: [],
+        childSeatBaby: 0,
+        childSeatChild: 0,
+        childSeatBooster: 0,
+        surfboardRack: false,
+        amenities: [],
+        billingAccountHolder: "",
+        billingInvoiceName: "",
+        billingSwiftBic: "",
+        billingIban: "",
+        billingNif: "",
+        billingTaxOffice: "",
+        billingAddress: "",
+        availabilityDays: [],
+        availabilityShifts: [],
+      });
+      /* Its card in Candidaturas, in the approved stage, as approving it
+         on the board would leave it. */
+      await enfileirarLead(ctx, "driverApplications", id);
+      await acertarCartaoDaOrigem(ctx, "driverApplications", id, "approved", "importação");
+      created.push(name);
+    }
+    return { created, skipped };
   },
 });

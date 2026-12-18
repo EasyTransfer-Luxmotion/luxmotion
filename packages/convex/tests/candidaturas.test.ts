@@ -310,3 +310,66 @@ describe("Parcerias", () => {
     expect(s!.series.slice(-2)).toEqual([1, 2]);
   });
 });
+
+/*
+ * The operation's spreadsheet of drivers it already works with
+ * (candidaturas.importDrivers): approved, a contact in Parcerias, a card
+ * in «Ativo», a name and a WhatsApp for the bookings, and nothing twice.
+ */
+describe("importing the drivers' spreadsheet", () => {
+  const row = (o: Partial<{ line: number; name: string; phone: string; zone: string | null; category: string | null; english: number | null }> = {}) => ({
+    line: 4,
+    name: "JORGE TORMENTA",
+    phone: "+351917648588",
+    zone: "ericeira",
+    category: "Luxo Normal",
+    model: "bmw 420d",
+    year: 2023,
+    passengers: 4,
+    notes: "muito bom",
+    english: 3.5,
+    ...o,
+  });
+
+  test("approved, in Parcerias and the bookings' suggestions; again adds nothing", async () => {
+    await t.mutation(internal.funis.criarFunisIniciais, {});
+    const first = await t.mutation(internal.candidaturas.importDrivers, {
+      source: "BD_Motoristas_Verdes",
+      drivers: [row(), row({ line: 5, name: "Patricia silva Van", phone: "938 053 886", category: "Van", zone: null, english: null }), row({ line: 6, name: "Sem número", phone: "12" })],
+    });
+    expect(first).toEqual({ created: ["Jorge Tormenta", "Patricia Silva Van"], skipped: ["Sem Número (telefone inválido)"] });
+
+    const apps = await t.run((ctx) => ctx.db.query("driverApplications").collect());
+    expect(apps[0]).toMatchObject({
+      status: "approved",
+      origem: "manual",
+      fullName: "Jorge Tormenta",
+      whatsapp: "+351917648588",
+      operatingZone: "Ericeira",
+      vehicleCategory: "businessClass",
+      vehicleModel: "bmw 420d",
+      vehicleYear: "2023",
+      vehiclePassengerCapacity: "4",
+      languages: [{ code: "en", level: "intermediate" }],
+    });
+    expect(apps[0]!.internalNotes).toBe("muito bom\nZona: Ericeira\nInglês: 3.5/5\nImportado de BD_Motoristas_Verdes (linha 4).");
+    expect(apps[1]).toMatchObject({ vehicleCategory: "van", operatingZone: "", languages: [] });
+
+    /* A card in «Ativo», a driver contact in the portfolio, no bell. */
+    const cards = await t.run((ctx) => ctx.db.query("negocios").collect());
+    expect(cards.map((c) => c.etapaId)).toEqual(["ativo", "ativo"]);
+    const contacts = await t.run((ctx) => ctx.db.query("contactos").collect());
+    expect(contacts.map((c) => [c.nome, c.motorista?.candidatura.estado])).toEqual([
+      ["Jorge Tormenta", "approved"],
+      ["Patricia Silva Van", "approved"],
+    ]);
+    expect(await t.run((ctx) => ctx.db.query("notificacoes").collect())).toEqual([]);
+
+    const as = t.withIdentity(admin);
+    expect(await as.query(api.funis.motoristas, {})).toEqual(["Jorge Tormenta", "Patricia Silva Van"]);
+    expect(await as.query(api.funis.telefoneDoMotorista, { nome: "Jorge Tormenta" })).toBe("+351917648588");
+
+    const again = await t.mutation(internal.candidaturas.importDrivers, { source: "BD_Motoristas_Verdes", drivers: [row({ phone: "917 648 588" })] });
+    expect(again).toEqual({ created: [], skipped: ["Jorge Tormenta (já existe)"] });
+  });
+});
