@@ -45,3 +45,24 @@ export const completePastTrips = internalMutation({
     return { completed };
   },
 });
+
+/*
+ * Once, by hand: every paid trip that already happened, before the daily
+ * run's FIRST_DAY too (asked for on 2026-12-18, after seeing «Finalizadas»
+ * with one booking). In pages, each in its own transaction.
+ *   npx convex run tripCompletion:completeAllPastTrips '{}'
+ */
+export const completeAllPastTrips = internalMutation({
+  args: { before: v.optional(v.string()), cursor: v.optional(v.union(v.string(), v.null())), completed: v.optional(v.number()) },
+  handler: async (ctx, a) => {
+    const before = a.before ?? lisbonDay(Date.now());
+    const page = await ctx.db
+      .query("orders")
+      .withIndex("by_departure_date", (q) => q.lt("departureDate", before))
+      .paginate({ numItems: PAGE, cursor: a.cursor ?? null });
+    let completed = a.completed ?? 0;
+    for (const o of page.page) if (await completeTrip(ctx, o, "sistema")) completed++;
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.tripCompletion.completeAllPastTrips, { before, cursor: page.continueCursor, completed });
+    return { completed, done: page.isDone };
+  },
+});

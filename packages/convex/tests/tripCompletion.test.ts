@@ -90,4 +90,17 @@ describe("completing the trips that happened", () => {
     expect((await get(back))!.status).toBe("completed");
     expect(await stageOf(out)).toBe("concluida");
   });
+
+  test("once, by hand: every trip already driven, the old ones too, in pages", async () => {
+    await t.mutation(internal.funis.criarFunisIniciais, {});
+    const old = await Promise.all(Array.from({ length: 105 }, (_, i) => booking({ departureDate: `2026-0${3 + (i % 6)}-1${i % 9} 10:00` })));
+    const future = await booking({ departureDate: "2026-12-30 10:00" });
+    const unpaid = await booking({ departureDate: "2026-05-01 10:00", status: "pending", paymentStatus: "pending" });
+
+    await t.mutation(internal.tripCompletion.completeAllPastTrips, { before: "2026-12-20" });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    for (const id of old) expect((await get(id))!.status).toBe("completed");
+    expect((await get(future))!.status).toBe("paid");
+    expect((await get(unpaid))!.status).toBe("pending");
+  });
 });
