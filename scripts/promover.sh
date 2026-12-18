@@ -234,6 +234,12 @@ esperar() {
       success) echo "  $repo ${sha:0:7}: publicado"; return 0 ;;
       failure|error) echo "  $repo ${sha:0:7}: FALHOU (o Railway às vezes morre sem erro: republicar)"; return 1 ;;
     esac
+    # Um commit que não toca nos caminhos que o serviço vigia (só o Convex,
+    # scripts, CLAUDE.md) não tem build: o Railway diz-o no estado do commit
+    # e não cria deployment, e sem isto esperava-se 30 minutos por nada.
+    if gh api "repos/$ORG/$repo/commits/$sha/status" --jq '.statuses[].description' 2>/dev/null | grep -q "No deployment needed"; then
+      echo "  $repo ${sha:0:7}: sem nada novo para o Railway (fica o build anterior)"; return 0
+    fi
     sleep 15
   done
   echo "  $repo ${sha:0:7}: sem estado ao fim de 30 minutos"
