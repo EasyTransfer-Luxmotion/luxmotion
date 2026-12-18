@@ -190,6 +190,7 @@ import type * as tourSchedules from "../tourSchedules.js";
 import type * as tourStops from "../tourStops.js";
 import type * as tours from "../tours.js";
 import type * as traducaoAutomatica from "../traducaoAutomatica.js";
+import type * as tripCompletion from "../tripCompletion.js";
 import type * as universalAddons from "../universalAddons.js";
 import type * as upsells from "../upsells.js";
 import type * as vehicleCategories from "../vehicleCategories.js";
@@ -388,6 +389,7 @@ declare const fullApi: ApiFromModules<{
   tourStops: typeof tourStops;
   tours: typeof tours;
   traducaoAutomatica: typeof traducaoAutomatica;
+  tripCompletion: typeof tripCompletion;
   universalAddons: typeof universalAddons;
   upsells: typeof upsells;
   vehicleCategories: typeof vehicleCategories;

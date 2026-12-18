@@ -508,6 +508,13 @@ Candidaturas, e cada cartão pede o da sua origem (`moduloDoCartao`).
 Num ambiente novo: `npx convex run funis:criarFunisIniciais` e
 `funis:preencher '{"dias":30}'`.
 
+**Viagens concluídas sozinhas** (`tripCompletion.ts`, cron diário às 03:30
+UTC, desde 2026-12-18): uma reserva paga ou confirmada passa a concluída no
+dia a seguir à viagem, e o cartão vai para «Concluída» quando todas as pernas
+estão fechadas. Só as viagens a partir de 2026-12-18: as anteriores ficaram
+«paga» de propósito (em produção, 302 que nunca tiveram cartão). Cancelar ou
+marcar à mão antes disso continua a valer.
+
 **O Inbound chamava-se Parcerias** (chave `parcerias`, ecrã `/partner-leads`)
 até 2026-12-16. O `criarFunisIniciais` **apaga os funis com chave que não
 conhece, com os cartões**: por isso muda primeiro o nome dos que estão em

@@ -225,3 +225,18 @@ export async function acertarCartaoDaOrigem(ctx: MutationCtx, origem: string, or
     em: agora,
   });
 }
+
+/*
+ * A trip that happened: «paga» or «confirmada» becomes «concluída», as
+ * moving its card to «Concluída» does. The card moves only once every leg
+ * is closed: the outbound of a return trip done yesterday leaves the card
+ * open until the return is done too. Returns whether it changed anything.
+ */
+export async function completeTrip(ctx: MutationCtx, o: Doc<"orders">, actor: string): Promise<boolean> {
+  if (o.status !== "paid" && o.status !== "confirmed") return false;
+  await mudarReserva(ctx, o, "completed", actor, "Viagem feita: concluída no dia seguinte.");
+  const other = o.relatedOrderId ? await ctx.db.get(o.relatedOrderId) : null;
+  if (other && other.status !== "completed" && other.status !== "cancelled") return true;
+  await acertarCartaoDaOrigem(ctx, "orders", o._id, "completed", actor);
+  return true;
+}

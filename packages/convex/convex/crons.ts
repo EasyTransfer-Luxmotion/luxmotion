@@ -3,6 +3,15 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+// Trips driven yesterday become «concluída» (tripCompletion.ts). 03:30 UTC
+// is after midnight in Lisbon all year.
+crons.daily(
+  "complete past trips",
+  { hourUTC: 3, minuteUTC: 30 },
+  internal.tripCompletion.completePastTrips,
+  {},
+);
+
 // Refresh the cached Google reviews once a day (04:00 UTC).
 crons.daily(
   "refresh google reviews",
