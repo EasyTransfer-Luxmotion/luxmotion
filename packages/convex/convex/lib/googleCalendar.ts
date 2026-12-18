@@ -195,7 +195,7 @@ export function bookingEvent(b: Booking, adminBase: string | null): EventBody | 
   ];
   return {
     summary,
-    description: lines.filter((l) => l !== null).join("\n"),
+    description: lines.filter((l) => l !== null).join("\n").trim(),
     location: o.departure.location,
     start: w.time ? { dateTime: `${w.date}T${w.time}:00`, timeZone: LISBON } : { date: w.date },
     end: w.time ? { dateTime: plusMinutes(w.date, w.time, minutes), timeZone: LISBON } : { date: nextDay(w.date) },
@@ -225,7 +225,7 @@ export function meetingEvent(m: Meeting, adminBase: string | null): EventBody {
   const end = m.end && m.end > m.when ? m.end : m.when + MEETING_MINUTES * 60_000;
   return {
     summary: ["Reunião", m.card.pessoa.nome.trim() || m.card.titulo, funnel].filter(Boolean).join(" · "),
-    description: lines.filter((l) => l !== null).join("\n"),
+    description: lines.filter((l) => l !== null).join("\n").trim(),
     start: { dateTime: new Date(m.when).toISOString(), timeZone: LISBON },
     end: { dateTime: new Date(end).toISOString(), timeZone: LISBON },
     ...(m.attendees.length ? { attendees: m.attendees.map((email) => ({ email })) } : {}),
