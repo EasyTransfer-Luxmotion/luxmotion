@@ -599,16 +599,7 @@ export const importDrivers = internalMutation({
           skipped.push(`${existing.fullName} (já existe${existing.status === "approved" ? "" : `, ${existing.status}`})`);
           continue;
         }
-        const note = `Aprovada pela importação de ${source} (linha ${d.line}), sem a validação dos documentos.`;
-        await ctx.db.patch(existing._id, {
-          status: "approved",
-          reviewedAt: Date.now(),
-          internalNotes: [existing.internalNotes, note].filter(Boolean).join("\n"),
-        });
-        await acertarCartaoDaOrigem(ctx, "driverApplications", existing._id, "approved", "importação");
-        /* Its files to Drive, as approving on the board does. */
-        const card = await cartaoDaCandidatura(ctx, "driverApplications", existing._id);
-        if (card) await arquivarNoDrive(ctx, card._id, "importação");
+        await approveUnchecked(ctx, "motoristas", existing._id, `Aprovada pela importação de ${source} (linha ${d.line}), sem a validação dos documentos.`, "importação");
         approved.push(existing.fullName);
         known.set(phone, { ...existing, status: "approved" });
         continue;
@@ -673,5 +664,35 @@ export const importDrivers = internalMutation({
       created.push(name);
     }
     return { created, approved, skipped };
+  },
+});
+
+/* Approving without the documents validated or the contract signed, for
+   someone the operation already works with: the note on the application
+   says so. The card, the contact and Drive follow as approving on the
+   board does. */
+async function approveUnchecked(ctx: MutationCtx, tipo: Tipo, id: string, note: string, by: string) {
+  const tabela = TABELA[tipo];
+  const nid = ctx.db.normalizeId(tabela, id);
+  const d = nid ? ((await ctx.db.get(nid)) as Doc<"driverApplications"> | Doc<"partnerApplications"> | null) : null;
+  if (!nid || !d) throw new ConvexError("Esta candidatura já não existe.");
+  if (d.status === "approved") return false;
+  await ctx.db.patch(nid, { status: "approved", reviewedAt: Date.now(), internalNotes: [d.internalNotes, note].filter(Boolean).join("\n") });
+  await acertarCartaoDaOrigem(ctx, tabela, id, "approved", by);
+  const card = await cartaoDaCandidatura(ctx, tabela, id);
+  if (card) await arquivarNoDrive(ctx, card._id, by);
+  return true;
+}
+
+/*
+ * The same from the CLI, when someone asks for one application to be
+ * approved without the checks:
+ *   npx convex run candidaturas:approveWithoutChecks '{"tipo":"parceiros","id":"…","reason":"…"}'
+ */
+export const approveWithoutChecks = internalMutation({
+  args: { tipo: vTipo, id: v.string(), reason: v.string() },
+  handler: async (ctx, { tipo, id, reason }) => {
+    const done = await approveUnchecked(ctx, tipo, id, `Aprovada sem a validação dos documentos nem o contrato: ${reason}`, "sistema");
+    return { approved: done };
   },
 });

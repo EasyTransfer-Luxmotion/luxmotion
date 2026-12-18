@@ -232,6 +232,22 @@ describe("Parcerias", () => {
     expect((await search("frotas", "avenida")).linhas).toEqual([]);
   });
 
+  test("a fleet approved without the checks joins Empresas de motoristas, with a note saying so", async () => {
+    await t.mutation(internal.funis.criarFunisIniciais, {});
+    const { id } = await t.mutation(api.partnerApplications.submit, frota);
+    expect((await partners("organizacoes", "frotas")).linhas).toEqual([]);
+
+    expect(await t.mutation(internal.candidaturas.approveWithoutChecks, { tipo: "parceiros", id, reason: "frota com quem já trabalhamos" })).toEqual({ approved: true });
+    const app = await t.run((ctx) => ctx.db.get(id));
+    expect(app).toMatchObject({ status: "approved" });
+    expect(app!.internalNotes).toContain("Aprovada sem a validação dos documentos nem o contrato: frota com quem já trabalhamos");
+    expect((await partners("organizacoes", "frotas")).linhas.map((l) => l.nome)).toEqual([frota.companyName]);
+    const card = await t.run((ctx) => ctx.db.query("negocios").withIndex("by_origem", (q) => q.eq("origem", "partnerApplications").eq("origemId", id)).first());
+    expect(card!.etapaId).toBe("ativo");
+    /* Again: nothing more. */
+    expect(await t.mutation(internal.candidaturas.approveWithoutChecks, { tipo: "parceiros", id, reason: "x" })).toEqual({ approved: false });
+  });
+
   test("a change a person reads writes a line with who made it; the numbers the triggers keep write nothing", async () => {
     const hotel = await w((db) =>
       db.insert("organizacoes", { nome: "Hotel Avenida", nomeNormalizado: "hotel avenida", nif: "500000000", etiquetas: [], carteira: { estado: "ativa", aceiteEm: 0 } as never, estadoCarteira: "ativa", criadoEm: 0, atualizadoEm: 0 }),
