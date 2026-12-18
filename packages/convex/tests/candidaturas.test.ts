@@ -337,7 +337,7 @@ describe("importing the drivers' spreadsheet", () => {
       source: "BD_Motoristas_Verdes",
       drivers: [row(), row({ line: 5, name: "Patricia silva Van", phone: "938 053 886", category: "Van", zone: null, english: null }), row({ line: 6, name: "Sem número", phone: "12" })],
     });
-    expect(first).toEqual({ created: ["Jorge Tormenta", "Patricia Silva Van"], skipped: ["Sem Número (telefone inválido)"] });
+    expect(first).toEqual({ created: ["Jorge Tormenta", "Patricia Silva Van"], approved: [], skipped: ["Sem Número (telefone inválido)"] });
 
     const apps = await t.run((ctx) => ctx.db.query("driverApplications").collect());
     expect(apps[0]).toMatchObject({
@@ -370,6 +370,21 @@ describe("importing the drivers' spreadsheet", () => {
     expect(await as.query(api.funis.telefoneDoMotorista, { nome: "Jorge Tormenta" })).toBe("+351917648588");
 
     const again = await t.mutation(internal.candidaturas.importDrivers, { source: "BD_Motoristas_Verdes", drivers: [row({ phone: "917 648 588" })] });
-    expect(again).toEqual({ created: [], skipped: ["Jorge Tormenta (já existe)"] });
+    expect(again).toEqual({ created: [], approved: [], skipped: ["Jorge Tormenta (já existe)"] });
+  });
+
+  test("someone who applied on the site and is still waiting: left alone, or approved with approveExisting", async () => {
+    await t.mutation(internal.funis.criarFunisIniciais, {});
+    const { id } = await t.mutation(api.driverApplications.submit, { ...motorista, fullName: "Afonso Barreiros", phone: "+351 915 017 259", whatsapp: "+351 915 017 259" });
+    const drivers = [row({ name: "Afonso Barreiros", phone: "915017259" })];
+    expect(await t.mutation(internal.candidaturas.importDrivers, { source: "BD", drivers })).toEqual({ created: [], approved: [], skipped: ["Afonso Barreiros (já existe, submitted)"] });
+
+    expect(await t.mutation(internal.candidaturas.importDrivers, { source: "BD", drivers, approveExisting: true })).toEqual({ created: [], approved: ["Afonso Barreiros"], skipped: [] });
+    const app = await t.run((ctx) => ctx.db.get(id));
+    expect(app).toMatchObject({ status: "approved", fullName: "Afonso Barreiros" });
+    expect(app!.internalNotes).toContain("Aprovada pela importação de BD (linha 4), sem a validação dos documentos.");
+    const card = await t.run((ctx) => ctx.db.query("negocios").withIndex("by_origem", (q) => q.eq("origem", "driverApplications").eq("origemId", id)).first());
+    expect(card!.etapaId).toBe("ativo");
+    expect(await t.withIdentity(admin).query(api.funis.motoristas, {})).toContain("Afonso Barreiros");
   });
 });

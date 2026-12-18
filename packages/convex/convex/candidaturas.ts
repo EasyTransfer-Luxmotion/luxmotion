@@ -568,21 +568,23 @@ const englishLevel = (n: number) => (n >= 4 ? "fluent" : n >= 3 ? "intermediate"
  * documents and the contract are asked for later, on each one's page.
  * No bell or email: they aren't new requests. Someone whose phone is
  * already on an application is left alone, so running it again adds
- * nothing.
+ * nothing; with `approveExisting`, that application is approved instead
+ * (one from the site still waiting, for a driver the operation vouches for).
  *   npx convex run candidaturas:importDrivers '{"source":"…","drivers":[…]}'
  */
 export const importDrivers = internalMutation({
-  args: { source: v.string(), drivers: v.array(vImportedDriver) },
-  handler: async (ctx, { source, drivers }) => {
-    const known = new Set<string>();
+  args: { source: v.string(), drivers: v.array(vImportedDriver), approveExisting: v.optional(v.boolean()) },
+  handler: async (ctx, { source, drivers, approveExisting }) => {
+    const known = new Map<string, Doc<"driverApplications">>();
     for await (const d of ctx.db.query("driverApplications")) {
       for (const p of [d.phone, d.whatsapp]) {
         const n = normalizarTelefone(p);
-        if (n) known.add(n);
+        if (n) known.set(n, d);
       }
     }
     let position = (await ctx.db.query("driverApplications").order("desc").first())?.queuePosition ?? 0;
     const created: string[] = [];
+    const approved: string[] = [];
     const skipped: string[] = [];
     for (const d of drivers) {
       const name = tidyName(d.name);
@@ -591,11 +593,26 @@ export const importDrivers = internalMutation({
         skipped.push(`${name} (telefone inválido)`);
         continue;
       }
-      if (known.has(phone)) {
-        skipped.push(`${name} (já existe)`);
+      const existing = known.get(phone);
+      if (existing) {
+        if (!approveExisting || existing.status === "approved") {
+          skipped.push(`${existing.fullName} (já existe${existing.status === "approved" ? "" : `, ${existing.status}`})`);
+          continue;
+        }
+        const note = `Aprovada pela importação de ${source} (linha ${d.line}), sem a validação dos documentos.`;
+        await ctx.db.patch(existing._id, {
+          status: "approved",
+          reviewedAt: Date.now(),
+          internalNotes: [existing.internalNotes, note].filter(Boolean).join("\n"),
+        });
+        await acertarCartaoDaOrigem(ctx, "driverApplications", existing._id, "approved", "importação");
+        /* Its files to Drive, as approving on the board does. */
+        const card = await cartaoDaCandidatura(ctx, "driverApplications", existing._id);
+        if (card) await arquivarNoDrive(ctx, card._id, "importação");
+        approved.push(existing.fullName);
+        known.set(phone, { ...existing, status: "approved" });
         continue;
       }
-      known.add(phone);
       const category = d.category?.trim().toLowerCase() ?? "";
       const now = Date.now();
       const id = await ctx.db.insert("driverApplications", {
@@ -652,8 +669,9 @@ export const importDrivers = internalMutation({
          on the board would leave it. */
       await enfileirarLead(ctx, "driverApplications", id);
       await acertarCartaoDaOrigem(ctx, "driverApplications", id, "approved", "importação");
+      known.set(phone, (await ctx.db.get(id))!);
       created.push(name);
     }
-    return { created, skipped };
+    return { created, approved, skipped };
   },
 });
