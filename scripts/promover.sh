@@ -145,6 +145,16 @@ done
 [ "$estado" = "acabou" ] || falha "a migração não acabou em 30 minutos ($estado)"
 echo; convex run orderFacts:counts
 
+# As reservas e as reuniões de hoje em diante no Google Calendar
+# (2026-12-18). Sem o Google ligado não faz nada; com ele, o resto corre
+# agendado, aos poucos. Idempotente: o que já lá está igual não volta a ir.
+passo "Google Calendar (calendarSync:backfill)"
+convex run calendarSync:backfill '{}' | node -e '
+  let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+    const r = JSON.parse(s.slice(s.indexOf("{")));
+    console.log(r.queued ? "  a escrever as reservas de hoje em diante (" + r.queued + " na primeira página)" : "  nada a escrever (Google não ligado, ou sem reservas por vir)");
+  });'
+
 # Os carros gravados antes de 2026-11-27 (modelo linear, dono único) passam
 # para a tarifa e o «Onde aparece». Idempotente; sem ela o checkout esconde
 # os carros sem tarifa e sem preço antigo.

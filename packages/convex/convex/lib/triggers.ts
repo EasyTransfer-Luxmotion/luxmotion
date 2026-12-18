@@ -4,6 +4,7 @@ import { sincronizarCandidatura } from "./candidaturasContactos";
 import { onOrderPaid } from "./invoicing";
 import { onCardStage, onOrderChange, onPersonChange } from "./automations/engine";
 import { onRunChange } from "./automations/counts";
+import { onActivityForCalendar, onCardForCalendar, onOrderForCalendar } from "./calendarHooks";
 import { syncConversationFacts } from "./conversations";
 import { onContactForHistory, onOrgForHistory, onPageForHistory } from "./partnerChanges";
 import type { DataModel } from "../_generated/dataModel";
@@ -36,6 +37,8 @@ triggers.register("orders", async (ctx, change) => {
   /* The automatic messages: paid, cancelled, moved, driver chosen
      (lib/automations/engine.ts). */
   await onOrderChange(ctx, change.oldDoc, o);
+  /* The booking's event in Google Calendar (calendarSync.ts). */
+  await onOrderForCalendar(ctx, change.oldDoc, o);
 });
 
 /* The Conversas list and its counts (lib/conversations.ts). */
@@ -63,6 +66,11 @@ triggers.register("partnerships", async (ctx, change) => {
 triggers.register("negocios", async (ctx, change) => {
   await onCardChange(ctx, change.oldDoc, change.newDoc);
   await onCardStage(ctx, change.oldDoc, change.newDoc);
+  await onCardForCalendar(ctx, change.oldDoc, change.newDoc);
+});
+/* A meeting on a card, in Google Calendar (calendarSync.ts). */
+triggers.register("negocioAtividades", async (ctx, change) => {
+  await onActivityForCalendar(ctx, change.oldDoc, change.newDoc);
 });
 
 for (const table of LEAD_TABLES) {

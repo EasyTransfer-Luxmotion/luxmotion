@@ -421,13 +421,28 @@ Google Cloud proíbe chaves de contas de serviço
 e `GOOGLE_OAUTH_CLIENT_SECRET` de um cliente OAuth «Aplicação Web» com o
 ecrã de consentimento **Interno** (num «Externo» em teste, a ligação morre
 ao fim de 7 dias), e o `/integrations/google/callback` do Convex de cada
-ambiente nos URIs de redirecionamento (o mesmo cliente serve os três). Já
-pede o âmbito do Calendar, para não ser preciso ligar outra vez quando
-entrar; o cartão Google Calendar usa a mesma ligação e só verifica que a
-agenda responde (a Calendar API tem de estar ativa no projeto). O pedido
+ambiente nos URIs de redirecionamento (o mesmo cliente serve os três). A
+mesma ligação serve o Google Calendar (a Calendar API tem de estar ativa no
+projeto). O pedido
 **não** leva `include_granted_scopes`: o projeto tem também o cliente do
 n8n, e com ele a Google juntava ao nosso o acesso ao Gmail dessa conta. Se a conta perder o acesso, o cartão diz e liga-se outra vez; as
 pastas já feitas ficam.
+
+**Google Calendar** (`calendarSync.ts`, `lib/googleCalendar.ts`,
+`lib/calendarHooks.ts`, desde 2026-12-18): o back-office escreve em duas
+agendas da conta Google ligada, que cria ele próprio — «EasyTransfer ·
+Reservas» (um evento por perna de cada reserva paga, confirmada ou feita;
+sai quando é cancelada) e «EasyTransfer · Reuniões» (a reunião marcada de
+cada cartão, com o responsável convidado). Só num sentido: o que se mexer no
+Google é reescrito na próxima alteração. Os gatilhos de `orders`, `negocios`
+e `negocioAtividades` agendam a sincronização na mesma transação, só quando
+muda o que o evento mostra (`bookingShape`); um campo novo no evento entra
+também lá. O id do evento vem da reserva ou do cartão, por isso duas
+sincronizações ao mesmo tempo não o duplicam. Fora de produção as agendas
+levam o nome do ambiente e **não há convidados** (o convite é um envio para
+fora). A equipa vê as agendas quando a conta ligada as partilha no Google.
+Ligar o Google, «Sincronizar» no cartão e o `promover.sh` correm
+`calendarSync:backfill` (de hoje em diante; idempotente).
 
 **Voos no checkout: AeroDataBox** (`flights.ts`, desde 2026-12-14). A
 Amadeus fechou a API a 2026-07-17 e respondia 410 a tudo. A chave é

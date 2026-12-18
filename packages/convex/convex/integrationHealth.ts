@@ -12,6 +12,7 @@ import { checkConnection as checkMoloni } from "./lib/moloni";
 import { checkConnection as checkMoloniOn } from "./lib/moloniOn";
 import { DEFAULT_TEXT_MODEL } from "./lib/openai";
 import { googleAccessToken, googleFailure } from "./lib/googleAuth";
+import { calendarExists, calendarFailure } from "./lib/googleCalendar";
 import { isVendorKey, missingEnv, VENDORS, type IntegrationVendor, type VendorKey } from "./lib/integrations";
 
 /*
@@ -125,10 +126,24 @@ const CHECKS: Partial<Record<VendorKey, (ctx: ActionCtx) => Promise<CheckResult>
       return { ok: false, detail: `A Google Calendar recusou o pedido (403). Resposta: «${reasonOf(body)}».` };
     }
     if (!r.ok) return refused("A Google Calendar", r);
-    const j = (await r.json()) as { items?: { summary?: string; primary?: boolean }[] };
-    const primary = j.items?.find((c) => c.primary);
-    const n = j.items?.length ?? 0;
-    return { ok: true, detail: `Ligado como ${g.who}; ${n} ${n === 1 ? "agenda" : "agendas"}${primary?.summary ? `, a principal «${primary.summary}»` : ""}.` };
+    /* The sync (calendarSync.ts): events that didn't reach Google, and the
+       two calendars still there. */
+    const s = await ctx.runQuery(internal.calendarSync.health, {});
+    if (s.errors) {
+      return { ok: false, detail: `${s.errors}${s.errors === 100 ? "+" : ""} ${s.errors === 1 ? "evento não chegou" : "eventos não chegaram"} à agenda: «${s.firstError}».` };
+    }
+    const gone: string[] = [];
+    try {
+      for (const [label, c] of [["Reservas", s.bookings], ["Reuniões", s.meetings]] as const) {
+        if (c && !(await calendarExists(g.token, c.id))) gone.push(`«${label}»`);
+      }
+    } catch (e) {
+      return { ok: false, detail: calendarFailure(e) };
+    }
+    if (gone.length) return { ok: false, detail: `A agenda ${gone.join(" e ")} foi apagada no Google: «Sincronizar» volta a fazê-la.` };
+    if (!s.bookings && !s.meetings) return { ok: true, detail: `Ligado como ${g.who}; as agendas fazem-se na primeira reserva ou reunião (ou em «Sincronizar»).` };
+    const when = s.lastSyncAt ? new Intl.DateTimeFormat("pt-PT", { dateStyle: "short", timeStyle: "short", timeZone: "Europe/Lisbon" }).format(s.lastSyncAt) : null;
+    return { ok: true, detail: `Ligado como ${g.who}; reservas e reuniões nas agendas da EasyTransfer${when ? `, última escrita ${when}` : ""}.` };
   },
 
   async docusign() {

@@ -167,7 +167,7 @@ describe("«Ligar ao Google»", () => {
 
     await callback(`code=bom&state=${await press()}`);
     await as().action(api.integrationHealth.checkNow, { vendor: "googleCalendar" });
-    expect(await checkOf("googleCalendar")).toMatchObject({ ok: true, detail: "Ligado como geral@example.com; 2 agendas, a principal «geral@example.com»." });
+    expect(await checkOf("googleCalendar")).toMatchObject({ ok: true, detail: "Ligado como geral@example.com; as agendas fazem-se na primeira reserva ou reunião (ou em «Sincronizar»)." });
 
     calendar = "disabled";
     await as().action(api.integrationHealth.checkNow, { vendor: "googleCalendar" });

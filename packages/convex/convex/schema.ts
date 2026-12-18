@@ -2391,7 +2391,35 @@ export default defineSchema({
     pendingSince: v.optional(v.number()),
     pendingBy: v.optional(v.string()),
     error: v.optional(v.string()),
+    /* The two calendars calendarSync.ts writes to, made in the linked
+       account on the first sync, each again if someone deletes it in
+       Google. `creatingSince` stops two syncs that start together from
+       making them twice. */
+    calendars: v.optional(v.object({ bookings: v.optional(v.string()), meetings: v.optional(v.string()) })),
+    calendarsCreatingSince: v.optional(v.number()),
   }),
+
+  /* What calendarSync.ts last wrote to Google Calendar for a booking leg
+     or a card's meeting: the event (its id is derived from the source, so
+     two syncs at once never make two), the calendar, and a hash of what was
+     sent, so an unchanged booking isn't sent again. */
+  calendarEvents: defineTable({
+    kind: v.union(v.literal("booking"), v.literal("meeting")),
+    sourceId: v.string(),
+    calendarId: v.string(),
+    eventId: v.string(),
+    hash: v.string(),
+    /* A meeting held or missed: it stays in the calendar, and the card's
+       next meeting is a new event (seq + 1). */
+    settled: v.optional(v.boolean()),
+    seq: v.optional(v.number()),
+    attempts: v.optional(v.number()),
+    lastError: v.optional(v.string()),
+    syncedAt: v.number(),
+  })
+    .index("by_source", ["kind", "sourceId"])
+    .index("by_error", ["lastError"])
+    .index("by_synced", ["syncedAt"]),
 
   integrationChecks: defineTable({
     vendor: v.string(),

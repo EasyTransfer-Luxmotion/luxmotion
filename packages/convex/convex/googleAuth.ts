@@ -153,8 +153,12 @@ export const connect = internalMutation({
   handler: async (ctx, { drives, ...tokens }) => {
     const l = await linkOf(ctx);
     if (!l) return;
+    /* Another account: its calendars are made anew, and every booking and
+       meeting is written there (the sync compares calendar ids). */
+    const sameAccount = !!tokens.email && tokens.email === l.email;
     await ctx.db.patch(l._id, {
       ...tokens,
+      ...(sameAccount ? {} : { calendars: undefined, calendarsCreatingSince: undefined }),
       refreshedAt: Date.now(),
       connectedAt: Date.now(),
       connectedBy: l.pendingBy,
@@ -165,6 +169,8 @@ export const connect = internalMutation({
       pendingBy: undefined,
       error: undefined,
     });
+    /* Bookings and meetings from today on, into Google Calendar. */
+    await ctx.scheduler.runAfter(0, internal.calendarSync.backfill, {});
   },
 });
 
