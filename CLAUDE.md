@@ -561,9 +561,16 @@ Módulo de permissão `parcerias` (gravado nos cargos).
 - **Quem é parceiro** é a relação `carteira` dos contactos (`inPortfolio`,
   `lib/contactos.ts`): organizações com `estadoCarteira` ou com candidatura
   de frota aprovada, e motoristas aprovados **sem** organização (os de uma
-  frota contam pela frota). A lista vem do agregado (`["ct", tipo,
-  "carteira", ordem]`). Contactos ficou só com Clientes; os endereços
+  frota contam pela frota). Contactos ficou só com Clientes; os endereços
   antigos de Parceiros e Motoristas reencaminham para `/parceiros`.
+- **Três subpáginas no menu** (desde 2026-12-18): Motoristas
+  (`/parceiros/motoristas`), Empresas de motoristas (`/parceiros/frotas`,
+  as organizações com perfil de frota) e Empresas (`/parceiros/empresas`,
+  hotéis, casamentos, agências). Cada uma é uma lista do agregado
+  (`["ct", tipo, "carteira" | "frotas" | "empresas", ordem]`,
+  `portfolioLists`); `/parceiros` reencaminha. Num ambiente publicado antes
+  disto, as duas listas de empresas só se enchem com
+  `npx convex run orderFacts:backfill '{}'` (o `promover.sh` corre-o).
 - **Alterações**: cada gravação que muda o que se lê na ficha ou na página
   de um parceiro escreve uma linha em `partnerChanges`, nos gatilhos, com
   quem (nome da sessão; «Sistema» sem sessão) e o antes e depois. Os campos

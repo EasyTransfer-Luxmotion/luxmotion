@@ -134,6 +134,22 @@ export function inPortfolio(
   return approved && !d.organizacaoId;
 }
 
+/* Parcerias' lists (2026-12-18): the drivers (people), the drivers'
+   companies (organisations with a fleet profile, from a fleet application)
+   and the other companies (hotels, weddings, agencies). «carteira» is all
+   of them, for counts and old links. */
+export const PORTFOLIO_LISTS = ["carteira", "empresas", "frotas"] as const;
+export type PortfolioList = (typeof PORTFOLIO_LISTS)[number];
+
+export function portfolioLists(
+  kind: "contactos" | "organizacoes",
+  d: { estadoCarteira?: string; organizacaoId?: unknown; motorista?: { candidatura: { estado: string } } },
+): PortfolioList[] {
+  if (!inPortfolio(kind, d)) return [];
+  if (kind === "contactos") return ["carteira"];
+  return ["carteira", d.motorista ? "frotas" : "empresas"];
+}
+
 export function eRelacao(x: string): x is Relacao {
   return (RELACOES as readonly string[]).includes(x);
 }

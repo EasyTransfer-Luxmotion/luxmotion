@@ -192,8 +192,8 @@ describe("applications reach Contactos whole", () => {
 describe("Parcerias", () => {
   const w = <T>(fn: (db: Parameters<Parameters<typeof t.run>[0]>[0]["db"]) => Promise<T>) => t.run(async (ctx) => fn(triggers.wrapDB(ctx).db));
   const wAs = <T>(fn: (db: Parameters<Parameters<typeof t.run>[0]>[0]["db"]) => Promise<T>) => t.withIdentity(admin).run(async (ctx) => fn(triggers.wrapDB(ctx).db));
-  const partners = (tipo: "contactos" | "organizacoes") =>
-    t.withIdentity(admin).query(api.contactos.lista, { tipo, relacao: "carteira", pagina: 0, porPagina: 50 });
+  const partners = (tipo: "contactos" | "organizacoes", relacao: "carteira" | "empresas" | "frotas" = "carteira") =>
+    t.withIdentity(admin).query(api.contactos.lista, { tipo, relacao, pagina: 0, porPagina: 50 });
   const changes = () => t.run((ctx) => ctx.db.query("partnerChanges").collect());
 
   test("a card of an application opens inside Inbound, the rest as before", () => {
@@ -219,6 +219,17 @@ describe("Parcerias", () => {
 
     expect((await partners("contactos")).linhas.map((l) => l.nome)).toEqual([rui.nome]);
     expect((await partners("organizacoes")).linhas.map((l) => l.nome).sort()).toEqual(["Hotel Avenida", fleet.nome].sort());
+
+    /* Parcerias' sub-pages: the drivers' companies apart from the others,
+       with their own totals and in the search too. */
+    const empresas = await partners("organizacoes", "empresas");
+    expect([empresas.linhas.map((l) => l.nome), empresas.totalSemFiltros]).toEqual([["Hotel Avenida"], 1]);
+    const frotas = await partners("organizacoes", "frotas");
+    expect([frotas.linhas.map((l) => l.nome), frotas.totalSemFiltros]).toEqual([[fleet.nome], 1]);
+    const search = (relacao: "empresas" | "frotas", pesquisa: string) =>
+      t.withIdentity(admin).query(api.contactos.lista, { tipo: "organizacoes", relacao, pesquisa, pagina: 0, porPagina: 50 });
+    expect((await search("empresas", "avenida")).linhas.map((l) => l.nome)).toEqual(["Hotel Avenida"]);
+    expect((await search("frotas", "avenida")).linhas).toEqual([]);
   });
 
   test("a change a person reads writes a line with who made it; the numbers the triggers keep write nothing", async () => {

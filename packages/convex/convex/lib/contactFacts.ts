@@ -1,7 +1,7 @@
 import type { GenericDatabaseWriter } from "convex/server";
 import type { DataModel, Doc, Id } from "../_generated/dataModel";
 import { facts, normaliseSearch, type FactEntry } from "./orderFacts";
-import { RELACOES, inPortfolio, relacaoDaOrigem, type Relacao } from "./contactos";
+import { RELACOES, portfolioLists, relacaoDaOrigem, type Relacao } from "./contactos";
 import { tituloDaOrigem } from "./funis";
 
 /*
@@ -125,7 +125,7 @@ function listEntries(kind: Kind, d: Contact | Org | null): FactEntry[] {
   if (!d) return [];
   const rels = ["all", ...(d.relacoes ?? ["clientes"])].filter((r) => !(kind === "contactos" && r === "motoristas" && (d as Contact).organizacaoId));
   /* Parcerias → Parceiros reads its own namespace (lib/contactos.ts, inPortfolio). */
-  if (inPortfolio(kind, d)) rels.push("carteira");
+  rels.push(...portfolioLists(kind, d));
   return rels.flatMap((rel) => CONTACT_SORTS.map((sort) => ({ ns: ["ct", kind, rel, sort], key: contactSortKey(d, sort) as never, sum: 0 })));
 }
 
@@ -215,7 +215,7 @@ export async function onContactChange(ctx: Writer & { innerDb: GenericDatabaseWr
   if (c) {
     const fresh = (await ctx.db.get(c._id)) ?? c;
     const rels = ["all", ...(fresh.relacoes ?? ["clientes"])].filter((r) => !(r === "motoristas" && (fresh as Contact).organizacaoId));
-    if (inPortfolio("contactos", fresh)) rels.push("carteira");
+    rels.push(...portfolioLists("contactos", fresh));
     const cols = [
         c.email || c.telefone ? "contacto" : null,
         c.nReservas ? "reservas" : null,
@@ -269,7 +269,7 @@ export async function onOrgChange(ctx: Writer & { innerDb: GenericDatabaseWriter
   if (o) {
     const fresh = (await ctx.db.get(o._id)) ?? o;
     const rels = ["all", ...(fresh.relacoes ?? ["clientes"])];
-    if (inPortfolio("organizacoes", fresh)) rels.push("carteira");
+    rels.push(...portfolioLists("organizacoes", fresh));
     const cols = [
         o.email || o.telefone ? "contacto" : null,
         o.nPessoas ? "pessoas" : null,

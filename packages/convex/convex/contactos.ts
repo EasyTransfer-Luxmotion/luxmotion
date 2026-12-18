@@ -4,7 +4,7 @@ import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { exigirAdmin, lerAcesso, permite, temCapacidade } from "./lib/admin";
-import { RELACOES, inPortfolio, ligarContacto, ligarOrganizacao, normalizarEmail, normalizarNome, normalizarTelefone, relacaoDaOrigem, type Relacao } from "./lib/contactos";
+import { PORTFOLIO_LISTS, RELACOES, inPortfolio, portfolioLists, type PortfolioList, ligarContacto, ligarOrganizacao, normalizarEmail, normalizarNome, normalizarTelefone, relacaoDaOrigem, type Relacao } from "./lib/contactos";
 import { FUNIS, segmentoDaOrigem, tituloDaOrigem, type ChaveFunil } from "./lib/funis";
 import { local } from "./inicio";
 import { facts } from "./lib/orderFacts";
@@ -24,8 +24,10 @@ import { contactSortKey, rotuloDaOrigem, type ContactSort } from "./lib/contactF
 
 const vTipo = v.union(v.literal("organizacoes"), v.literal("contactos"));
 const vRelacao = v.union(...RELACOES.map((r) => v.literal(r)));
-/* The lists also serve Parcerias → Parceiros: «carteira» (lib/contactos.ts, inPortfolio). */
-const vRelacaoLista = v.union(...RELACOES.map((r) => v.literal(r)), v.literal("carteira"));
+/* The lists also serve Parcerias: «carteira» (every partner), «empresas»
+   and «frotas» (lib/contactos.ts, portfolioLists). */
+const vRelacaoLista = v.union(...RELACOES.map((r) => v.literal(r)), ...PORTFOLIO_LISTS.map((r) => v.literal(r)));
+const isPortfolioList = (r: string | undefined): r is PortfolioList => (PORTFOLIO_LISTS as readonly string[]).includes(r ?? "");
 const vEstadoCarteira = v.union(v.literal("ativacao"), v.literal("ativa"), v.literal("semAtividade"), v.literal("suspensa"), v.literal("terminada"));
 
 function semAcentos(s: string) {
@@ -191,7 +193,7 @@ export const lista = query({
   },
   handler: async (ctx, a) => {
     /* The partners are Parcerias'; everyone else, Contactos'. */
-    await exigirAdmin(ctx, a.relacao === "carteira" ? "parcerias" : "contactos", "ver");
+    await exigirAdmin(ctx, isPortfolioList(a.relacao) ? "parcerias" : "contactos", "ver");
     const verValores = temCapacidade(await lerAcesso(ctx), "valores");
     const tipo = a.tipo;
     const rel = a.relacao ?? "all";
@@ -243,7 +245,9 @@ export const lista = query({
     const porPagina = Math.min(Math.max(1, Math.floor(a.porPagina)), 100);
     const naRelacao = (d: Registo) =>
       rel === "all" ||
-      (rel === "carteira" && inPortfolio(tipo, d)) || ((d.relacoes ?? ["clientes"]).includes(rel) && !(tipo === "contactos" && rel === "motoristas" && (d as Doc<"contactos">).organizacaoId));
+      (isPortfolioList(rel)
+        ? portfolioLists(tipo, d).includes(rel)
+        : (d.relacoes ?? ["clientes"]).includes(rel) && !(tipo === "contactos" && rel === "motoristas" && (d as Doc<"contactos">).organizacaoId));
     const comparar = (x: Registo, y: Registo) => {
       const vx = contactSortKey(x, ordem);
       const vy = contactSortKey(y, ordem);
