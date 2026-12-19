@@ -247,6 +247,11 @@ encomendas com dados pessoais e marcar uma encomenda como paga.
   '{"keep":"<recuperação>","roleName":"Administração"}'` e só depois reduzir
   a variável a esse email. Feito em development; staging e produção só com
   ordem.
+- **Funções do portal de parceiros** (`portal.ts`) começam por
+  `await requirePartner(ctx)` (`lib/partnerAccess.ts`): sessão + email
+  verificado + um `partnerUsers` ativo + o parceiro na carteira e não
+  suspenso. **Nenhuma recebe o id do parceiro do browser**: sai sempre da
+  sessão. Uma conta de admin não é parceiro, nem o contrário.
 - **Funções que só o próprio Convex chama** (de actions, crons, `http.ts`) são
   `internalQuery`/`internalMutation`/`internalAction`, chamadas por `internal.*`.
   Uma action agendada não tem sessão: se precisa de algo que o admin também usa,
@@ -588,6 +593,37 @@ Módulo de permissão `parcerias` (gravado nos cargos).
   por isso há um namespace `["driver", nome normalizado]` no `orderFacts`
   (`driverKey`). Depois de publicar num ambiente: `npx convex run
   orderFacts:backfill '{}'`, que também preenche a relação `carteira`.
+
+**Portal de parceiros** (`partners.easytransferportugal.com`, desde
+2026-12-18; repositório próprio `EasyTransfer-Luxmotion/partners`, com
+contrato do Convex como o dashboard; funções em `portal.ts`,
+`lib/partnerAccess.ts`, `lib/partnerCommission.ts`, `lib/partnerWallet.ts`,
+`lib/partnerInvites.ts`). O parceiro com página entra e vê as suas reservas,
+os pedidos, as comissões, os links e o QR da página; muda o logótipo, a
+imagem de topo, o SEO e os dados da empresa; o titular convida colegas.
+- **Mesmo Clerk do dashboard, só por convite** (`partnerUsers`). O convite
+  faz-se na página do parceiro → «Portal», ou pelo titular no portal; vale
+  14 dias e prende-se à primeira conta que entra com esse email. O email só
+  sai com `RESEND_API_KEY`; sem ele, o dashboard copia o link.
+  `PARTNERS_BASE_URL` (por deployment) é o endereço dos links; sem ela, o
+  convite fica gravado sem link.
+- **Tudo o que o parceiro grava passa pelos gatilhos** e fica nas
+  Alterações com `source: "portal"` («Ana Silva · Portal»); convites,
+  bloqueios e pagamentos também (`kind` `acesso` e `comissao`).
+- **Comissão = a margem do parceiro no preço** (`priceMarkupPercent` ou o
+  valor por omissão): por perna, `price − price / fator` do
+  `pricingSnapshot` da ida. Reservas só atribuídas pelo cookie (preço do
+  site) dão 0. Vem do namespace `["partnerTrip", página]` (chave = dia da
+  viagem, soma = comissão): «A ganhar» são as viagens de hoje em diante,
+  ganhas as anteriores, a partir de `carteira.commissionFrom` (o dia do
+  primeiro convite; muda-se no dashboard). Uma cancelada sai sozinha.
+- **«Receber»** (titular, mínimo 50 €) cria um `partnerPayouts` com o saldo
+  todo, vai para o sino e fica à espera de «Marcar pago» (capacidade
+  `valores`). A fatura do parceiro vai para o storage do Convex, nunca para
+  o Bunny. A autofatura no Moloni ainda não existe: a equipa emite-a à mão.
+- Num ambiente novo: `PARTNERS_BASE_URL` e `orderFacts:backfill` (enche o
+  `partnerTrip`; o `promover.sh` corre-o e avança também o portal quando o
+  repositório tem `origin`).
 
 **Atribuição.** Três coisas distintas, três campos distintos, nunca misturar:
 `partnershipName` (parceiro, relação comercial), `adSource` (origem observada

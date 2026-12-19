@@ -1,6 +1,9 @@
 import { ConvexError, v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
-import { internalMutation } from "./functions";
+import { internalMutation, mutation } from "./functions";
+import { createInvite, inviteLink } from "./lib/partnerInvites";
+import { walletOf } from "./lib/partnerWallet";
+import { recordPartnerEvent } from "./lib/partnerChanges";
 import { attachPage, partnerOfPage } from "./lib/partnerPages";
 import type { Doc, Id } from "./_generated/dataModel";
 import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
@@ -173,6 +176,8 @@ const rowOf = (c: ChangeRow) => ({
   kind: c.kind,
   changes: c.changes,
   by: c.by,
+  /* «portal»: the partner changed it themselves, in their portal. */
+  source: c.source ?? null,
   at: c.at,
 });
 
@@ -231,5 +236,141 @@ export const attachPages = internalMutation({
       else (r.created ? created : attached).push(page.name);
     }
     return { attached, created, failed };
+  },
+});
+
+/* ─── Partner portal ───────────────────────────────────────────────── */
+
+/* Who of this partner enters the portal (partners.easytransferportugal.com),
+   the commission wallet and the payout requests, for the partner's page. */
+async function orgOf(ctx: QueryCtx, id: string): Promise<Doc<"organizacoes">> {
+  const nid = ctx.db.normalizeId("organizacoes", id);
+  const org = nid ? await ctx.db.get(nid) : null;
+  if (!org) throw new ConvexError("Este parceiro já não existe.");
+  if (!inPortfolio("organizacoes", org)) throw new ConvexError("Este contacto não é um parceiro.");
+  return org;
+}
+
+export const portalOf = query({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    await exigirAdmin(ctx, "parcerias", "ver");
+    const org = await orgOf(ctx, id);
+    const seesValues = temCapacidade(await lerAcesso(ctx), "valores");
+    const page = org.carteira?.partnershipId ? await ctx.db.get(org.carteira.partnershipId) : null;
+    const users = await ctx.db.query("partnerUsers").withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id)).take(100);
+    const w = await walletOf(ctx, org, page);
+    const now = Date.now();
+    return {
+      hasPage: Boolean(page),
+      configured: Boolean(process.env.PARTNERS_BASE_URL),
+      users: users
+        .sort((a, b) => a.invitedAt - b.invitedAt)
+        .map((u) => ({
+          id: u._id as string,
+          name: u.name,
+          email: u.email,
+          role: u.role,
+          status: u.status === "invited" && u.inviteExpiresAt && u.inviteExpiresAt <= now ? ("expired" as const) : u.status,
+          invitedAt: u.invitedAt,
+          invitedBy: u.invitedBy,
+          lastSignInAt: u.lastSignInAt ?? null,
+          /* Where there is no email (development, staging), the team sends it. */
+          link: u.inviteToken && u.status === "invited" ? inviteLink(u.inviteToken) : null,
+        })),
+      wallet: seesValues
+        ? { earning: w.earning, available: w.available, requested: w.requested, paid: w.paid, before: w.before }
+        : null,
+      commissionFrom: org.carteira?.commissionFrom ?? null,
+      payouts: w.payouts.slice(0, 50).map((x) => ({
+        id: x._id as string,
+        amount: seesValues ? x.amount : null,
+        status: x.status,
+        periodUntil: x.periodUntil,
+        invoiceMode: x.invoiceMode,
+        hasInvoice: Boolean(x.invoiceFile),
+        holder: seesValues ? x.holder : null,
+        iban: seesValues ? x.iban : null,
+        nif: x.nif ?? null,
+        requestedAt: x.requestedAt,
+        requestedBy: x.requestedBy,
+        paidAt: x.paidAt ?? null,
+        paidBy: x.paidBy ?? null,
+        reference: x.reference ?? null,
+        cancelReason: x.cancelReason ?? null,
+      })),
+    };
+  },
+});
+
+export const invitePortalUser = mutation({
+  args: { id: v.string(), email: v.string(), name: v.string(), role: v.union(v.literal("owner"), v.literal("member")) },
+  handler: async (ctx, a) => {
+    const me = await exigirAdmin(ctx, "parcerias");
+    const org = await orgOf(ctx, a.id);
+    return await createInvite(ctx, org, { email: a.email, name: a.name, role: a.role }, me.name || me.email || "Equipa");
+  },
+});
+
+export const setPortalUserBlocked = mutation({
+  args: { userId: v.id("partnerUsers"), blocked: v.boolean() },
+  handler: async (ctx, { userId, blocked }) => {
+    await exigirAdmin(ctx, "parcerias");
+    const u = await ctx.db.get(userId);
+    if (!u) throw new ConvexError("Este acesso já não existe.");
+    const org = (await ctx.db.get(u.organizacaoId))!;
+    await ctx.db.patch(userId, { status: blocked ? "blocked" : u.tokenIdentifier ? "active" : "invited" });
+    await recordPartnerEvent(ctx, org, "acesso", [{ field: "portal", label: "Portal", after: `${u.email}: ${blocked ? "acesso retirado" : "acesso reposto"}` }]);
+  },
+});
+
+/* The first trip day whose commission the partner may collect. */
+export const setCommissionFrom = mutation({
+  args: { id: v.string(), day: v.string() },
+  handler: async (ctx, { id, day }) => {
+    await exigirAdmin(ctx, "parcerias", "editar", "valores");
+    const org = await orgOf(ctx, id);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new ConvexError("Data inválida.");
+    const before = org.carteira?.commissionFrom;
+    await ctx.db.patch(org._id, { carteira: { ...org.carteira!, commissionFrom: day }, atualizadoEm: Date.now() });
+    await recordPartnerEvent(ctx, org, "comissao", [{ field: "carteira.commissionFrom", label: "Comissão a partir de", before, after: day }]);
+  },
+});
+
+export const markPayoutPaid = mutation({
+  args: { payoutId: v.id("partnerPayouts"), reference: v.string() },
+  handler: async (ctx, { payoutId, reference }) => {
+    const me = await exigirAdmin(ctx, "parcerias", "editar", "valores");
+    const x = await ctx.db.get(payoutId);
+    if (!x) throw new ConvexError("Este pedido já não existe.");
+    if (x.status !== "requested") throw new ConvexError("Este pedido já não está à espera de pagamento.");
+    const by = me.name || me.email || "Equipa";
+    await ctx.db.patch(payoutId, { status: "paid", paidAt: Date.now(), paidBy: by, reference: reference.trim() || undefined });
+    const org = (await ctx.db.get(x.organizacaoId))!;
+    await recordPartnerEvent(ctx, org, "comissao", [{ field: "payout", label: "Pedido de pagamento", before: "Pedido", after: `Pago (${x.amount.toFixed(2).replace(".", ",")} €)` }]);
+  },
+});
+
+export const cancelPayout = mutation({
+  args: { payoutId: v.id("partnerPayouts"), reason: v.string() },
+  handler: async (ctx, { payoutId, reason }) => {
+    const me = await exigirAdmin(ctx, "parcerias", "editar", "valores");
+    const x = await ctx.db.get(payoutId);
+    if (!x) throw new ConvexError("Este pedido já não existe.");
+    if (x.status !== "requested") throw new ConvexError("Só se anula um pedido que ainda não foi pago.");
+    if (!reason.trim()) throw new ConvexError("Diga ao parceiro porque se anula o pedido.");
+    await ctx.db.patch(payoutId, { status: "cancelled", cancelledAt: Date.now(), cancelledBy: me.name || me.email || "Equipa", cancelReason: reason.trim().slice(0, 300) });
+    const org = (await ctx.db.get(x.organizacaoId))!;
+    await recordPartnerEvent(ctx, org, "comissao", [{ field: "payout", label: "Pedido de pagamento", before: "Pedido", after: `Anulado: ${reason.trim().slice(0, 100)}` }]);
+  },
+});
+
+/* The partner's invoice for a payout (Convex storage, a short-lived URL). */
+export const payoutInvoiceUrl = query({
+  args: { payoutId: v.id("partnerPayouts") },
+  handler: async (ctx, { payoutId }) => {
+    await exigirAdmin(ctx, "parcerias", "ver", "valores");
+    const x = await ctx.db.get(payoutId);
+    return x?.invoiceFile ? await ctx.storage.getUrl(x.invoiceFile) : null;
   },
 });

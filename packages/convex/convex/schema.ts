@@ -2234,14 +2234,86 @@ export default defineSchema({
     target: v.union(v.literal("organizacao"), v.literal("contacto"), v.literal("partnership")),
     targetId: v.string(),
     partnerName: v.string(),
-    /* «ficha» (the record) or «pagina» (the checkout page). */
-    kind: v.union(v.literal("ficha"), v.literal("pagina")),
+    /* «ficha» (the record), «pagina» (the checkout page), «acesso» (who
+       may enter the partner portal) or «comissao» (payout requests). */
+    kind: v.union(v.literal("ficha"), v.literal("pagina"), v.literal("acesso"), v.literal("comissao")),
     changes: v.array(v.object({ field: v.string(), label: v.string(), before: v.optional(v.string()), after: v.optional(v.string()) })),
     by: v.string(),
     at: v.number(),
+    /* Saved by the partner in the partner portal, not by the team. */
+    source: v.optional(v.literal("portal")),
   })
     .index("by_target", ["targetId", "at"])
     .index("by_at", ["at"]),
+
+  /*
+   * Partner portal (partners.easytransferportugal.com, 2026-12-18): the
+   * people of a partner who may sign in, each tied to one organisation.
+   * Clerk's sign-up is open to anyone, so a session proves nothing: the
+   * verified email must match a row here, and on the first sign-in the row
+   * is bound to that Clerk account (tokenIdentifier) for good
+   * (lib/partnerAccess.ts).
+   */
+  partnerUsers: defineTable({
+    organizacaoId: v.id("organizacoes"),
+    /* Lower case. */
+    email: v.string(),
+    name: v.string(),
+    /* owner: manages the team, payout details and payout requests. */
+    role: v.union(v.literal("owner"), v.literal("member")),
+    status: v.union(v.literal("invited"), v.literal("active"), v.literal("blocked")),
+    tokenIdentifier: v.optional(v.string()),
+    invitedBy: v.string(),
+    invitedAt: v.number(),
+    inviteToken: v.optional(v.string()),
+    inviteExpiresAt: v.optional(v.number()),
+    firstSignInAt: v.optional(v.number()),
+    lastSignInAt: v.optional(v.number()),
+  })
+    .index("by_email", ["email"])
+    .index("by_token_identifier", ["tokenIdentifier"])
+    .index("by_organizacao", ["organizacaoId"])
+    .index("by_invite_token", ["inviteToken"]),
+
+  /* A partner's request to be paid its commission (portal → «Receber»),
+     settled by the team in the dashboard. The balance is the commission
+     earned (order facts «partnerTrip») minus the requests not cancelled. */
+  partnerPayouts: defineTable({
+    organizacaoId: v.id("organizacoes"),
+    partnershipId: v.id("partnerships"),
+    amount: v.number(),
+    status: v.union(v.literal("requested"), v.literal("paid"), v.literal("cancelled")),
+    /* The trips it covers: everything done before this day (AAAA-MM-DD). */
+    periodUntil: v.string(),
+    invoiceMode: v.union(v.literal("selfBilling"), v.literal("ownInvoice")),
+    /* The partner's own invoice (PDF), in Convex storage: never the CDN. */
+    invoiceFile: v.optional(v.id("_storage")),
+    /* A copy of the payout details at the time of the request. */
+    holder: v.string(),
+    iban: v.string(),
+    nif: v.optional(v.string()),
+    requestedAt: v.number(),
+    requestedBy: v.string(),
+    paidAt: v.optional(v.number()),
+    paidBy: v.optional(v.string()),
+    reference: v.optional(v.string()),
+    cancelledAt: v.optional(v.number()),
+    cancelledBy: v.optional(v.string()),
+    cancelReason: v.optional(v.string()),
+  })
+    .index("by_organizacao", ["organizacaoId", "requestedAt"])
+    .index("by_status", ["status", "requestedAt"]),
+
+  /* Where a partner wants its commission paid. Written by the partner. */
+  partnerPayoutSettings: defineTable({
+    organizacaoId: v.id("organizacoes"),
+    holder: v.string(),
+    iban: v.string(),
+    nif: v.optional(v.string()),
+    invoiceMode: v.union(v.literal("selfBilling"), v.literal("ownInvoice")),
+    updatedAt: v.number(),
+    updatedBy: v.string(),
+  }).index("by_organizacao", ["organizacaoId"]),
 
   apolloSequencePolls: defineTable({
     sequenceId: v.string(),
@@ -2711,6 +2783,11 @@ export default defineSchema({
         proximoAcompanhamento: v.optional(v.number()),
         partnershipId: v.optional(v.id("partnerships")),
         acesso: v.optional(v.string()),
+        /* Partner portal: the first trip day (AAAA-MM-DD) whose commission
+           the partner may ask to be paid. Set to the day of the first
+           invitation, so commission from before the portal (settled, or
+           not, outside it) never shows up as a balance to collect. */
+        commissionFrom: v.optional(v.string()),
       }),
     ),
     /* O estado da carteira à parte, para o índice. */

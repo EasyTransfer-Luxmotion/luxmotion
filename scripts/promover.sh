@@ -15,9 +15,12 @@
 #      convertidos (funis:valorDosConvertidos), e os módulos novos nos cargos
 #      de base (equipa:modulosNovosNosCargos);
 #   5. avança o branch do site (o Railway publica);
-#   6. no dashboard, põe o contrato do ambiente neste commit, confirma que
-#      compila e avança o branch;
-#   7. espera pelas duas publicações no Railway, pelo estado no GitHub.
+#   6. no dashboard e no portal de parceiros, põe o contrato do ambiente
+#      neste commit, confirma que compila e avança o branch;
+#   7. espera pelas publicações no Railway, pelo estado no GitHub.
+#
+# O portal de parceiros (repositório `partners`) entra só quando já tem
+# repositório no GitHub (um `origin`); até lá, salta-se com um aviso.
 #
 # Uso:
 #   scripts/promover.sh staging
@@ -47,6 +50,7 @@ fi
 
 RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
 DASH="${DASHBOARD_DIR:-$(cd "$RAIZ/../.." && pwd)/dashboard}"
+PORTAL="${PARTNERS_DIR:-$(cd "$RAIZ/../.." && pwd)/partners}"
 CHAVE="${CONVEX_KEY_FILE:-$HOME/.config/luxmotion/convex-$AMB.env}"
 ORG="EasyTransfer-Luxmotion"
 
@@ -68,6 +72,13 @@ verificar_repo() {
 passo "Repositórios"
 verificar_repo "$RAIZ" "luxmotion"
 verificar_repo "$DASH" "dashboard"
+COM_PORTAL=0
+if [ -d "$PORTAL/.git" ] && git -C "$PORTAL" remote get-url origin >/dev/null 2>&1; then
+  verificar_repo "$PORTAL" "partners"
+  COM_PORTAL=1
+else
+  echo "partners: sem repositório no GitHub em $PORTAL (PARTNERS_DIR?); o portal não avança"
+fi
 SHA="$(git -C "$RAIZ" rev-parse HEAD)"
 echo "luxmotion $(git -C "$RAIZ" rev-parse --short HEAD): $(git -C "$RAIZ" rev-list --count "origin/$AMB..origin/development" 2>/dev/null || echo '?') commits para $AMB"
 
@@ -198,30 +209,43 @@ convex run equipa:modulosNovosNosCargos | node -e '
 passo "Site: $AMB ← development"
 git -C "$RAIZ" push origin "origin/development:refs/heads/$AMB"
 
-# ── 6. Dashboard ─────────────────────────────────────────────────────────
-passo "Dashboard: contrato de $AMB e $AMB ← development"
-node -e '
-  const fs = require("fs");
-  const [file, amb, sha] = process.argv.slice(1);
-  const d = JSON.parse(fs.readFileSync(file, "utf8"));
-  if (!d.environments[amb]) throw new Error("sem o ambiente " + amb + " no contrato");
-  d.environments[amb].commit = sha;
-  fs.writeFileSync(file, JSON.stringify(d, null, 2) + "\n");
-' "$DASH/convex-contracts.json" "$AMB" "$SHA"
-if [ -n "$(git -C "$DASH" status --porcelain convex-contracts.json)" ]; then
-  # The sync checks the types of this environment against its Convex URL
-  # (convex-contracts.json); without them it validated development, or
-  # stopped asking for NEXT_PUBLIC_CONVEX_URL.
-  URL_AMB="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).environments[process.argv[2]].urls[0])' "$DASH/convex-contracts.json" "$AMB")"
-  (cd "$DASH" && CONVEX_TYPES_ENV="$AMB" NEXT_PUBLIC_CONVEX_URL="$URL_AMB" GITHUB_TOKEN="${GITHUB_TOKEN:-$(gh auth token)}" node scripts/sync-convex.mjs >/dev/null && pnpm exec tsc --noEmit) || {
-    git -C "$DASH" checkout convex-contracts.json
-    falha "o dashboard não compila com o Convex de $SHA"
-  }
-  git -C "$DASH" commit -q -m "chore(convex): contrato de $AMB no luxmotion ${SHA:0:7}" -- convex-contracts.json
-  git -C "$DASH" push -q origin development
-fi
+# ── 6. Dashboard e portal ────────────────────────────────────────────────
+# Each one downloads the Convex code of its contract and builds against it:
+# the contract moves to this commit, the types are checked against this
+# environment, and only then does its branch move.
+avancar_cliente() {
+  local dir="$1" nome="$2"
+  passo "$nome: contrato de $AMB e $AMB ← development"
+  node -e '
+    const fs = require("fs");
+    const [file, amb, sha] = process.argv.slice(1);
+    const d = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!d.environments[amb]) throw new Error("sem o ambiente " + amb + " no contrato");
+    d.environments[amb].commit = sha;
+    fs.writeFileSync(file, JSON.stringify(d, null, 2) + "\n");
+  ' "$dir/convex-contracts.json" "$AMB" "$SHA"
+  if [ -n "$(git -C "$dir" status --porcelain convex-contracts.json)" ]; then
+    # The sync checks the types of this environment against its Convex URL
+    # (convex-contracts.json); without them it validated development, or
+    # stopped asking for NEXT_PUBLIC_CONVEX_URL.
+    local url
+    url="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).environments[process.argv[2]].urls[0])' "$dir/convex-contracts.json" "$AMB")"
+    (cd "$dir" && CONVEX_TYPES_ENV="$AMB" NEXT_PUBLIC_CONVEX_URL="$url" GITHUB_TOKEN="${GITHUB_TOKEN:-$(gh auth token)}" node scripts/sync-convex.mjs >/dev/null && pnpm exec tsc --noEmit) || {
+      git -C "$dir" checkout convex-contracts.json
+      falha "$nome não compila com o Convex de $SHA"
+    }
+    git -C "$dir" commit -q -m "chore(convex): contrato de $AMB no luxmotion ${SHA:0:7}" -- convex-contracts.json
+    git -C "$dir" push -q origin development
+  fi
+  git -C "$dir" push origin "development:refs/heads/$AMB"
+}
+avancar_cliente "$DASH" "Dashboard"
 DSHA="$(git -C "$DASH" rev-parse HEAD)"
-git -C "$DASH" push origin "development:refs/heads/$AMB"
+PSHA=""
+if [ "$COM_PORTAL" = 1 ]; then
+  avancar_cliente "$PORTAL" "Portal de parceiros"
+  PSHA="$(git -C "$PORTAL" rev-parse HEAD)"
+fi
 
 # ── 7. Publicações no Railway ────────────────────────────────────────────
 passo "Publicações no Railway"
@@ -248,5 +272,6 @@ esperar() {
 ok=0
 esperar luxmotion "$SHA" || ok=1
 esperar dashboard "$DSHA" || ok=1
+[ -z "$PSHA" ] || esperar partners "$PSHA" || ok=1
 [ "$ok" = 0 ] || falha "uma das publicações não acabou bem"
-passo "$AMB está em luxmotion ${SHA:0:7} e dashboard ${DSHA:0:7}"
+passo "$AMB está em luxmotion ${SHA:0:7}, dashboard ${DSHA:0:7}${PSHA:+ e partners ${PSHA:0:7}}"

@@ -6,6 +6,7 @@ import type { DataModel } from "../_generated/dataModel";
 import { applyStats, statsOf, type StoredContribution } from "./orderStats";
 import { chargedAmount } from "./chargedAmount";
 import { TIPO_DA_TABELA, estadoDe, grupoDe, resumo, type Qualquer } from "./requests";
+import { commissionOf } from "./partnerCommission";
 
 /*
  * Order facts: what each order counts for, kept up to date on every write.
@@ -165,6 +166,11 @@ export async function factsOf(ctx: Reader, o: Doc<"orders">): Promise<FactEntry[
     if (outbound.partnershipId) {
       out.push({ ns: ["partner", outbound.partnershipId, isReturn ? "return" : "outbound"], key: outbound._creationTime, sum: money });
       if (!isReturn && isTour(o)) out.push({ ns: ["partner", outbound.partnershipId, "tour"], key: outbound._creationTime, sum: 0 });
+      /* The partner portal: each leg by trip date (the guests' next trips,
+         the bookings list) with the partner's commission as the sum
+         (lib/partnerCommission.ts). Commission is earned once the trip
+         date has passed: the wallet sums before and after today. */
+      out.push({ ns: ["partnerTrip", outbound.partnershipId], key: o.departureDate, sum: await commissionOf(ctx, o, outbound, isReturn) });
     }
   }
   return out;

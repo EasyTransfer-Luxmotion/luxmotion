@@ -1,0 +1,120 @@
+import { ConvexError } from "convex/values";
+import type { Auth } from "convex/server";
+import type { GenericDatabaseReader } from "convex/server";
+import type { DataModel, Doc } from "../_generated/dataModel";
+import { inPortfolio } from "./contactos";
+
+/*
+ * Who gets into the partner portal (partners.easytransferportugal.com), the
+ * portal's exigirAdmin (lib/admin.ts).
+ *
+ * The portal shares the back-office's Clerk, whose sign-up is open to
+ * anyone: a session proves nothing. The rule, failing closed:
+ *   1. a session with a VERIFIED email (anyone can sign up with someone
+ *      else's address; only verifying proves it is theirs);
+ *   2. a partnerUsers row bound to this Clerk account (tokenIdentifier), or
+ *      — the first time — an invitation still valid for that email, which
+ *      portal.claimInvite then binds to this account for good;
+ *   3. the row active, its organisation in the portfolio and not suspended
+ *      or terminated.
+ * No portal function takes a partner id from the browser: the partner is
+ * always the session's.
+ */
+
+type Ctx = { auth: Auth; db: GenericDatabaseReader<DataModel> };
+
+export type PartnerAccessState =
+  | "signedOut"
+  | "unverified"
+  | "noAccess"
+  | "inviteExpired"
+  | "unclaimed"
+  | "blocked"
+  | "suspended"
+  | "ok";
+
+export type PartnerAccess = {
+  state: PartnerAccessState;
+  email: string | null;
+  user: Doc<"partnerUsers"> | null;
+  org: Doc<"organizacoes"> | null;
+  page: Doc<"partnerships"> | null;
+};
+
+/* The portfolio states that may use the portal. «Suspensa» and
+   «Terminada» may not: the team decides that in Parcerias. */
+const OPEN = new Set(["ativacao", "ativa", "semAtividade"]);
+
+export const normaliseEmail = (e: string) => e.trim().toLowerCase();
+
+export async function readPartnerAccess(ctx: Ctx): Promise<PartnerAccess> {
+  const identity = await ctx.auth.getUserIdentity();
+  const email = identity?.email ? normaliseEmail(identity.email) : null;
+  const out = (state: PartnerAccessState, extra: Partial<PartnerAccess> = {}): PartnerAccess => ({
+    state,
+    email,
+    user: null,
+    org: null,
+    page: null,
+    ...extra,
+  });
+  if (!identity) return out("signedOut");
+  if (!email) return out("noAccess");
+  if (identity.emailVerified !== true) return out("unverified");
+
+  let user = await ctx.db
+    .query("partnerUsers")
+    .withIndex("by_token_identifier", (q) => q.eq("tokenIdentifier", identity.tokenIdentifier))
+    .first();
+  if (!user) {
+    /* Not bound yet: an invitation for this email that no other account
+       took. One taken by another Clerk account stays theirs. */
+    const rows = await ctx.db
+      .query("partnerUsers")
+      .withIndex("by_email", (q) => q.eq("email", email))
+      .take(10);
+    const free = rows.filter((r) => !r.tokenIdentifier && r.status !== "blocked");
+    if (!free.length) return out(rows.some((r) => r.status === "blocked") ? "blocked" : "noAccess");
+    const valid = free.find((r) => !r.inviteExpiresAt || r.inviteExpiresAt > Date.now());
+    if (!valid) return out("inviteExpired");
+    user = valid;
+    const org = await ctx.db.get(user.organizacaoId);
+    return out("unclaimed", { user, org });
+  }
+  if (user.status === "blocked") return out("blocked", { user });
+  const org = await ctx.db.get(user.organizacaoId);
+  if (!org || !inPortfolio("organizacoes", org)) return out("noAccess", { user });
+  if (!OPEN.has(org.carteira?.estado ?? "")) return out("suspended", { user, org });
+  const page = org.carteira?.partnershipId ? await ctx.db.get(org.carteira.partnershipId) : null;
+  return out("ok", { user, org, page });
+}
+
+const MESSAGES: Record<Exclude<PartnerAccessState, "ok">, string> = {
+  signedOut: "É preciso iniciar sessão no portal de parceiros.",
+  unverified: "Confirme o seu email antes de entrar no portal.",
+  noAccess: "Esta conta não tem acesso ao portal de parceiros.",
+  inviteExpired: "O convite para o portal expirou. Peça um novo à EasyTransfer.",
+  unclaimed: "Aceite o convite para entrar no portal.",
+  blocked: "O acesso desta conta ao portal foi retirado.",
+  suspended: "A parceria está suspensa. Fale com a EasyTransfer.",
+};
+
+export type Partner = { user: Doc<"partnerUsers">; org: Doc<"organizacoes">; page: Doc<"partnerships"> | null };
+
+/* Every portal function starts here. role «owner»: managing the team,
+   the payout details and asking to be paid. */
+export async function requirePartner(ctx: Ctx, role?: "owner"): Promise<Partner> {
+  const a = await readPartnerAccess(ctx);
+  if (a.state !== "ok") throw new ConvexError(MESSAGES[a.state]);
+  if (role === "owner" && a.user!.role !== "owner") throw new ConvexError("Só o titular da conta pode fazer isto. Peça-lhe a ele.");
+  return { user: a.user!, org: a.org!, page: a.page };
+}
+
+/* A random invitation token: 32 hex characters. */
+export function newInviteToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export const INVITE_DAYS = 14;

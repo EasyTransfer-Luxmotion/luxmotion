@@ -114,15 +114,37 @@ export function diffOf<T>(fields: Field<T>[], before: T, after: T): Change[] {
 }
 
 /* Who saved: the name (or email) of the session; nobody means a cron, an
-   automation or the site. */
-async function author(ctx: Ctx): Promise<string> {
+   automation or the site. A person of the partner, signed in to the
+   partner portal, is marked as such: «Ana Silva · Portal», source
+   «portal» — the team must never read a partner's edit as a colleague's. */
+async function author(ctx: Ctx): Promise<{ by: string; source?: "portal" }> {
   const who = await ctx.auth.getUserIdentity().catch(() => null);
-  return who?.name || who?.email || "Sistema";
+  if (!who) return { by: "Sistema" };
+  const partnerUser = await ctx.db
+    .query("partnerUsers")
+    .withIndex("by_token_identifier", (q) => q.eq("tokenIdentifier", who.tokenIdentifier))
+    .first();
+  if (partnerUser) return { by: `${partnerUser.name || partnerUser.email} · Portal`, source: "portal" };
+  return { by: who.name || who.email || "Sistema" };
 }
 
-async function record(ctx: Ctx, row: Omit<Doc<"partnerChanges">, "_id" | "_creationTime" | "by" | "at">) {
+type Row = Omit<Doc<"partnerChanges">, "_id" | "_creationTime" | "by" | "at" | "source">;
+
+async function record(ctx: Ctx, row: Row) {
   if (!row.changes.length) return;
-  await ctx.db.insert("partnerChanges", { ...row, by: await author(ctx), at: Date.now() });
+  await ctx.db.insert("partnerChanges", { ...row, ...(await author(ctx)), at: Date.now() });
+}
+
+/* Lines that no trigger sees (who may enter the portal, payout requests):
+   written by the function that does it, filed under the organisation so
+   they show in the partner's Alterações. */
+export async function recordPartnerEvent(
+  ctx: Ctx,
+  org: Doc<"organizacoes">,
+  kind: "acesso" | "comissao",
+  changes: Change[],
+) {
+  await record(ctx, { target: "organizacao", targetId: org._id, partnerName: org.nome, kind, changes });
 }
 
 /* A partner's record: only while it is (or was) ours, and never on create
