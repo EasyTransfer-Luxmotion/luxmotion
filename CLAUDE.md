@@ -115,15 +115,18 @@ e o do Railway production, com o mesmo Convex, tem 178.
 
 ## Railway
 
-Dois repositórios, dois serviços, três ambientes cada:
+Três repositórios, três serviços:
 
 | serviço | repositório | o que é |
 |---|---|---|
 | `site` | `EasyTransfer-Luxmotion/luxmotion` | o site público |
 | `dashboard` | `EasyTransfer-Luxmotion/dashboard` | o back-office, `dashboard.easytransferportugal.com` |
+| `partners` | `EasyTransfer-Luxmotion/partners` | o portal de parceiros; **só em development** (`dev.partners.easytransferportugal.com`) desde 2026-12-19 |
 
 Cada serviço tem um *deployment trigger* por ambiente, e cada trigger ouve o
-branch com o mesmo nome. São seis ao todo. Para os ver:
+branch com o mesmo nome. São sete por agora: o `partners` foi criado só no
+ambiente development (`serviceCreate` com `environmentId`); staging e
+produção acrescentam-se com ordem. Para os ver:
 
 ```bash
 railway api 'query($p:String!,$e:String!,$s:String!){ deploymentTriggers(projectId:$p, environmentId:$e, serviceId:$s){ edges{ node{ repository branch } } } }' \
