@@ -89,11 +89,15 @@ export function origensDoFunil(chave: ChaveFunil): OrigemFunil[] {
   return ORIGENS_FUNIL.filter((o) => o.funil === chave).map((o) => o.chave);
 }
 
-/* Por onde chegou o que se criou à mão. */
+/* Por onde chegou o que se criou à mão. "site" is also what the board
+   gives the leads the site's forms create, so the «Origem da lead» filter
+   finds both under one name. */
 export const CANAIS = [
   { chave: "telefone", titulo: "Telefone" },
   { chave: "whatsapp", titulo: "WhatsApp" },
   { chave: "email", titulo: "Email" },
+  { chave: "site", titulo: "Site / formulário" },
+  { chave: "casamentospt", titulo: "Casamentos.pt" },
   { chave: "evento", titulo: "Evento" },
   { chave: "outro", titulo: "Outro" },
 ] as const;
