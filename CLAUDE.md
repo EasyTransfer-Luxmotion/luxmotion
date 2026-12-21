@@ -121,12 +121,16 @@ Três repositórios, três serviços:
 |---|---|---|
 | `site` | `EasyTransfer-Luxmotion/luxmotion` | o site público |
 | `dashboard` | `EasyTransfer-Luxmotion/dashboard` | o back-office, `dashboard.easytransferportugal.com` |
-| `partners` | `EasyTransfer-Luxmotion/partners` | o portal de parceiros; **só em development** (`dev.partners.easytransferportugal.com`) desde 2026-12-19 |
+| `partners` | `EasyTransfer-Luxmotion/partners` | o portal de parceiros: `dev.partners.`, `staging.partners.` e `partners.easytransferportugal.com` (staging e produção desde 2026-12-21) |
 
 Cada serviço tem um *deployment trigger* por ambiente, e cada trigger ouve o
-branch com o mesmo nome. São sete por agora: o `partners` foi criado só no
-ambiente development (`serviceCreate` com `environmentId`); staging e
-produção acrescentam-se com ordem. Para os ver:
+branch com o mesmo nome: nove, três serviços × três ambientes. O `partners`
+nasceu só em development (`serviceCreate` com `environmentId`) e entrou em
+staging e produção por `environmentStageChanges` + `environmentPatchCommitStaged`
+(as variáveis são referências às do `dashboard` do mesmo ambiente,
+`${{dashboard.CLERK_SECRET_KEY}}`…). O domínio próprio não se cria por essa
+via nem por `customDomainCreate` («Not Authorized»): é `railway domain <domínio>
+--port 8080 --service partners --environment <ambiente>`. Para os ver:
 
 ```bash
 railway api 'query($p:String!,$e:String!,$s:String!){ deploymentTriggers(projectId:$p, environmentId:$e, serviceId:$s){ edges{ node{ repository branch } } } }' \
@@ -263,7 +267,9 @@ encomendas com dados pessoais e marcar uma encomenda como paga.
   do Next (sitemap, páginas) chamam. As do checkout só mexem numa reserva em
   rascunho ou pendente (`exigirAlteravel`, em `orders.ts` e `tourBookings.ts`):
   trocavam o carro a uma reserva paga. As de conteúdo (tours, eventos, artigos,
-  parcerias) só devolvem o publicado, e sem campos do back-office.
+  parcerias) só devolvem o publicado, e sem campos do back-office. As da
+  página de pagamento do hóspede (`portalBooking.payInfo`, `payStart`) só
+  respondem a quem tem o token do link (32 hex), e sem email nem telefone.
 
 Ao acrescentar uma função nova, decidir em qual das três cai. Na dúvida, admin.
 
@@ -624,6 +630,20 @@ imagem de topo, o SEO e os dados da empresa; o titular convida colegas.
   todo, vai para o sino e fica à espera de «Marcar pago» (capacidade
   `valores`). A fatura do parceiro vai para o storage do Convex, nunca para
   o Bunny. A autofatura no Moloni ainda não existe: a equipa emite-a à mão.
+- **Nova reserva** (`portalBooking.ts`, `lib/googleMaps.ts`, desde
+  2026-12-21): o parceiro reserva para um hóspede dentro do portal, sem
+  passar pelo checkout. As moradas vêm do Google Places e a distância do
+  Routes, **no servidor** (`GOOGLE_MAPS_API_KEY`): o browser nunca manda km.
+  Os carros e o preço saem de `vehicles.quotedCars` (o mesmo do checkout do
+  parceiro), e `save` recalcula com `minimoDoTransfer` e recusa se o preço
+  que o parceiro viu mudou. A reserva nasce `pending`, do parceiro
+  (`precoDeParceiro`), com uma linha em `portalBookings` e um token: o
+  hóspede paga em `/pagar/<token>` no portal, e cada «Pagar» abre uma
+  sessão nova do Stripe (a de 24 h expirava num link enviado de véspera).
+  O webhook do Stripe marca-a paga como qualquer outra.
+- **Tempo no cabeçalho** (`portalWeather.ts`): previsão do MET Norway
+  (gratuita, pede User-Agent e crédito no ecrã) para a localidade do
+  parceiro, Lisboa sem ela; guardada 30 min em `weatherCache`.
 - Num ambiente novo: `PARTNERS_BASE_URL` e `orderFacts:backfill` (enche o
   `partnerTrip`; o `promover.sh` corre-o e avança também o portal quando o
   repositório tem `origin`).
