@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { priceTrip, tariffOf } from "./lib/pricing";
 import { categoriesOf, classOf, loadPricing, smallestThatFits } from "./lib/quote";
 import type { Doc, Id } from "./_generated/dataModel";
-import { query } from "./_generated/server";
+import { query, type QueryCtx } from "./_generated/server";
 import { urlDaImagem } from "./lib/imagens";
 
 /* The back-office's vehicle functions live in veiculos.ts; the old admin's
@@ -45,6 +45,29 @@ export const listQuoted = query({
     const parceria = args.partnershipSlug
       ? await parceriaPorSlug(ctx, args.partnershipSlug)
       : null;
+    /* The legs stay on the server: their channel is the partner's margin. */
+    return (await quotedCars(ctx, parceria, args)).map(({ legs: _legs, ...car }) => car);
+  },
+});
+
+export type QuoteArgs = {
+  passengers?: number;
+  checkedBaggage?: number;
+  handLuggage?: number;
+  backpack?: number;
+  distance?: number;
+  departureDate?: string;
+  returnDate?: string;
+  bookReturn?: boolean;
+  isAirportPickup?: boolean;
+  now?: number;
+};
+
+/* The checkout's car list for a partner page (or the main site, null),
+   also used by the partner portal's booking form (portalBooking.ts): the
+   same cars at the same price. Each line keeps its legs, for the
+   partner's commission. */
+export async function quotedCars(ctx: QueryCtx, parceria: Doc<"partnerships"> | null, args: QuoteArgs) {
 
     const all = await ctx.db
       .query("vehicles")
@@ -101,7 +124,7 @@ export const listQuoted = query({
         });
         /* The vehicle's photo; a size's own only where the vehicle has none. */
         const imageId = category?.imageId ?? car.imageId;
-        const { legs: _legs, ...price } = quote;
+        const { legs, ...price } = quote;
         /* The old per-km fields stay out of the checkout. */
         const { pricePerKm: _k, pricePerKmNight: _n, minimumPrice: _m, partnerIds: _p, ...publicCar } = car;
         return {
@@ -121,8 +144,8 @@ export const listQuoted = query({
           maxLuggage: Math.max(...cars.map((c) => c.luggage)),
           imageUrl: imageId ? await urlDaImagem(ctx, imageId) : null,
           ...price,
+          legs,
         };
       }),
     );
-  },
-});
+}

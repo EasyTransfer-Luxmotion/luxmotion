@@ -2315,6 +2315,38 @@ export default defineSchema({
     updatedBy: v.string(),
   }).index("by_organizacao", ["organizacaoId"]),
 
+  /* A booking a partner made for a guest in the portal (portalBooking.ts):
+     who made it, and the token of the guest's payment link
+     (partners…/pagar/<token>). The orders themselves are ordinary orders
+     of the partner's page, at the partner's price. The link opens a fresh
+     Stripe session each time: a session dies after 24 hours, and a guest
+     who pays the next day must still be able to. */
+  portalBookings: defineTable({
+    orderId: v.id("orders"),
+    organizacaoId: v.id("organizacoes"),
+    partnershipId: v.id("partnerships"),
+    userId: v.id("partnerUsers"),
+    userName: v.string(),
+    token: v.string(),
+    createdAt: v.number(),
+  })
+    .index("by_token", ["token"])
+    .index("by_order", ["orderId"])
+    .index("by_organizacao", ["organizacaoId", "createdAt"]),
+
+  /* The portal's weather (portalWeather.ts): where a place is, and its
+     forecast from MET Norway, kept 30 minutes so the portal's pages don't
+     ask again on every visit. One row per place as written on the
+     partner's card. */
+  weatherCache: defineTable({
+    place: v.string(),
+    label: v.string(),
+    lat: v.number(),
+    lng: v.number(),
+    forecast: v.optional(v.any()),
+    fetchedAt: v.optional(v.number()),
+  }).index("by_place", ["place"]),
+
   apolloSequencePolls: defineTable({
     sequenceId: v.string(),
     name: v.string(),
