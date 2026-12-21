@@ -173,7 +173,42 @@ export async function factsOf(ctx: Reader, o: Doc<"orders">): Promise<FactEntry[
       out.push({ ns: ["partnerTrip", outbound.partnershipId], key: o.departureDate, sum: await commissionOf(ctx, o, outbound, isReturn) });
     }
   }
+  /* The portal's bookings list (portal.trips): every leg a partner can act
+     on, by trip date, all together and per state, so its filters page on
+     the server. */
+  const partnerLeg = await partnerLegOf(ctx, o);
+  if (partnerLeg) {
+    out.push({ ns: ["partnerLeg", partnerLeg.page], key: o.departureDate, sum: 0 });
+    out.push({ ns: ["partnerLeg", partnerLeg.page, partnerLeg.group], key: o.departureDate, sum: 0 });
+  }
   return out;
+}
+
+export type PartnerLegGroup = "paid" | "unpaid" | "done" | "cancelled";
+
+/* Where a leg sits in the portal's bookings list, or null if it isn't
+   there. A pending leg only if the partner booked it in the portal (the
+   guest has its payment link): an abandoned checkout of the partner's page
+   is not a booking. Cancelled only if it was a booking (paid once, or made
+   in the portal). */
+export async function partnerLegOf(ctx: Reader, o: Doc<"orders">): Promise<{ page: Id<"partnerships">; group: PartnerLegGroup } | null> {
+  if (o.status !== "pending" && o.status !== "cancelled" && !SERVICE.has(o.status)) return null;
+  const { outbound } = await legOf(ctx, o);
+  if (!outbound.partnershipId) return null;
+  if (o.status === "completed") return { page: outbound.partnershipId, group: "done" };
+  if (SERVICE.has(o.status)) return { page: outbound.partnershipId, group: "paid" };
+  const portal = await isPortalBooking(ctx, outbound._id);
+  if (o.status === "pending") return portal ? { page: outbound.partnershipId, group: "unpaid" } : null;
+  return portal || outbound.paymentStatus === "completed" ? { page: outbound.partnershipId, group: "cancelled" } : null;
+}
+
+/* Made by a partner in the portal (portalBooking.save), not on its page. */
+async function isPortalBooking(ctx: Reader, outboundId: Id<"orders">): Promise<boolean> {
+  const row = await ctx.db
+    .query("portalBookings")
+    .withIndex("by_order", (q) => q.eq("orderId", outboundId))
+    .first();
+  return row !== null;
 }
 
 const nsId = (ns: string[]) => JSON.stringify(ns);
@@ -306,6 +341,8 @@ function leadEntries(table: LeadTable, d: Lead | null): FactEntry[] {
   if (d.partnershipId) {
     out.push({ ns: ["partnerLead", d.partnershipId], key: d.createdAt, sum: 0 });
     out.push({ ns: ["partnerLead", d.partnershipId, table], key: d.createdAt, sum: 0 });
+    /* The portal's Pedidos filter (por tratar, em curso, fechados). */
+    out.push({ ns: ["partnerLead", d.partnershipId, "g", grupo], key: d.createdAt, sum: 0 });
   }
   return out;
 }

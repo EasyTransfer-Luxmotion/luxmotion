@@ -55,9 +55,10 @@ async function partner(name: string, estado: "ativa" | "suspensa" = "ativa") {
 }
 
 /* A paid one-way booking on the partner's checkout: 115 € for a 100 € car. */
-async function booking(pageId: Id<"partnerships">, day: string, status: "paid" | "cancelled" = "paid") {
+async function booking(pageId: Id<"partnerships">, day: string, status: "paid" | "cancelled" | "pending" = "paid", extra: Record<string, unknown> = {}) {
   return write((db) =>
     db.insert("orders", {
+      ...(status === "paid" ? { paymentStatus: "completed" } : {}),
       orderNumber: `LT${Math.floor(Math.random() * 1e6)}`,
       status,
       departure: { location: "Aeroporto de Lisboa" },
@@ -74,6 +75,7 @@ async function booking(pageId: Id<"partnerships">, day: string, status: "paid" |
       pricingSnapshot: { model: "bands", distance: 20, car: 115, legs: [{ base: 100, airport: 1, night: 1, surge: 1, channel: 1.15, price: 115 }] },
       createdAt: Date.now(),
       updatedAt: Date.now(),
+      ...extra,
     } as never),
   );
 }
@@ -182,6 +184,65 @@ describe("a partner sees only its own", () => {
   });
 });
 
+describe("the bookings list filters on the server", () => {
+  test("by state, with the portal's unpaid bookings and without abandoned checkouts", async () => {
+    const a = await partner("Hotel A");
+    const as = await signedIn(a.orgId, "ana@hotel-a.test");
+    const paid = await booking(a.pageId, dayOffset(2), "paid", { customerName: "Marta Lopes" });
+    const cancelled = await booking(a.pageId, dayOffset(3), "cancelled", { paymentStatus: "completed" });
+    /* Someone left the partner's checkout at the payment: not a booking. */
+    await booking(a.pageId, dayOffset(4), "pending");
+    /* A cancelled cart was never a booking either. */
+    await booking(a.pageId, dayOffset(4), "cancelled");
+    /* Booked in the portal, waiting for the guest to pay. */
+    const unpaid = await write(async (db) => {
+      const id = await db.insert("orders", {
+        orderNumber: "ET1", status: "draft", departure: { location: "Lisboa" }, arrival: { location: "Sintra" },
+        departureDate: `${dayOffset(5)} 09:00`, passengers: 1, isRoundTrip: false, totalAmount: 80, customerName: "Hóspede Portal",
+        partnershipId: a.pageId, partnershipName: "x", precoDeParceiro: true, createdAt: Date.now(), updatedAt: Date.now(),
+      } as never);
+      const user = (await db.query("partnerUsers").first())!;
+      await db.insert("portalBookings", { orderId: id, organizacaoId: a.orgId, partnershipId: a.pageId, userId: user._id, userName: "Ana", token: "t".repeat(32), createdAt: Date.now() });
+      await db.patch(id, { status: "pending", paymentStatus: "pending" });
+      return id;
+    });
+    const list = (status?: "all" | "paid" | "unpaid" | "cancelled", search?: string) =>
+      as.query(api.portal.trips, { when: "upcoming", status, search, page: 0, pageSize: 10 });
+    const all = await list();
+    expect(all.rows.map((r) => r.id).sort()).toEqual([paid, cancelled, unpaid].sort());
+    expect(all.counts).toEqual({ all: 3, paid: 1, unpaid: 1, done: 0, cancelled: 1 });
+    expect((await list("unpaid")).rows.map((r) => r.id)).toEqual([unpaid]);
+    expect((await list("cancelled")).rows.map((r) => r.id)).toEqual([cancelled]);
+    expect((await as.query(api.portal.trip, { id: unpaid }))?.payToken).toBe("t".repeat(32));
+    expect((await as.query(api.portal.trip, { id: paid }))?.payToken).toBeNull();
+    expect((await list("all", "marta")).rows.map((r) => r.id)).toEqual([paid]);
+    /* Paid now: out of «Por pagar», into «Pagas». */
+    await write((db) => db.patch(unpaid, { status: "paid", paymentStatus: "completed" }));
+    expect((await list()).counts).toMatchObject({ paid: 2, unpaid: 0 });
+  });
+});
+
+describe("the team list", () => {
+  test("filters, resends an invitation and changes a role, never one's own", async () => {
+    const a = await partner("Hotel A");
+    const owner = await signedIn(a.orgId, "ana@hotel-a.test");
+    await owner.mutation(api.portal.invite, { email: "rui@hotel-a.test", name: "Rui Costa", role: "member" });
+    await owner.mutation(api.portal.invite, { email: "eva@hotel-a.test", name: "Eva", role: "member" });
+    const team = await owner.query(api.portal.team, {});
+    expect(team.counts).toEqual({ all: 3, active: 1, invited: 2, blocked: 0 });
+    const invited = await owner.query(api.portal.team, { status: "invited", search: "costa" });
+    expect(invited.rows.map((u) => u.email)).toEqual(["rui@hotel-a.test"]);
+    expect(invited.rows[0]!.link).toMatch(/\/convite\//);
+    const rui = invited.rows[0]!.id as Id<"partnerUsers">;
+    const again = await owner.mutation(api.portal.resendInvite, { id: rui });
+    expect(again.link).not.toBe(invited.rows[0]!.link);
+    await owner.mutation(api.portal.setRole, { id: rui, role: "owner" });
+    expect((await owner.query(api.portal.team, { search: "rui" })).rows[0]!.role).toBe("owner");
+    await expect(owner.mutation(api.portal.setRole, { id: team.me as Id<"partnerUsers">, role: "member" })).rejects.toThrow(/próprio papel/);
+    await expect(owner.mutation(api.portal.resendInvite, { id: team.me as Id<"partnerUsers"> })).rejects.toThrow(/já entrou/);
+  });
+});
+
 describe("commission", () => {
   test("the partner's margin, earned once the trip is done, collected from 50 €", async () => {
     const a = await partner("Hotel A");
@@ -250,6 +311,7 @@ describe("changes show in the dashboard, marked as the portal's", () => {
   test("company details and the payout account", async () => {
     const a = await partner("Hotel A");
     const as = await signedIn(a.orgId, "ana@hotel-a.test");
+    await expect(as.mutation(api.portal.saveCompany, { nif: "509999998", email: "", phone: "", site: "", address: "", city: "", country: "Portugal", language: "" })).rejects.toThrow(/NIF/);
     await as.mutation(api.portal.saveCompany, { nif: "509999999", email: "geral@hotel-a.test", phone: "912345678", site: "", address: "Rua A", city: "Lisboa", country: "Portugal", language: "pt" });
     const rows = await t.run((ctx) => ctx.db.query("partnerChanges").collect());
     const ficha = rows.find((r) => r.kind === "ficha");

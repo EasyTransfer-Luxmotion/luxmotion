@@ -2,17 +2,18 @@ import { ConvexError, v } from "convex/values";
 import { internalQuery, query, type QueryCtx } from "./_generated/server";
 import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
-import { facts, legOf, isTour, LEAD_TABLES, type LeadTable } from "./lib/orderFacts";
+import { facts, legOf, isTour, normaliseSearch, partnerLegOf, LEAD_TABLES, type LeadTable } from "./lib/orderFacts";
 import { commissionOf } from "./lib/partnerCommission";
 import { MIN_PAYOUT, walletOf } from "./lib/partnerWallet";
 import { chargedAmount } from "./lib/chargedAmount";
 import { somarMeses, paraDia } from "./lib/orderLabels";
 import { urlDaImagem } from "./lib/imagens";
 import { normalizarTelefone } from "./lib/contactos";
+import { isValidNif, normalizeNif } from "./lib/invoicing";
 import { notificar } from "./lib/notificar";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { readPartnerAccess, requirePartner } from "./lib/partnerAccess";
-import { createInvite, portfolioListOf } from "./lib/partnerInvites";
+import { createInvite, inviteLink, portfolioListOf } from "./lib/partnerInvites";
 
 /*
  * Partner portal (partners.easytransferportugal.com, 2026-12-18): what a
@@ -80,7 +81,16 @@ export const me = query({
       email: a.email,
       user: a.user && a.state !== "unclaimed" ? { id: a.user._id as string, name: a.user.name, role: a.user.role } : null,
       partner: a.org ? { name: a.org.nome, segment: a.org.segmento ?? null } : null,
-      page: a.page ? { name: a.page.name, slug: a.page.slug, template: a.page.landingTemplate ?? "transfer", published: a.page.status !== "inactive" } : null,
+      page: a.page
+        ? {
+            name: a.page.name,
+            slug: a.page.slug,
+            template: a.page.landingTemplate ?? "transfer",
+            published: a.page.status !== "inactive",
+            /* The partner's own logo in the menu, rather than its initials. */
+            logoUrl: a.state === "ok" ? await urlDaImagem(ctx, a.page.logoId) : null,
+          }
+        : null,
     };
   },
 });
@@ -200,7 +210,13 @@ export const overview = query({
       facts.countBatch(ctx, byCreation(leads)),
       facts.sumBatch(ctx, byTrip),
     ]);
-    const next = await facts.paginate(ctx, { namespace: trips, order: "asc", pageSize: 5, bounds: { lower: { key: today, inclusive: true } } });
+    /* Paid trips and the portal bookings still waiting for the guest to pay:
+       a booking made for tomorrow and not yet paid is what the front desk
+       most needs to see. */
+    const soon = (g: "paid" | "unpaid") =>
+      facts.paginate(ctx, { namespace: ["partnerLeg", id, g], order: "asc", pageSize: 5, bounds: { lower: { key: today, inclusive: true } } });
+    const [paid, unpaid] = await Promise.all([soon("paid"), soon("unpaid")]);
+    const next = { page: [...paid.page, ...unpaid.page].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).slice(0, 5) };
     const last = months.length - 1;
     return {
       hasPage: true as const,
@@ -212,27 +228,77 @@ export const overview = query({
       months,
       series: months.map((m, i) => ({ month: m, bookings: nOut[i]!, sales: cents(sOut[i]! + sRet[i]!), commission: cents(sCommission[i]!) })),
       upcoming: await tripRows(ctx, p.page, next.page.map((i) => i.id)),
+      /* What can be collected now: the number a partner acts on (Comissões). */
+      toCollect: (await walletOf(ctx, p.org, p.page)).available,
     };
   },
 });
 
 /* ─── Reservas ─────────────────────────────────────────────────────── */
 
-/* The partner's trips by trip date, a page at a time: the next ones
-   (soonest first) or the past ones (latest first). One row per leg. */
+/* The partner's bookings by trip date, a page at a time, one row per leg:
+   the next ones (soonest first) or the past ones (latest first), all or in
+   one state, and a search by guest, number or place. Paged on the server
+   from the order facts (["partnerLeg", page, state]); the search uses the
+   orders' search index, only in the partner's orders. */
+const LEG_GROUP = v.union(v.literal("all"), v.literal("paid"), v.literal("unpaid"), v.literal("done"), v.literal("cancelled"));
+const SEARCH_LIMIT = 60;
+
 export const trips = query({
-  args: { when: v.union(v.literal("upcoming"), v.literal("past")), page: v.number(), pageSize: v.number() },
+  args: {
+    when: v.union(v.literal("upcoming"), v.literal("past")),
+    status: v.optional(LEG_GROUP),
+    search: v.optional(v.string()),
+    page: v.number(),
+    pageSize: v.number(),
+  },
   handler: async (ctx, a) => {
     const p = await requirePartner(ctx);
-    const empty = { rows: [], total: 0, page: 0, pageCount: 1, pageSize: a.pageSize };
-    if (!p.page) return empty;
-    const ns = ["partnerTrip", p.page._id];
-    const today = paraDia(Date.now());
-    const bounds = a.when === "upcoming" ? { lower: { key: today, inclusive: true } } : { upper: { key: today, inclusive: false } };
-    const order = a.when === "upcoming" ? ("asc" as const) : ("desc" as const);
     const pageSize = Math.min(Math.max(1, Math.floor(a.pageSize)), 50);
-    const total = await facts.count(ctx, { namespace: ns, bounds });
-    if (!total) return { ...empty, pageSize };
+    const status = a.status ?? "all";
+    const noCounts = { all: 0, paid: 0, unpaid: 0, done: 0, cancelled: 0 };
+    const empty = { rows: [], total: 0, page: 0, pageCount: 1, pageSize, approximate: false, counts: noCounts };
+    if (!p.page) return empty;
+    const pageId = p.page._id;
+    const today = paraDia(Date.now());
+    const upcoming = a.when === "upcoming";
+    const bounds = upcoming ? { lower: { key: today, inclusive: true } } : { upper: { key: today, inclusive: false } };
+    const groups = ["paid", "unpaid", "done", "cancelled"] as const;
+    const [all, ...per] = await facts.countBatch(ctx, [
+      { namespace: ["partnerLeg", pageId], bounds },
+      ...groups.map((g) => ({ namespace: ["partnerLeg", pageId, g], bounds })),
+    ]);
+    const counts = { all: all!, paid: per[0]!, unpaid: per[1]!, done: per[2]!, cancelled: per[3]! };
+
+    const text = normaliseSearch(a.search ?? "").trim();
+    if (text.length >= 2) {
+      /* At most SEARCH_LIMIT matches, by relevance, then filtered and put in
+         date order here: a guest's name finds a handful of trips. */
+      const hits = await ctx.db
+        .query("orders")
+        .withSearchIndex("search_orders", (q) => q.search("searchText", text).eq("partnershipId", pageId))
+        .take(SEARCH_LIMIT);
+      const kept: Doc<"orders">[] = [];
+      for (const o of hits) {
+        const leg = await partnerLegOf(ctx, o);
+        if (!leg || leg.page !== pageId) continue;
+        if (status !== "all" && leg.group !== status) continue;
+        const day = o.departureDate.slice(0, 10);
+        if (upcoming ? day < today : day >= today) continue;
+        kept.push(o);
+      }
+      kept.sort((x, y) => (upcoming ? 1 : -1) * x.departureDate.localeCompare(y.departureDate));
+      const total = kept.length;
+      const pageCount = Math.max(1, Math.ceil(total / pageSize));
+      const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
+      const slice = kept.slice(page * pageSize, (page + 1) * pageSize);
+      return { rows: await tripRows(ctx, p.page, slice.map((o) => o._id)), total, page, pageCount, pageSize, approximate: hits.length === SEARCH_LIMIT, counts };
+    }
+
+    const ns = status === "all" ? ["partnerLeg", pageId] : ["partnerLeg", pageId, status];
+    const total = counts[status];
+    if (!total) return { ...empty, counts };
+    const order = upcoming ? ("asc" as const) : ("desc" as const);
     const pageCount = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
     const offset = page * pageSize;
@@ -244,7 +310,7 @@ export const trips = query({
       pageSize,
       bounds: order === "asc" ? { lower: edge } : { lower: undefined, upper: edge },
     });
-    return { rows: await tripRows(ctx, p.page, r.page.map((i) => i.id)), total, page, pageCount, pageSize };
+    return { rows: await tripRows(ctx, p.page, r.page.map((i) => i.id)), total, page, pageCount, pageSize, approximate: false, counts };
   },
 });
 
@@ -258,49 +324,96 @@ export const trip = query({
     const [row] = await tripRows(ctx, p.page, [oid]);
     if (!row) return null;
     const o = (await ctx.db.get(oid))!;
+    const { outbound } = await legOf(ctx, o);
+    /* Booked in the portal: who did it, and while unpaid the guest's
+       payment link, to send again from the sheet. */
+    const portal = await ctx.db
+      .query("portalBookings")
+      .withIndex("by_order", (q) => q.eq("orderId", outbound._id))
+      .first();
     return {
       ...row,
       flight: o.flightNumber ?? null,
       notes: o.driverNotes ?? null,
+      driver: o.motorista?.trim() || null,
       createdAt: o._creationTime,
+      bookedBy: portal?.userName ?? null,
+      payToken: portal && outbound.status === "pending" ? portal.token : null,
+      guestEmail: portal ? (outbound.customerEmail ?? null) : null,
+      guestPhone: portal ? (outbound.passengerWhatsapp ?? outbound.customerPhone ?? null) : null,
+      guestLanguage: portal ? (outbound.language ?? null) : null,
     };
   },
 });
 
 /* ─── Pedidos ──────────────────────────────────────────────────────── */
 
-/* The quote requests that came through the partner's page, newest first. */
+/* The quote requests that came through the partner's page, newest first:
+   all or in one state (received, in progress, closed), paged on the server
+   from the order facts. The search reads the latest SEARCH_LEADS of the
+   state and matches name and email here: a partner's page gets a few
+   requests a week. */
+const LEAD_GROUP = v.union(v.literal("all"), v.literal("porTratar"), v.literal("emCurso"), v.literal("fechados"));
+const SEARCH_LEADS = 200;
+
+async function leadRow(ctx: QueryCtx, pageId: Id<"partnerships">, id: string) {
+  const table = LEAD_TABLES.find((t) => ctx.db.normalizeId(t, id) !== null);
+  if (!table) return null;
+  const d = (await ctx.db.get(ctx.db.normalizeId(table, id)!)) as Record<string, unknown> | null;
+  if (!d || d.partnershipId !== pageId) return null;
+  const status = String(d.status ?? (table === "corporateRequests" ? "submitted" : "new"));
+  return {
+    id,
+    kind: LEAD_LABEL[table],
+    name: String(d.fullName ?? d.name ?? d.contactName ?? d.email ?? "—").trim(),
+    email: typeof d.email === "string" ? d.email : null,
+    date: (d.weddingDate ?? d.eventDate ?? d.date ?? null) as string | null,
+    guests: (d.guestCount ?? d.guests ?? d.numberOfGuests ?? null) as number | string | null,
+    status: LEAD_STATUS[status] ?? status,
+    at: Number(d.createdAt ?? 0),
+  };
+}
+
 export const leads = query({
-  args: { page: v.number(), pageSize: v.number() },
+  args: { status: v.optional(LEAD_GROUP), search: v.optional(v.string()), page: v.number(), pageSize: v.number() },
   handler: async (ctx, a) => {
     const p = await requirePartner(ctx);
     const pageSize = Math.min(Math.max(1, Math.floor(a.pageSize)), 50);
-    if (!p.page) return { rows: [], total: 0, page: 0, pageCount: 1, pageSize };
-    const ns = ["partnerLead", p.page._id];
-    const total = await facts.count(ctx, { namespace: ns });
-    if (!total) return { rows: [], total: 0, page: 0, pageCount: 1, pageSize };
+    const noCounts = { all: 0, porTratar: 0, emCurso: 0, fechados: 0 };
+    const empty = { rows: [], total: 0, page: 0, pageCount: 1, pageSize, counts: noCounts };
+    if (!p.page) return empty;
+    const pageId = p.page._id;
+    const groups = ["porTratar", "emCurso", "fechados"] as const;
+    const [all, ...per] = await facts.countBatch(ctx, [{ namespace: ["partnerLead", pageId] }, ...groups.map((g) => ({ namespace: ["partnerLead", pageId, "g", g] }))]);
+    const counts = { all: all!, porTratar: per[0]!, emCurso: per[1]!, fechados: per[2]! };
+    const status = a.status ?? "all";
+    const ns = status === "all" ? ["partnerLead", pageId] : ["partnerLead", pageId, "g", status];
+
+    const text = normaliseSearch(a.search ?? "").trim();
+    if (text.length >= 2) {
+      const r = await facts.paginate(ctx, { namespace: ns, order: "desc", pageSize: SEARCH_LEADS });
+      const found = [];
+      for (const item of r.page) {
+        const row = await leadRow(ctx, pageId, item.id);
+        if (row && normaliseSearch(`${row.name} ${row.email ?? ""}`).includes(text)) found.push(row);
+      }
+      const pageCount = Math.max(1, Math.ceil(found.length / pageSize));
+      const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
+      return { rows: found.slice(page * pageSize, (page + 1) * pageSize), total: found.length, page, pageCount, pageSize, counts };
+    }
+
+    const total = counts[status];
+    if (!total) return { ...empty, counts };
     const pageCount = Math.max(1, Math.ceil(total / pageSize));
     const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
     const start = await facts.at(ctx, -(page * pageSize + 1), { namespace: ns });
     const r = await facts.paginate(ctx, { namespace: ns, order: "desc", pageSize, bounds: { upper: { key: start.key, id: start.id, inclusive: true } } });
     const rows = [];
     for (const item of r.page) {
-      const table = LEAD_TABLES.find((t) => ctx.db.normalizeId(t, item.id) !== null);
-      if (!table) continue;
-      const d = (await ctx.db.get(ctx.db.normalizeId(table, item.id)!)) as Record<string, unknown> | null;
-      if (!d || d.partnershipId !== p.page._id) continue;
-      const status = String(d.status ?? (table === "corporateRequests" ? "submitted" : "new"));
-      rows.push({
-        id: item.id,
-        kind: LEAD_LABEL[table],
-        name: String(d.fullName ?? d.name ?? d.contactName ?? d.email ?? "—").trim(),
-        date: (d.weddingDate ?? d.eventDate ?? d.date ?? null) as string | null,
-        guests: (d.guestCount ?? d.guests ?? d.numberOfGuests ?? null) as number | string | null,
-        status: LEAD_STATUS[status] ?? status,
-        at: Number(d.createdAt ?? 0),
-      });
+      const row = await leadRow(ctx, pageId, item.id);
+      if (row) rows.push(row);
     }
-    return { rows, total, page, pageCount, pageSize };
+    return { rows, total, page, pageCount, pageSize, counts };
   },
 });
 
@@ -364,6 +477,24 @@ export const statement = query({
     const start = await facts.at(ctx, page * pageSize, { namespace: ns, bounds });
     const r = await facts.paginate(ctx, { namespace: ns, order: "asc", pageSize, bounds: { lower: { key: start.key, id: start.id, inclusive: true }, upper: bounds.upper } });
     return { month, rows: await tripRows(ctx, p.page, r.page.map((i) => i.id)), total, commission: cents(sum), page, pageCount, pageSize };
+  },
+});
+
+/* A month's statement whole, for the CSV the partner's accounting asks
+   for. Capped: a month past EXPORT_LIMIT legs is exported in part, and the
+   file says so. */
+const EXPORT_LIMIT = 500;
+
+export const statementExport = query({
+  args: { month: v.string() },
+  handler: async (ctx, a) => {
+    const p = await requirePartner(ctx);
+    const month = MONTH.test(a.month) ? a.month : paraDia(Date.now()).slice(0, 7);
+    if (!p.page) return { month, rows: [], partial: false };
+    const ns = ["partnerTrip", p.page._id];
+    const bounds = { lower: { key: `${month}-01`, inclusive: true }, upper: { key: `${somarMeses(month, 1)}-01`, inclusive: false } };
+    const r = await facts.paginate(ctx, { namespace: ns, order: "asc", pageSize: EXPORT_LIMIT, bounds });
+    return { month, rows: await tripRows(ctx, p.page, r.page.map((i) => i.id)), partial: !r.isDone };
   },
 });
 
@@ -583,8 +714,13 @@ export const saveCompany = mutation({
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ConvexError("O email não parece válido.");
     const phone = a.phone.trim() ? normalizarTelefone(a.phone) : undefined;
     if (a.phone.trim() && !phone) throw new ConvexError("O telefone não parece válido. Inclua o indicativo do país.");
+    /* A Portuguese company's NIF is checked (it goes on the commission's
+       invoices); a foreign one is kept as written. */
+    const nif = normalizeNif(a.nif);
+    const portuguese = !a.country.trim() || /^portugal$/i.test(a.country.trim());
+    if (nif && portuguese && !isValidNif(nif)) throw new ConvexError("O NIF não é válido: tem de ter 9 algarismos e o de controlo certo.");
     await ctx.db.patch(p.org._id, {
-      nif: clean(a.nif, 20),
+      nif: nif ? nif.slice(0, 20) : undefined,
       email: email || undefined,
       telefone: phone,
       site: clean(a.site),
@@ -599,28 +735,95 @@ export const saveCompany = mutation({
 
 /* ─── Equipa ───────────────────────────────────────────────────────── */
 
+/* The partner's team, filtered and paged on the server. A team is a few
+   people (at most 100 rows per partner), so it is read whole here and only
+   the page goes to the browser. */
+const TEAM_FILTER = v.union(v.literal("all"), v.literal("active"), v.literal("invited"), v.literal("blocked"));
+
 export const team = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { status: v.optional(TEAM_FILTER), search: v.optional(v.string()), page: v.optional(v.number()), pageSize: v.optional(v.number()) },
+  handler: async (ctx, a) => {
     const p = await requirePartner(ctx);
-    const rows = await ctx.db
-      .query("partnerUsers")
-      .withIndex("by_organizacao", (q) => q.eq("organizacaoId", p.org._id))
-      .take(100);
-    return {
-      isOwner: p.user.role === "owner",
-      me: p.user._id as string,
-      users: rows
-        .sort((x, y) => x.invitedAt - y.invitedAt)
-        .map((u) => ({
+    const isOwner = p.user.role === "owner";
+    const now = Date.now();
+    const all = (
+      await ctx.db
+        .query("partnerUsers")
+        .withIndex("by_organizacao", (q) => q.eq("organizacaoId", p.org._id))
+        .take(100)
+    )
+      .sort((x, y) => x.invitedAt - y.invitedAt)
+      .map((u) => {
+        const expired = u.status === "invited" && Boolean(u.inviteExpiresAt && u.inviteExpiresAt <= now);
+        return {
           id: u._id as string,
           name: u.name,
           email: u.email,
           role: u.role,
-          status: u.status === "invited" && u.inviteExpiresAt && u.inviteExpiresAt <= Date.now() ? ("expired" as const) : u.status,
+          status: expired ? ("expired" as const) : u.status,
+          group: u.status === "invited" ? ("invited" as const) : u.status,
+          invitedBy: u.invitedBy.replace(/ · Portal$/, ""),
+          invitedAt: u.invitedAt,
           lastSignInAt: u.lastSignInAt ?? null,
-        })),
+          /* The owner can copy a pending invitation's link again. */
+          link: isOwner && u.status === "invited" && !expired && u.inviteToken ? inviteLink(u.inviteToken) : null,
+        };
+      });
+    const counts = {
+      all: all.length,
+      active: all.filter((u) => u.group === "active").length,
+      invited: all.filter((u) => u.group === "invited").length,
+      blocked: all.filter((u) => u.group === "blocked").length,
     };
+    const status = a.status ?? "all";
+    const text = normaliseSearch(a.search ?? "").trim();
+    const kept = all.filter((u) => (status === "all" || u.group === status) && (!text || normaliseSearch(`${u.name} ${u.email}`).includes(text)));
+    const pageSize = Math.min(Math.max(1, Math.floor(a.pageSize ?? 25)), 50);
+    const pageCount = Math.max(1, Math.ceil(kept.length / pageSize));
+    const page = Math.min(Math.max(0, Math.floor(a.page ?? 0)), pageCount - 1);
+    return {
+      isOwner,
+      me: p.user._id as string,
+      counts,
+      /* The whole team, for portals published before the filters
+         (2026-12-21); goes once every environment's portal has them. */
+      users: all,
+      rows: kept.slice(page * pageSize, (page + 1) * pageSize),
+      total: kept.length,
+      page,
+      pageCount,
+      pageSize,
+    };
+  },
+});
+
+/* Sends a pending (or expired) invitation again: a new link, valid
+   another 14 days. */
+export const resendInvite = mutation({
+  args: { id: v.id("partnerUsers") },
+  handler: async (ctx, { id }) => {
+    const p = await requirePartner(ctx, "owner");
+    const u = await ctx.db.get(id);
+    if (!u || u.organizacaoId !== p.org._id) throw new ConvexError("Esta pessoa já não está na equipa.");
+    if (u.status !== "invited") throw new ConvexError(`${u.email} já entrou no portal: não precisa de convite.`);
+    return await createInvite(ctx, p.org, { email: u.email, name: u.name, role: u.role }, `${p.user.name || p.user.email} · Portal`);
+  },
+});
+
+/* Titular ↔ colaborador. Never one's own role, so the account always keeps
+   the owner who is changing it. */
+export const setRole = mutation({
+  args: { id: v.id("partnerUsers"), role: v.union(v.literal("owner"), v.literal("member")) },
+  handler: async (ctx, { id, role }) => {
+    const p = await requirePartner(ctx, "owner");
+    const u = await ctx.db.get(id);
+    if (!u || u.organizacaoId !== p.org._id) throw new ConvexError("Esta pessoa já não está na equipa.");
+    if (u._id === p.user._id) throw new ConvexError("Não pode mudar o seu próprio papel. Peça a outro titular.");
+    if (u.role === role) return;
+    await ctx.db.patch(id, { role });
+    await recordPartnerEvent(ctx, p.org, "acesso", [
+      { field: "portal", label: "Portal", after: `${u.email}: passou a ${role === "owner" ? "titular" : "colaborador"}` },
+    ]);
   },
 });
 

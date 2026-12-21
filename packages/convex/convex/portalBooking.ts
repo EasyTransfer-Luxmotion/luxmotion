@@ -696,11 +696,8 @@ export const save = internalMutation({
       refundToOriginalPaymentMethod: true,
       updatedAt: now,
     });
-    /* The outbound carries the extras, the options and the experiences,
-       like the checkout's: the return leg is only its car. */
-    await ctx.db.patch(outboundId, { ...legFields(pricedLegs[0], money(total - backAmount)), pricingSnapshot: priced.snapshot });
-    if (returnId) await ctx.db.patch(returnId, legFields(pricedLegs[1], backAmount));
-
+    /* Before the legs turn pending: the order facts file a pending leg for
+       the portal's bookings list only if this row exists (lib/orderFacts.ts). */
     const token = newInviteToken();
     await ctx.db.insert("portalBookings", {
       orderId: outboundId,
@@ -711,6 +708,11 @@ export const save = internalMutation({
       token,
       createdAt: now,
     });
+    /* The outbound carries the extras, the options and the experiences,
+       like the checkout's: the return leg is only its car. */
+    await ctx.db.patch(outboundId, { ...legFields(pricedLegs[0], money(total - backAmount)), pricingSnapshot: priced.snapshot });
+    if (returnId) await ctx.db.patch(returnId, legFields(pricedLegs[1], backAmount));
+
     return { orderNumber: stamp, token, total };
   },
 });

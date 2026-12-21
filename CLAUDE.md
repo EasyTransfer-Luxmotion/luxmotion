@@ -649,9 +649,15 @@ imagem de topo, o SEO e os dados da empresa; o titular convida colegas.
 - **Tempo no cabeçalho** (`portalWeather.ts`): previsão do MET Norway
   (gratuita, pede User-Agent e crédito no ecrã) para a localidade do
   parceiro, Lisboa sem ela; guardada 30 min em `weatherCache`.
+- **A lista de Reservas do portal** vem do namespace `["partnerLeg",
+  página, grupo]` (chave = dia da viagem): pagas, por pagar, concluídas e
+  canceladas. «Por pagar» só as feitas no portal (uma linha em
+  `portalBookings`), e canceladas só as que chegaram a ser pagas ou eram do
+  portal: um checkout abandonado no site não é uma reserva. A pesquisa usa o
+  `search_orders` filtrado por `partnershipId`, nunca as encomendas todas.
 - Num ambiente novo: `PARTNERS_BASE_URL` e `orderFacts:backfill` (enche o
-  `partnerTrip`; o `promover.sh` corre-o e avança também o portal quando o
-  repositório tem `origin`).
+  `partnerTrip` e o `partnerLeg`; o `promover.sh` corre-o e avança também o
+  portal quando o repositório tem `origin`).
 
 **Atribuição.** Três coisas distintas, três campos distintos, nunca misturar:
 `partnershipName` (parceiro, relação comercial), `adSource` (origem observada

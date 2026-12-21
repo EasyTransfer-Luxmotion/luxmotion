@@ -363,7 +363,9 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
-    .searchIndex("search_orders", { searchField: "searchText", filterFields: ["status"] })
+    /* partnershipId: the portal's bookings search (portal.trips) looks only
+       in the partner's own orders. */
+    .searchIndex("search_orders", { searchField: "searchText", filterFields: ["status", "partnershipId"] })
     .index("by_status", ["status"])
     .index("by_payment_status", ["paymentStatus"])
     .index("by_origem_orcamento", ["origemOrcamento.negocioId"])
