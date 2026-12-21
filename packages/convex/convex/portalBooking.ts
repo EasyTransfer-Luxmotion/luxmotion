@@ -1,61 +1,119 @@
-import { ConvexError, v } from "convex/values";
-import { internal } from "./_generated/api";
+import { ConvexError, v, type Infer } from "convex/values";
+import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalQuery, query, type QueryCtx } from "./_generated/server";
+import { action, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation } from "./functions";
+import { resolveAddons } from "./lib/addons";
 import { eAeroporto } from "./lib/aeroportos";
+import { haversineKm, roundKm } from "./lib/geo";
 import { drivingRoute, placeDetails, suggestPlaces, type Place } from "./lib/googleMaps";
 import { urlDaImagem } from "./lib/imagens";
 import { newInviteToken, requirePartner } from "./lib/partnerAccess";
+import { precoDaReserva } from "./lib/precoTours";
 import { minimoDoTransfer } from "./lib/precoTransfer";
+import { loadPricing } from "./lib/quote";
+import { siteSettingsDefaults } from "./siteSettings";
 import { quotedCars } from "./vehicles";
 
 /*
  * Booking for a guest inside the partner portal (2026-12-21). It used to
  * open the partner's public checkout in a new tab: six steps meant for a
  * traveller, for a receptionist with the guest at the desk. Here it is one
- * form: where from, where to, when, how many, the car with its price, and
- * the guest. The server measures the road (lib/googleMaps.ts), prices it
- * like the partner's checkout (vehicles.quotedCars, the partner's factor)
- * and saves an ordinary order of the partner's page, at the partner's
- * price, waiting for payment.
+ * screen with everything that checkout asks (a stop on the way, the return
+ * and its flight, adults and children, three kinds of luggage, child seats,
+ * surfboards and pets, the stops, experiences and tours near the
+ * destination, the insurance options) and the price beside it. The server
+ * measures the road (lib/googleMaps.ts), prices it like the partner's
+ * checkout (vehicles.quotedCars, the partner's factor, the extras of
+ * Preços) and saves an ordinary order of the partner's page, at the
+ * partner's price, waiting for payment.
  *
  * The guest pays through a link of the portal (partners…/pagar/<token>):
  * every opening makes a fresh Stripe session, because a session dies after
  * 24 hours and a guest may pay the day after. When Stripe confirms, the
  * webhook marks the order paid like any other, and from there it is the
- * bell, the Reservas funnel, the automations and the commission.
+ * bell, the Reservas funnel, the automations, the experiences' own orders
+ * (payments.ts, pendingCheckoutExperiences) and the commission.
  *
- * Who may call what: suggest, quote, book and recent are the partner's
- * (requirePartner, the partner from the session, never from the browser).
- * payInfo and payStart are open, like the checkout: the 128-bit token in
- * the link is the key, and they show only that booking, without the
- * guest's contacts.
+ * Who may call what: form, suggest, nearby, quote, book and recent are the
+ * partner's (requirePartner, the partner from the session, never from the
+ * browser). payInfo and payStart are open, like the checkout: the 128-bit
+ * token in the link is the key, and they show only that booking, without
+ * the guest's contacts.
  */
+
+const vLuggage = v.object({ checked: v.number(), hand: v.number(), backpack: v.number() });
+const vExtras = v.object({
+  babySeats: v.number(),
+  childSeats: v.number(),
+  boosterSeats: v.number(),
+  standardSurfboards: v.number(),
+  largeSurfboards: v.number(),
+  smallPets: v.number(),
+  largePets: v.number(),
+});
+
+/* Something from the destination, added to the trip: a stop on the way
+   (15 or 30 minutes), an experience or a tour. The price is the server's. */
+const vPick = v.object({
+  kind: v.union(v.literal("stop"), v.literal("experience"), v.literal("tour")),
+  id: v.string(),
+  /* "YYYY-MM-DD" and "HH:mm": an experience that asks for them, a tour's slot. */
+  date: v.optional(v.string()),
+  time: v.optional(v.string()),
+  people: v.number(),
+  minutes: v.optional(v.number()),
+  /* An experience's add-on «<experience id>:<index>»; a tour's «t:<id>» or «u:<id>». */
+  addons: v.optional(v.array(v.string())),
+});
 
 const vTrip = {
   from: v.string(),
   to: v.string(),
+  /* One stop on the way, like the checkout. */
+  stop: v.optional(v.string()),
   /* Google's autocomplete session: the typing and the chosen place bill
      as one. */
   session: v.optional(v.string()),
   /* "YYYY-MM-DD HH:mm", Lisbon time, like the checkout. */
   date: v.string(),
   returnDate: v.optional(v.string()),
-  passengers: v.number(),
-  bags: v.number(),
+  adults: v.number(),
+  children: v.number(),
+  luggage: vLuggage,
+  extras: vExtras,
+  /* Codes of OPTIONS. */
+  options: v.array(v.string()),
+  picks: v.array(vPick),
 };
 
-type Trip = { from: string; to: string; session?: string; date: string; returnDate?: string; passengers: number; bags: number };
+const vTripObject = v.object(vTrip);
+type Trip = Infer<typeof vTripObject>;
+type Pick = Infer<typeof vPick>;
+
+/* The checkout's options at payment (payment-step.tsx), per leg: the same
+   euros lib/precoTransfer.ts charges at least. */
+export const OPTIONS: Record<string, { label: string; price: number; note: string }> = {
+  premiumInsurance: { label: "Seguro premium", price: 9, note: "Cancela até 4 h antes com reembolso integral; muda a data sem custos." },
+  refundTerms: { label: "Termos de reembolso", price: 4, note: "Cobre doença, lesão e morte na família." },
+  comfortConnection: { label: "Conforto & Conexão", price: 7, note: "Água e snacks, Wi-Fi e carregadores no carro." },
+};
 
 const LOCAL = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const HOUR = /^\d{2}:\d{2}$/;
 const LISBON = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Lisbon", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 /* Lisbon's clock `hours` from now, as "YYYY-MM-DD HH:mm". */
 const lisbonIn = (hours: number) => LISBON.format(new Date(Date.now() + hours * 3_600_000)).replace("T", " ");
 
+const count = (n: number, max: number) => Number.isInteger(n) && n >= 0 && n <= max;
+const passengersOf = (t: Trip) => t.adults + t.children;
+const bagsOf = (t: Trip) => t.luggage.checked + t.luggage.hand + t.luggage.backpack;
+
 function checkTrip(t: Trip, minHours: number) {
   if (!t.from || !t.to) throw new ConvexError("Escolha a morada de recolha e a de destino da lista.");
   if (t.from === t.to) throw new ConvexError("A recolha e o destino são o mesmo sítio.");
+  if (t.stop !== undefined && (t.stop === t.from || t.stop === t.to)) throw new ConvexError("A paragem tem de ser outro sítio que não a recolha nem o destino.");
   if (!LOCAL.test(t.date)) throw new ConvexError("Escolha o dia e a hora da recolha.");
   if (t.date < lisbonIn(minHours)) {
     throw new ConvexError(`As reservas fazem-se com pelo menos ${minHours} h de antecedência. Para mais cedo, ligue à EasyTransfer.`);
@@ -64,8 +122,12 @@ function checkTrip(t: Trip, minHours: number) {
     if (!LOCAL.test(t.returnDate)) throw new ConvexError("Escolha o dia e a hora da volta.");
     if (t.returnDate <= t.date) throw new ConvexError("A volta tem de ser depois da ida.");
   }
-  if (!Number.isInteger(t.passengers) || t.passengers < 1 || t.passengers > 60) throw new ConvexError("Indique quantas pessoas viajam (1 a 60).");
-  if (!Number.isInteger(t.bags) || t.bags < 0 || t.bags > 60) throw new ConvexError("Indique quantas malas levam (0 a 60).");
+  if (!Number.isInteger(t.adults) || t.adults < 1) throw new ConvexError("Viaja pelo menos um adulto.");
+  if (!count(t.children, 60) || passengersOf(t) > 60) throw new ConvexError("Indique quantas pessoas viajam (até 60).");
+  if (![t.luggage.checked, t.luggage.hand, t.luggage.backpack].every((n) => count(n, 60))) throw new ConvexError("Indique a bagagem (0 a 60 de cada).");
+  if (!Object.values(t.extras).every((n) => count(n, 10))) throw new ConvexError("Cadeiras, pranchas e animais: no máximo 10 de cada.");
+  if (t.options.some((o) => !OPTIONS[o]) || new Set(t.options).size !== t.options.length) throw new ConvexError("Uma das opções já não existe. Recarregue a página.");
+  if (t.picks.length > 6) throw new ConvexError("No máximo seis experiências por reserva.");
 }
 
 /* The partner, its page and the lead time, for the actions. */
@@ -78,7 +140,30 @@ export const context = internalQuery({
       .query("siteSettings")
       .withIndex("by_key", (q) => q.eq("key", "global"))
       .first();
-    return { minHours: settings?.minAdvanceBookingHours ?? 2 };
+    const pricing = await loadPricing(ctx);
+    return { minHours: settings?.minAdvanceBookingHours ?? 2, extraPrices: pricing.config.extras };
+  },
+});
+
+/* What the form needs before anything is typed: the lead time, the prices
+   of the extras and options, and the partner's own address, offered first
+   when an address field opens (most trips start or end at the hotel). */
+export const form = query({
+  args: {},
+  handler: async (ctx) => {
+    const p = await requirePartner(ctx);
+    const settings = await ctx.db
+      .query("siteSettings")
+      .withIndex("by_key", (q) => q.eq("key", "global"))
+      .first();
+    const pricing = await loadPricing(ctx);
+    const address = [p.org.morada, p.org.localidade].filter((x): x is string => Boolean(x?.trim())).join(", ");
+    return {
+      minHours: settings?.minAdvanceBookingHours ?? 2,
+      extraPrices: pricing.config.extras,
+      options: Object.entries(OPTIONS).map(([code, o]) => ({ code, ...o })),
+      home: { name: p.page?.name ?? p.org.nome, search: [p.page?.name ?? p.org.nome, address].filter(Boolean).join(", ") },
+    };
   },
 });
 
@@ -93,12 +178,227 @@ export const suggest = action({
 });
 
 async function resolveTrip(t: Trip) {
-  const [from, to] = await Promise.all([placeDetails(t.from, t.session), placeDetails(t.to, t.session)]);
-  const route = await drivingRoute(from, to);
-  return { from, to, ...route };
+  const [from, to, stop] = await Promise.all([
+    placeDetails(t.from, t.session),
+    placeDetails(t.to, t.session),
+    t.stop ? placeDetails(t.stop, t.session) : Promise.resolve(undefined),
+  ]);
+  const route = await drivingRoute(from, to, stop);
+  return { from, to, stop, ...route };
 }
 
 const placeArg = (p: Place) => ({ location: p.location, placeId: p.placeId, lat: p.lat, lng: p.lng });
+
+/* What the destination offers, near where the guest is going: the same
+   three lists as the checkout's experiences step (upsells.listForDestination
+   and tours.listNearCoordinates), shorter, for the portal's cards. */
+export const nearby = query({
+  args: { lat: v.number(), lng: v.number() },
+  handler: async (ctx, { lat, lng }) => {
+    await requirePartner(ctx);
+    const settings = await ctx.db
+      .query("siteSettings")
+      .withIndex("by_key", (q) => q.eq("key", "global"))
+      .first();
+    const upsellKm = settings?.checkoutUpsellRadiusKm || siteSettingsDefaults.checkoutUpsellRadiusKm;
+    const toursKm = settings?.checkoutToursRadiusKm || siteSettingsDefaults.checkoutToursRadiusKm;
+    const here = { lat, lng };
+    const away = (l: { lat?: number; lng?: number } | undefined, radius: number, universal = false) => {
+      if (universal) return null;
+      if (l?.lat == null || l?.lng == null) return undefined;
+      const km = haversineKm(here, { lat: l.lat, lng: l.lng });
+      return km > radius ? undefined : roundKm(km);
+    };
+
+    const [stopRows, experienceRows, tourRows] = await Promise.all([
+      ctx.db.query("upsellStops").withIndex("by_status", (q) => q.eq("status", "published")).collect(),
+      ctx.db.query("upsellExperiences").withIndex("by_status", (q) => q.eq("status", "published")).collect(),
+      ctx.db.query("tours").withIndex("by_status", (q) => q.eq("status", "published")).collect(),
+    ]);
+
+    const stops = [];
+    for (const s of stopRows.sort((a, b) => a.order - b.order)) {
+      const km = away(s.location, upsellKm, s.universal);
+      if (km === undefined) continue;
+      stops.push({
+        kind: "stop" as const,
+        id: s._id as string,
+        title: s.title,
+        description: s.description ?? "",
+        imageUrl: s.imageId ? await urlDaImagem(ctx, s.imageId) : null,
+        km,
+        durations: [...(s.price15 != null ? [{ minutes: 15, price: s.price15 }] : []), { minutes: 30, price: s.price30 }],
+      });
+    }
+    const experiences = [];
+    for (const e of experienceRows.sort((a, b) => a.order - b.order)) {
+      const km = away(e.location, upsellKm, e.universal);
+      if (km === undefined) continue;
+      experiences.push({
+        kind: "experience" as const,
+        id: e._id as string,
+        title: e.title,
+        description: e.description ?? "",
+        imageUrl: e.imageId ? await urlDaImagem(ctx, e.imageId) : null,
+        km,
+        price: e.basePrice,
+        perPerson: e.pricingModel === "perPerson",
+        duration: e.duration ?? "",
+        asksDate: Boolean(e.hasDateField),
+        addons: (e.addons ?? []).map((a, i) => ({ id: `${e._id}:${i}`, name: a.name, price: a.price, perPerson: a.pricingType === "per_person" })),
+      });
+    }
+    const tours = [];
+    const near = tourRows
+      .filter((t) => t.isUltraLuxury !== true)
+      .map((t) => ({ t, km: away({ lat: t.pickup?.lat ?? t.mapCenter?.lat, lng: t.pickup?.lng ?? t.mapCenter?.lng }, toursKm) }))
+      .filter((x): x is { t: Doc<"tours">; km: number } => typeof x.km === "number")
+      .sort((a, b) => a.km - b.km)
+      .slice(0, 24);
+    for (const { t, km } of near) {
+      /* A tour without an active schedule has no hour to choose: the
+         checkout can't book it either, so it isn't offered. */
+      const schedules = await ctx.db.query("tourSchedules").withIndex("by_tour", (q) => q.eq("tourId", t._id)).collect();
+      if (!schedules.some((x) => x.isActive)) continue;
+      const addons = await resolveAddons(ctx, { tourId: t._id, isUltraLuxury: t.isUltraLuxury, disabled: t.disabledUniversalAddons, trimmed: true });
+      tours.push({
+        kind: "tour" as const,
+        id: t._id as string,
+        title: t.title,
+        description: t.subtitle ?? "",
+        imageUrl: t.bannerImageId ? await urlDaImagem(ctx, t.bannerImageId) : null,
+        km,
+        price: t.basePrice,
+        perPerson: true,
+        duration: t.duration ?? "",
+        deadlineHours: t.bookingDeadlineHours ?? 0,
+        addons: addons.map((a) => ({ id: `${a.isUniversal ? "u" : "t"}:${a._id}`, name: a.title, price: a.price, perPerson: a.pricingType === "per_person" })),
+      });
+    }
+    return { stops, experiences, tours };
+  },
+});
+
+type Pending = NonNullable<Doc<"orders">["pendingCheckoutExperiences"]>[number];
+type PricedPick = { title: string; detail: string; price: number; pending: Pending };
+
+/* A pick priced by the server, and the line the order keeps until payment
+   (payments.ts turns each into its own booking when the guest pays). */
+async function pricePick(ctx: QueryCtx, x: Pick, trip: { date: string; passengers: number }): Promise<PricedPick> {
+  const people = Math.max(1, Math.min(60, Math.round(x.people)));
+  const gone = () => new ConvexError("Uma das experiências já não está disponível. Tire-a da reserva.");
+  if (x.kind === "stop") {
+    const id = ctx.db.normalizeId("upsellStops", x.id);
+    const s = id ? await ctx.db.get(id) : null;
+    if (!s || s.status !== "published") throw gone();
+    const minutes = x.minutes === 15 && s.price15 != null ? 15 : 30;
+    const price = minutes === 15 ? s.price15! : s.price30;
+    return {
+      title: s.title,
+      detail: `Paragem de ${minutes} min`,
+      price,
+      pending: {
+        productType: "experience",
+        upsellStopId: s._id,
+        tourTitle: `${s.title} (${minutes} min)`,
+        tourSlug: "",
+        /* On the way, with whoever is in the car: payments.ts takes the
+           transfer's day, hour and people when these are empty. */
+        passengers: 0,
+        selectedDate: "",
+        selectedTime: "",
+        basePrice: price,
+        pickup: s.location,
+      },
+    };
+  }
+  if (x.kind === "experience") {
+    const id = ctx.db.normalizeId("upsellExperiences", x.id);
+    const e = id ? await ctx.db.get(id) : null;
+    if (!e || e.status !== "published") throw gone();
+    if (e.hasDateField && (!x.date || !DAY.test(x.date) || !x.time || !HOUR.test(x.time))) throw new ConvexError(`Escolha o dia e a hora de «${e.title}».`);
+    const base = e.basePrice * (e.pricingModel === "perPerson" ? people : 1);
+    const lines = (x.addons ?? []).map((ref) => {
+      const [owner, index] = ref.split(":");
+      const a = owner === e._id ? e.addons?.[Number(index)] : undefined;
+      if (!a) throw gone();
+      const quantity = a.pricingType === "per_person" ? people : 1;
+      return { title: a.name, price: a.price, pricingType: a.pricingType ?? ("flat" as const), quantity, subtotal: a.price * quantity };
+    });
+    const addonsTotal = lines.reduce((s, l) => s + l.subtotal, 0);
+    return {
+      title: e.title,
+      detail: `${people} ${people === 1 ? "pessoa" : "pessoas"}${x.date ? ` · ${x.date.slice(8, 10)}/${x.date.slice(5, 7)} ${x.time ?? ""}` : ""}`.trim(),
+      price: base + addonsTotal,
+      pending: {
+        productType: "experience",
+        upsellExperienceId: e._id,
+        tourTitle: e.title,
+        tourSlug: "",
+        passengers: people,
+        selectedDate: e.hasDateField ? x.date! : "",
+        selectedTime: e.hasDateField ? x.time! : "",
+        basePrice: base + addonsTotal,
+        pickup: e.location,
+        selectedAddons: lines.length ? lines : undefined,
+        addonsTotal: addonsTotal || undefined,
+      },
+    };
+  }
+  const id = ctx.db.normalizeId("tours", x.id);
+  const t = id ? await ctx.db.get(id) : null;
+  if (!t || t.status !== "published") throw gone();
+  if (!x.date || !DAY.test(x.date) || !x.time || !HOUR.test(x.time)) throw new ConvexError(`Escolha o dia e o horário de «${t.title}».`);
+  if (`${x.date} ${x.time}` < lisbonIn(t.bookingDeadlineHours ?? 0)) throw new ConvexError(`«${t.title}» já não aceita reservas para esse horário.`);
+  const extras = (x.addons ?? []).map((ref) => {
+    const [kind, raw] = ref.split(":");
+    if (kind === "u") return { universalAddonId: (ctx.db.normalizeId("universalAddons", raw ?? "") ?? undefined) as Id<"universalAddons"> | undefined };
+    return { addonId: (ctx.db.normalizeId("tourAddons", raw ?? "") ?? undefined) as Id<"tourAddons"> | undefined };
+  });
+  if (extras.some((e) => !e.addonId && !e.universalAddonId)) throw gone();
+  const p = await precoDaReserva(ctx, { tourId: t._id, passengers: people, extras });
+  return {
+    title: t.title,
+    detail: `${people} ${people === 1 ? "pessoa" : "pessoas"} · ${x.date.slice(8, 10)}/${x.date.slice(5, 7)} ${x.time}`,
+    price: p.basePrice + p.addonsTotal,
+    pending: {
+      productType: "tour",
+      tourId: t._id,
+      tourTitle: t.title,
+      tourSlug: t.slug,
+      passengers: people,
+      selectedDate: x.date,
+      selectedTime: x.time,
+      basePrice: p.basePrice + p.addonsTotal,
+      selectedAddons: p.selectedAddons.length ? p.selectedAddons : undefined,
+      addonsTotal: p.addonsTotal || undefined,
+    },
+  };
+}
+
+async function pricePicks(ctx: QueryCtx, t: Trip) {
+  const out: PricedPick[] = [];
+  for (const x of t.picks) out.push(await pricePick(ctx, x, { date: t.date, passengers: passengersOf(t) }));
+  return out;
+}
+
+/* The extras and options of the trip, per leg like the checkout
+   (customizable-checkout/pricing.ts), and how lib/precoTransfer.ts
+   checks them. */
+function addOns(t: Trip, prices: { childSeat: number; surfboard: number; pet: number }) {
+  const legs = t.returnDate ? 2 : 1;
+  const e = t.extras;
+  const seats = e.babySeats + e.childSeats + e.boosterSeats;
+  const boards = e.standardSurfboards + e.largeSurfboards;
+  const pets = e.smallPets + e.largePets;
+  const lines = [
+    ...(seats ? [{ label: `${seats} ${seats === 1 ? "cadeira" : "cadeiras"} de criança`, price: seats * prices.childSeat * legs }] : []),
+    ...(boards ? [{ label: `${boards} ${boards === 1 ? "prancha" : "pranchas"} de surf`, price: boards * prices.surfboard * legs }] : []),
+    ...(pets ? [{ label: `${pets} ${pets === 1 ? "animal" : "animais"}`, price: pets * prices.pet * legs }] : []),
+    ...t.options.map((code) => ({ label: OPTIONS[code]!.label, price: OPTIONS[code]!.price * legs })),
+  ];
+  return { lines, total: lines.reduce((s, l) => s + l.price, 0) };
+}
 
 export const cars = internalQuery({
   args: {
@@ -106,7 +406,7 @@ export const cars = internalQuery({
     date: v.string(),
     returnDate: v.optional(v.string()),
     passengers: v.number(),
-    bags: v.number(),
+    luggage: vLuggage,
     isAirportPickup: v.boolean(),
   },
   handler: async (ctx, a): Promise<QuotedCar[]> => {
@@ -117,7 +417,9 @@ export const cars = internalQuery({
       returnDate: a.returnDate ? `${a.returnDate}:00` : undefined,
       bookReturn: Boolean(a.returnDate),
       passengers: a.passengers,
-      checkedBaggage: a.bags,
+      checkedBaggage: a.luggage.checked,
+      handLuggage: a.luggage.hand,
+      backpack: a.luggage.backpack,
       isAirportPickup: a.isAirportPickup,
       now: Date.now(),
     });
@@ -130,42 +432,63 @@ export const cars = internalQuery({
         seats: c.maxPassengers,
         bags: c.maxLuggage,
         imageUrl: c.imageUrl,
-        /* What the guest pays: the checkout rounds the total up to the euro. */
-        price: Math.ceil(c.price),
+        car: c.price,
         commission: Math.round(c.legs.reduce((s, l) => s + (l.channel > 0 ? l.price - l.price / l.channel : 0), 0) * 100) / 100,
       }));
   },
 });
 
-export type QuotedCar = { id: string; name: string; size: string | null; seats: number; bags: number; imageUrl: string | null; price: number; commission: number };
+export const picks = internalQuery({
+  args: { trip: vTripObject },
+  handler: async (ctx, { trip }) => {
+    await requirePartner(ctx);
+    return (await pricePicks(ctx, trip)).map(({ title, detail, price }) => ({ title, detail, price }));
+  },
+});
+
+export type QuotedCar = { id: string; name: string; size: string | null; seats: number; bags: number; imageUrl: string | null; car: number; commission: number };
+type Line = { label: string; price: number };
 export type Quote = {
   from: { location: string; kind: Place["kind"] };
-  to: { location: string; kind: Place["kind"] };
+  to: { location: string; kind: Place["kind"]; lat: number; lng: number };
+  stop: { location: string } | null;
   km: number;
   minutes: number;
-  cars: QuotedCar[];
+  /* Each car with what the guest pays in all: the transfer rounded up to
+     the euro, as the checkout does, plus the experiences. */
+  cars: (QuotedCar & { total: number })[];
+  addOns: Line[];
+  picks: { title: string; detail: string; price: number }[];
 };
 
 export const quote = action({
   args: vTrip,
   handler: async (ctx, t): Promise<Quote> => {
-    const { minHours } = await ctx.runQuery(internal.portalBooking.context, {});
+    const { minHours, extraPrices } = await ctx.runQuery(internal.portalBooking.context, {});
     checkTrip(t, minHours);
     const r = await resolveTrip(t);
-    const list: QuotedCar[] = await ctx.runQuery(internal.portalBooking.cars, {
-      distance: r.km,
-      date: t.date,
-      returnDate: t.returnDate,
-      passengers: t.passengers,
-      bags: t.bags,
-      isAirportPickup: eAeroporto(placeArg(r.from)),
-    });
+    const [list, picked]: [QuotedCar[], Quote["picks"]] = await Promise.all([
+      ctx.runQuery(internal.portalBooking.cars, {
+        distance: r.km,
+        date: t.date,
+        returnDate: t.returnDate,
+        passengers: passengersOf(t),
+        luggage: t.luggage,
+        isAirportPickup: eAeroporto(placeArg(r.from)),
+      }),
+      ctx.runQuery(internal.portalBooking.picks, { trip: t }),
+    ]);
+    const extra = addOns(t, extraPrices);
+    const picksTotal = picked.reduce((s, x) => s + x.price, 0);
     return {
       from: { location: r.from.location, kind: r.from.kind },
-      to: { location: r.to.location, kind: r.to.kind },
+      to: { location: r.to.location, kind: r.to.kind, lat: r.to.lat, lng: r.to.lng },
+      stop: r.stop ? { location: r.stop.location } : null,
       km: r.km,
       minutes: r.minutes,
-      cars: list,
+      cars: list.map((c) => ({ ...c, total: Math.ceil(c.car + extra.total) + picksTotal })),
+      addOns: extra.lines,
+      picks: picked,
     };
   },
 });
@@ -175,10 +498,24 @@ const vGuest = v.object({
   email: v.string(),
   phone: v.string(),
   language: v.string(),
+  nif: v.optional(v.string()),
 });
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const LANGUAGES = new Set(["pt", "en", "es", "fr", "de", "nl"]);
+
+async function lookupFlight(ctx: ActionCtx, raw: string | undefined, date: string) {
+  const number = raw?.trim().toUpperCase().replace(/\s+/g, "").slice(0, 12);
+  if (!number) return null;
+  /* AeroDataBox through the checkout's own action: the airline and the
+     arrival the driver watches. Nothing found keeps the number as typed. */
+  const info = await ctx.runAction(api.flights.lookupFlightAction, { flightNumber: number, departureDate: date.slice(0, 10) }).catch(() => null);
+  return {
+    flightNumber: number,
+    airlineCompany: (info?.airlineCompany as string | undefined) ?? undefined,
+    amadeusFlightInfo: (info?.amadeusFlightInfo as Doc<"orders">["amadeusFlightInfo"]) ?? undefined,
+  };
+}
 
 export const book = action({
   args: {
@@ -186,6 +523,7 @@ export const book = action({
     vehicleId: v.id("vehicles"),
     guest: vGuest,
     flight: v.optional(v.string()),
+    returnFlight: v.optional(v.string()),
     notes: v.optional(v.string()),
     /* The total the partner saw: if the price moved since (the surge as
        the pickup nears, a change in Preços), the booking is refused and the
@@ -193,34 +531,37 @@ export const book = action({
     seenPrice: v.number(),
   },
   handler: async (ctx, a): Promise<{ orderNumber: string; token: string; total: number }> => {
+    const { vehicleId, guest, flight, returnFlight, notes, seenPrice, ...t } = a;
     const { minHours } = await ctx.runQuery(internal.portalBooking.context, {});
-    checkTrip(a, minHours);
-    const name = a.guest.name.trim().replace(/\s+/g, " ");
-    const email = a.guest.email.trim().toLowerCase();
-    const phone = a.guest.phone.trim();
+    checkTrip(t, minHours);
+    const name = guest.name.trim().replace(/\s+/g, " ");
+    const email = guest.email.trim().toLowerCase();
+    const phone = guest.phone.trim();
+    const nif = guest.nif?.replace(/\s+/g, "").slice(0, 20) || undefined;
     if (name.length < 2) throw new ConvexError("Escreva o nome do hóspede.");
     if (!EMAIL.test(email)) throw new ConvexError("O email do hóspede não parece certo. É para lá que vai a confirmação.");
     if (phone.replace(/\D/g, "").length < 8) throw new ConvexError("Escreva o telemóvel do hóspede, com o indicativo. É por lá que o motorista fala com ele.");
-    const r = await resolveTrip(a);
+    const r = await resolveTrip(t);
+    const [outFlight, backFlight] = await Promise.all([lookupFlight(ctx, flight, t.date), t.returnDate ? lookupFlight(ctx, returnFlight, t.returnDate) : Promise.resolve(null)]);
     return await ctx.runMutation(internal.portalBooking.save, {
+      trip: t,
       from: placeArg(r.from),
       to: placeArg(r.to),
+      stop: r.stop ? placeArg(r.stop) : undefined,
       km: r.km,
       minutes: r.minutes,
-      date: a.date,
-      returnDate: a.returnDate,
-      passengers: a.passengers,
-      bags: a.bags,
-      vehicleId: a.vehicleId,
-      guest: { name, email, phone, language: LANGUAGES.has(a.guest.language) ? a.guest.language : "en" },
-      flight: a.flight?.trim().toUpperCase().replace(/\s+/g, "").slice(0, 12) || undefined,
-      notes: a.notes?.trim().slice(0, 1000) || undefined,
-      seenPrice: a.seenPrice,
+      vehicleId,
+      guest: { name, email, phone, nif, language: LANGUAGES.has(guest.language) ? guest.language : "en" },
+      flight: outFlight ?? undefined,
+      returnFlight: backFlight ?? undefined,
+      notes: notes?.trim().slice(0, 1000) || undefined,
+      seenPrice,
     });
   },
 });
 
 const vPlace = v.object({ location: v.string(), placeId: v.string(), lat: v.number(), lng: v.number() });
+const vFlight = v.object({ flightNumber: v.string(), airlineCompany: v.optional(v.string()), amadeusFlightInfo: v.optional(v.any()) });
 
 const money = (n: number) => Math.round(n * 100) / 100;
 const euros = (n: number) => new Intl.NumberFormat("pt-PT", { style: "currency", currency: "EUR" }).format(n);
@@ -228,17 +569,16 @@ const euros = (n: number) => new Intl.NumberFormat("pt-PT", { style: "currency",
 /* One transaction: the orders, their price and the link, or nothing. */
 export const save = internalMutation({
   args: {
+    trip: vTripObject,
     from: vPlace,
     to: vPlace,
+    stop: v.optional(vPlace),
     km: v.number(),
     minutes: v.number(),
-    date: v.string(),
-    returnDate: v.optional(v.string()),
-    passengers: v.number(),
-    bags: v.number(),
     vehicleId: v.id("vehicles"),
     guest: vGuest,
-    flight: v.optional(v.string()),
+    flight: v.optional(vFlight),
+    returnFlight: v.optional(vFlight),
     notes: v.optional(v.string()),
     seenPrice: v.number(),
   },
@@ -246,10 +586,20 @@ export const save = internalMutation({
     const p = await requirePartner(ctx);
     const page = p.page;
     if (!page) throw new ConvexError("A sua página ainda não está pronta.");
+    const t = a.trip;
     /* Only a car this partner's checkout offers for this group. */
-    const offered = await quotedCars(ctx, page, { distance: a.km, departureDate: `${a.date}:00`, passengers: a.passengers, checkedBaggage: a.bags });
+    const offered = await quotedCars(ctx, page, {
+      distance: a.km,
+      departureDate: `${t.date}:00`,
+      passengers: passengersOf(t),
+      checkedBaggage: t.luggage.checked,
+      handLuggage: t.luggage.hand,
+      backpack: t.luggage.backpack,
+    });
     const car = await ctx.db.get(a.vehicleId);
     if (!car || !offered.some((c) => c._id === a.vehicleId)) throw new ConvexError("Este carro já não está disponível para esta viagem. Escolha outro.");
+    const picked = await pricePicks(ctx, t);
+    const legs = t.returnDate ? 2 : 1;
 
     const now = Date.now();
     const stamp = `ET${now}${Math.floor(Math.random() * 1000).toString().padStart(3, "0")}`;
@@ -257,11 +607,17 @@ export const save = internalMutation({
       partnershipName: page.name,
       partnershipId: page._id,
       precoDeParceiro: true,
-      passengers: a.passengers,
-      adults: a.passengers,
-      checkedBaggage: a.bags,
-      backpacks: 0,
-      handbaggage: 0,
+      passengers: passengersOf(t),
+      adults: t.adults,
+      children: t.children,
+      checkedBaggage: t.luggage.checked,
+      handbaggage: t.luggage.hand,
+      backpacks: t.luggage.backpack,
+      /* The checkout copies the extras to both legs: each leg's driver needs
+         the seats. The price counts them once per leg, from the outbound. */
+      ...t.extras,
+      pets: t.extras.smallPets + t.extras.largePets,
+      surfboards: t.extras.standardSurfboards + t.extras.largeSurfboards,
       vehicleId: a.vehicleId,
       vehicleName: car.name,
       categoryId: car.categoryId,
@@ -271,12 +627,13 @@ export const save = internalMutation({
       customerName: a.guest.name,
       customerEmail: a.guest.email,
       customerPhone: a.guest.phone,
+      customerNif: a.guest.nif,
       passengerName: a.guest.name,
       passengerEmail: a.guest.email,
       passengerWhatsapp: a.guest.phone,
       language: a.guest.language,
       driverNotes: a.notes,
-      isRoundTrip: Boolean(a.returnDate),
+      isRoundTrip: Boolean(t.returnDate),
       status: "draft" as const,
       createdAt: now,
       updatedAt: now,
@@ -286,37 +643,45 @@ export const save = internalMutation({
       orderNumber: stamp,
       departure: a.from,
       arrival: a.to,
+      ...(a.stop ? { stops: [a.stop] } : {}),
       // Same shape the checkout stores («2026-11-05 09:20»): the dashboard
       // and the portal statement split it on the space; seconds broke that.
-      departureDate: a.date,
-      flightNumber: a.flight,
-      ...(a.returnDate ? { flightType: "IDA" as const } : {}),
+      departureDate: t.date,
+      ...a.flight,
+      ...(t.returnDate ? { flightType: "IDA" as const } : {}),
+      selectedCheckoutAddons: t.options.length ? t.options.map((code) => ({ code, label: OPTIONS[code]!.label, price: OPTIONS[code]!.price * legs })) : undefined,
+      pendingCheckoutExperiences: picked.length ? picked.map((x) => x.pending) : undefined,
     });
     let returnId: Id<"orders"> | null = null;
-    if (a.returnDate) {
+    if (t.returnDate) {
       returnId = await ctx.db.insert("orders", {
         ...common,
         orderNumber: `ET${now}${Math.floor(Math.random() * 1000 + 1000).toString().padStart(3, "0")}`,
         relatedOrderId: outboundId,
         departure: a.to,
         arrival: a.from,
-        departureDate: a.returnDate,
+        departureDate: t.returnDate,
+        ...a.returnFlight,
         flightType: "VOLTA" as const,
       });
       await ctx.db.patch(outboundId, { relatedOrderId: returnId });
     }
 
     /* The price the payment check uses (lib/precoTransfer.ts), so what the
-       guest is asked is exactly what the server would accept. */
+       guest is asked is never below what the server accepts. Its
+       experiences are a floor (the cheaper stop, no add-ons); the guest
+       pays each at its own price. */
     const outbound = (await ctx.db.get(outboundId))!;
     const back = returnId ? await ctx.db.get(returnId) : null;
-    const priced = await minimoDoTransfer(ctx as unknown as QueryCtx, outbound, back, []);
-    if (Math.abs(priced.minimo - a.seenPrice) >= 1) {
-      throw new ConvexError(`O preço desta viagem passou a ${euros(priced.minimo)}. Veja o novo preço e confirme outra vez.`);
+    const priced = await minimoDoTransfer(ctx as unknown as QueryCtx, outbound, back, t.options.map((code) => ({ code })));
+    const transfer = priced.minimo - priced.experiencias;
+    const total = money(transfer + picked.reduce((s, x) => s + x.price, 0));
+    if (Math.abs(total - a.seenPrice) >= 1) {
+      throw new ConvexError(`O preço desta viagem passou a ${euros(total)}. Veja o novo preço e confirme outra vez.`);
     }
-    const legs = priced.snapshot.legs ?? [];
-    const backAmount = back && legs[1] ? money(legs[1].price) : 0;
-    const legFields = (l: (typeof legs)[number] | undefined, amount: number) => ({
+    const pricedLegs = priced.snapshot.legs ?? [];
+    const backAmount = back && pricedLegs[1] ? money(pricedLegs[1].price) : 0;
+    const legFields = (l: (typeof pricedLegs)[number] | undefined, amount: number) => ({
       paymentMethod: "ccard" as const,
       paymentStatus: "pending" as const,
       status: "pending" as const,
@@ -331,8 +696,10 @@ export const save = internalMutation({
       refundToOriginalPaymentMethod: true,
       updatedAt: now,
     });
-    await ctx.db.patch(outboundId, { ...legFields(legs[0], money(priced.minimo - backAmount)), pricingSnapshot: priced.snapshot });
-    if (returnId) await ctx.db.patch(returnId, legFields(legs[1], backAmount));
+    /* The outbound carries the extras, the options and the experiences,
+       like the checkout's: the return leg is only its car. */
+    await ctx.db.patch(outboundId, { ...legFields(pricedLegs[0], money(total - backAmount)), pricingSnapshot: priced.snapshot });
+    if (returnId) await ctx.db.patch(returnId, legFields(pricedLegs[1], backAmount));
 
     const token = newInviteToken();
     await ctx.db.insert("portalBookings", {
@@ -344,12 +711,10 @@ export const save = internalMutation({
       token,
       createdAt: now,
     });
-    return { orderNumber: stamp, token, total: priced.minimo };
+    return { orderNumber: stamp, token, total };
   },
 });
 
-/* The bookings this partner made here lately, for the side of the form:
-   whether each is paid, and its link to send again. */
 export const recent = query({
   args: {},
   handler: async (ctx) => {

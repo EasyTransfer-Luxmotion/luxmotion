@@ -78,41 +78,46 @@ const inDays = (d: number) => {
   return `${x.toISOString().slice(0, 10)} 15:00`;
 };
 
-const trip = (vehicleId: Id<"vehicles">, seenPrice: number) => ({
+const plain = { adults: 2, children: 0, luggage: { checked: 2, hand: 0, backpack: 0 }, extras: { babySeats: 0, childSeats: 0, boosterSeats: 0, standardSurfboards: 0, largeSurfboards: 0, smallPets: 0, largePets: 0 }, options: [] as string[], picks: [] as never[] };
+
+type TripArgs = Partial<typeof plain> & { returnDate?: string; picks?: any[] };
+const tripOf = (o: TripArgs = {}) => ({ from: "place-from-0000", to: "place-to-000000", date: inDays(5), ...plain, ...o });
+
+const trip = (vehicleId: Id<"vehicles">, seenPrice: number, o: TripArgs = {}) => ({
+  trip: tripOf(o),
   from: { location: "Hotel A, Rua X, Lisboa", placeId: "place-from-0000", lat: 38.72, lng: -9.14 },
   to: { location: "Belém", placeId: "place-to-000000", lat: 38.7, lng: -9.3 },
   km: 20,
   minutes: 30,
-  date: inDays(5),
-  passengers: 2,
-  bags: 2,
   vehicleId,
   guest: { name: "John Smith", email: "john@example.test", phone: "+44 7700 900123", language: "en" },
   seenPrice,
 });
 
 type As = Awaited<ReturnType<typeof signedIn>>;
-const quoted = async (as: As, a: { distance: number; date: string; returnDate?: string; passengers: number; bags: number; isAirportPickup: boolean }) =>
-  (await as.query(internal.portalBooking.cars, a))[0]!.price;
+const cars = (as: As, a: { returnDate?: string; passengers?: number; luggage?: typeof plain.luggage } = {}) =>
+  as.query(internal.portalBooking.cars, { distance: 20, date: inDays(5), passengers: 2, luggage: plain.luggage, isAirportPickup: false, ...a });
+/* What the guest pays for the car alone: rounded up to the euro, like the checkout. */
+const quoted = async (as: As, a: { returnDate?: string } = {}) => Math.ceil((await cars(as, a))[0]!.car);
 
 describe("booking for a guest", () => {
   test("the partner's car list carries the partner's price and the commission", async () => {
     const { orgId } = await partner("Hotel A");
     await sedan();
     const as = await signedIn(orgId, "ana@hotel-a.test");
-    const cars = await as.query(internal.portalBooking.cars, { distance: 20, date: inDays(5), passengers: 2, bags: 2, isAirportPickup: false });
-    expect(cars).toHaveLength(1);
+    const list = await cars(as);
+    expect(list).toHaveLength(1);
     /* The partner's 15% is in the price, and is the commission. */
     const site = await t.query(api.vehicles.listQuoted, { distance: 20, departureDate: `${inDays(5)}:00`, passengers: 2, checkedBaggage: 2, now: Date.now() });
-    expect(cars[0]!.price).toBe(Math.ceil(site[0]!.price * 1.15));
-    expect(cars[0]!.commission).toBeCloseTo(site[0]!.price * 0.15, 1);
+    expect(list[0]!.car).toBeCloseTo(site[0]!.price * 1.15, 2);
+    expect(list[0]!.commission).toBeCloseTo(site[0]!.price * 0.15, 1);
   });
 
   test("saving makes an order of the partner's page, waiting for payment, at the server's price", async () => {
     const { orgId, pageId } = await partner("Hotel A");
     const car = await sedan();
     const as = await signedIn(orgId, "ana@hotel-a.test");
-    const price = await quoted(as, { distance: 20, date: inDays(5), passengers: 2, bags: 2, isAirportPickup: false });
+    const price = await quoted(as);
     const r = await as.mutation(internal.portalBooking.save, trip(car, price));
     expect(r.total).toBe(price);
     const o = await t.run((ctx) => ctx.db.query("orders").first());
@@ -142,12 +147,71 @@ describe("booking for a guest", () => {
     const { orgId } = await partner("Hotel A");
     const car = await sedan();
     const as = await signedIn(orgId, "ana@hotel-a.test");
-    const price = await quoted(as, { distance: 20, date: inDays(5), returnDate: inDays(8), passengers: 2, bags: 2, isAirportPickup: false });
-    const r = await as.mutation(internal.portalBooking.save, { ...trip(car, price), returnDate: inDays(8) });
+    const price = await quoted(as, { returnDate: inDays(8) });
+    const r = await as.mutation(internal.portalBooking.save, trip(car, price, { returnDate: inDays(8) }));
     expect(r.total).toBe(price);
     const orders = await t.run((ctx) => ctx.db.query("orders").collect());
     expect(orders).toHaveLength(2);
     expect(orders.reduce((s, o) => s + (o.totalAmount ?? 0), 0)).toBeCloseTo(price, 2);
+  });
+
+  test("all the luggage counts for the car: a sedan for 3 bags takes no 2 + 2", async () => {
+    const { orgId } = await partner("Hotel A");
+    await sedan();
+    const as = await signedIn(orgId, "ana@hotel-a.test");
+    expect(await cars(as, { luggage: { checked: 2, hand: 1, backpack: 0 } })).toHaveLength(1);
+    expect(await cars(as, { luggage: { checked: 2, hand: 2, backpack: 0 } })).toHaveLength(0);
+  });
+
+  test("seats, surfboards, pets and options are charged per leg, and saved on the order", async () => {
+    const { orgId } = await partner("Hotel A");
+    const car = await sedan();
+    const as = await signedIn(orgId, "ana@hotel-a.test");
+    const back = inDays(8);
+    const extras = { ...plain.extras, babySeats: 1, boosterSeats: 1, smallPets: 1 };
+    /* Preços by default: 5 € a seat, 15 € a pet; premium insurance 9 €; all × 2 legs. */
+    const carOnly = (await cars(as, { returnDate: back }))[0]!.car;
+    const price = Math.ceil(carOnly + (2 * 5 + 15 + 9) * 2);
+    await expect(as.mutation(internal.portalBooking.save, trip(car, Math.ceil(carOnly), { returnDate: back, extras, options: ["premiumInsurance"] }))).rejects.toThrow(/passou a/);
+    const r = await as.mutation(internal.portalBooking.save, trip(car, price, { returnDate: back, extras, options: ["premiumInsurance"] }));
+    expect(r.total).toBe(price);
+    const [out, ret] = await t.run(async (ctx) => {
+      const all = await ctx.db.query("orders").collect();
+      return [all.find((o) => o.flightType === "IDA")!, all.find((o) => o.flightType === "VOLTA")!];
+    });
+    expect(out).toMatchObject({ babySeats: 1, boosterSeats: 1, smallPets: 1, pets: 1, selectedCheckoutAddons: [{ code: "premiumInsurance", price: 18 }] });
+    /* The return driver needs the seats too; its amount is only its car. */
+    expect(ret).toMatchObject({ babySeats: 1, boosterSeats: 1 });
+    expect((out.totalAmount ?? 0) + (ret.totalAmount ?? 0)).toBeCloseTo(price, 2);
+  });
+
+  test("a stop and an experience are priced by the server and wait for the payment on the order", async () => {
+    const { orgId } = await partner("Hotel A");
+    const car = await sedan();
+    const as = await signedIn(orgId, "ana@hotel-a.test");
+    const [stopId, expId] = await write(async (db) => [
+      await db.insert("upsellStops", { title: "Cabo da Roca", price15: 15, price30: 30, currency: "EUR", tag: "none", universal: true, status: "published", order: 1, createdAt: 1, updatedAt: 1, location: { title: "Cabo da Roca", address: "Colares" } } as never),
+      await db.insert("upsellExperiences", { title: "Fado", basePrice: 30, pricingModel: "perPerson", currency: "EUR", tag: "none", universal: true, status: "published", order: 1, hasDateField: true, hasSpecialRequest: false, createdAt: 1, updatedAt: 1, addons: [{ name: "Jantar", price: 20, pricingType: "per_person" }] } as never),
+    ]);
+    const picks = [
+      { kind: "stop", id: stopId, people: 2, minutes: 30 },
+      { kind: "experience", id: expId, people: 2, date: inDays(6).slice(0, 10), time: "21:00", addons: [`${expId}:0`] },
+    ];
+    expect(await as.query(internal.portalBooking.picks, { trip: tripOf({ picks }) })).toEqual([
+      expect.objectContaining({ title: "Cabo da Roca", price: 30 }),
+      expect.objectContaining({ title: "Fado", price: 2 * 30 + 2 * 20 }),
+    ]);
+    const price = (await quoted(as)) + 30 + 100;
+    const r = await as.mutation(internal.portalBooking.save, trip(car, price, { picks }));
+    expect(r.total).toBe(price);
+    const o = await t.run((ctx) => ctx.db.query("orders").first());
+    expect(o!.totalAmount).toBe(price);
+    expect(o!.pendingCheckoutExperiences).toEqual([
+      expect.objectContaining({ upsellStopId: stopId, basePrice: 30, passengers: 0, selectedDate: "" }),
+      expect.objectContaining({ upsellExperienceId: expId, basePrice: 100, passengers: 2, selectedTime: "21:00", addonsTotal: 40 }),
+    ]);
+    /* An experience that asks for a day, without one, is refused. */
+    await expect(as.query(internal.portalBooking.picks, { trip: tripOf({ picks: [{ kind: "experience", id: expId, people: 2 }] }) })).rejects.toThrow(/Escolha o dia/);
   });
 
   test("without a session, or as a stranger, nothing is booked", async () => {
@@ -161,7 +225,7 @@ describe("booking for a guest", () => {
     const { orgId } = await partner("Hotel A");
     const car = await sedan();
     const as = await signedIn(orgId, "ana@hotel-a.test");
-    const price = await quoted(as, { distance: 20, date: inDays(5), passengers: 2, bags: 2, isAirportPickup: false });
+    const price = await quoted(as);
     const { token } = await as.mutation(internal.portalBooking.save, trip(car, price));
     const info = await t.query(api.portalBooking.payInfo, { token });
     expect(info).toMatchObject({ partner: "Hotel A", total: price, state: "waiting", guest: "John Smith" });
@@ -177,7 +241,7 @@ describe("booking for a guest", () => {
     const car = await sedan();
     const asA = await signedIn(a.orgId, "ana@hotel-a.test");
     const asB = await signedIn(b.orgId, "rui@hotel-b.test");
-    await asA.mutation(internal.portalBooking.save, trip(car, await quoted(asA, { distance: 20, date: inDays(5), passengers: 2, bags: 2, isAirportPickup: false })));
+    await asA.mutation(internal.portalBooking.save, trip(car, await quoted(asA)));
     expect(await asA.query(api.portalBooking.recent, {})).toHaveLength(1);
     expect(await asB.query(api.portalBooking.recent, {})).toHaveLength(0);
   });

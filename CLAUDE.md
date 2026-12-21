@@ -640,7 +640,12 @@ imagem de topo, o SEO e os dados da empresa; o titular convida colegas.
   (`precoDeParceiro`), com uma linha em `portalBookings` e um token: o
   hóspede paga em `/pagar/<token>` no portal, e cada «Pagar» abre uma
   sessão nova do Stripe (a de 24 h expirava num link enviado de véspera).
-  O webhook do Stripe marca-a paga como qualquer outra.
+  O webhook do Stripe marca-a paga como qualquer outra. Tem o que o
+  checkout tem (paragem a meio, voos nas duas pernas, bagagem, cadeiras,
+  pranchas, animais, as opções e as experiências perto do destino), e o
+  total é o do checkout: `quote` e `save` somam as mesmas linhas. Só
+  aparecem os tours com horário ativo, porque sem ele não há hora para
+  escolher. Ficaram de fora os eventos, a gorjeta, o cupão e os termos.
 - **Tempo no cabeçalho** (`portalWeather.ts`): previsão do MET Norway
   (gratuita, pede User-Agent e crédito no ecrã) para a localidade do
   parceiro, Lisboa sem ela; guardada 30 min em `weatherCache`.

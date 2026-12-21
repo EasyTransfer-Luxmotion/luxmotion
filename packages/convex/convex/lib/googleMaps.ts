@@ -91,13 +91,16 @@ export async function placeDetails(placeId: string, session?: string): Promise<P
 }
 
 /* The road between two places, by car: km and minutes. */
-export async function drivingRoute(from: Place, to: Place): Promise<{ km: number; minutes: number }> {
+export async function drivingRoute(from: Place, to: Place, via?: Place): Promise<{ km: number; minutes: number }> {
   const body = await google("https://routes.googleapis.com/directions/v2:computeRoutes", {
     method: "POST",
     fieldMask: "routes.distanceMeters,routes.duration",
     body: JSON.stringify({
       origin: { placeId: from.placeId },
       destination: { placeId: to.placeId },
+      /* A stop on the way: the car drives through it, and the trip is
+         priced with that road, as the checkout measures it. */
+      ...(via ? { intermediates: [{ placeId: via.placeId }] } : {}),
       travelMode: "DRIVE",
       languageCode: "pt-PT",
     }),
