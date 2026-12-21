@@ -13,7 +13,7 @@ import { notificar } from "./lib/notificar";
 import { inboundAddress } from "./conversations";
 import { RESEND_DEFAULT_FROM, sendEmail } from "./lib/resend";
 import { bookingCard, DEFAULT_SETTINGS, emitEvent, readSettings } from "./lib/automations/engine";
-import { BOOKING_VARIABLES, EVENT_GROUPS, eventDef, EVENTS, FORM_LABELS, isBookingEvent, PERSON_VARIABLES, READS_AS_CUSTOMER, recipientLabel, SERVICE_LABELS } from "./lib/automations/events";
+import { ALL_BOOKING_VARIABLES, ALL_PERSON_VARIABLES, EVENT_GROUPS, eventDef, EVENTS, FORM_LABELS, isBookingEvent, READS_AS_CUSTOMER, recipientLabel, SERVICE_LABELS } from "./lib/automations/events";
 import { countsOf, onRunChange } from "./lib/automations/counts";
 import { lisbonClock, lisbonToEpoch } from "./lib/automations/format";
 import { checkTemplate, emptyRequired, fill, missingFor, pickText, plainForEmail, sampleValues } from "./lib/automations/render";
@@ -127,6 +127,10 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
       if (leg.status !== "cancelled") return { ok: false, status: "cancelled", reason: "A reserva já não está cancelada." };
     } else if (run.event === "checkout.abandoned") {
       if (outbound.paymentStatus === "completed") return { ok: false, status: "cancelled", reason: "O cliente acabou por pagar." };
+    } else if (run.event === "booking.awaitingPayment") {
+      if (outbound.paymentStatus === "completed") return { ok: false, status: "cancelled", reason: "O hóspede já pagou." };
+      if (outbound.status === "cancelled") return { ok: false, status: "cancelled", reason: "A reserva foi cancelada." };
+      if (a.timing.direction === "before" && b.when !== run.anchorStamp) return { ok: false, status: "cancelled", reason: "A hora da recolha mudou." };
     } else if (!isPaid(leg)) {
       return { ok: false, status: "cancelled", reason: leg.status === "cancelled" ? "A reserva foi cancelada." : "A reserva já não está paga." };
     }
@@ -152,6 +156,7 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
     if (!p) return { ok: false, status: "cancelled", reason: "O registo já não existe." };
     if (run.event === "application.approved" && p.status !== "approved") return { ok: false, status: "cancelled", reason: "A candidatura já não está aprovada." };
     if (run.event === "application.rejected" && p.status !== "rejected") return { ok: false, status: "cancelled", reason: "A candidatura já não está recusada." };
+    if (run.event === "payout.paid" && p.status !== "paid") return { ok: false, status: "cancelled", reason: "O pagamento já não está marcado como pago." };
     /* A follow-up for a card still waiting: it went on (or back) since. */
     if (run.event === "card.stageEntered" && p.status !== run.anchorStamp?.split("@")[0]) {
       return { ok: false, status: "cancelled", reason: "O cartão já mudou de etapa." };
@@ -361,7 +366,7 @@ export const catalog = query({
         .filter((f) => eChaveFunil(f.chave))
         .map((f) => ({ key: f.chave, label: FUNIS[f.chave as ChaveFunil].titulo, stages: f.etapas.map((e) => ({ id: e.id, label: e.nome })) })),
       languages: LANGUAGES,
-      variables: { booking: BOOKING_VARIABLES, person: PERSON_VARIABLES },
+      variables: { booking: ALL_BOOKING_VARIABLES, person: ALL_PERSON_VARIABLES },
       live: live(),
       testEmail: testAddresses("email").join(", ") || null,
       testWhatsapp: testAddresses("whatsapp").join(", ") || null,
@@ -485,7 +490,7 @@ async function checkAutomation(
   const t = a.timing;
   if (!Number.isInteger(t.amount) || t.amount < 0) errors.timing = "O tempo tem de ser um número inteiro, zero ou mais.";
   else if (t.amount * { minutes: 1, hours: 60, days: 1440 }[t.unit] > 60 * 24 * 90) errors.timing = "No máximo 90 dias.";
-  if (t.direction === "before" && !def.allowsBefore) errors.timing = "Só a recolha permite «antes».";
+  if (t.direction === "before" && !def.allowsBefore) errors.timing = "Só a recolha e a reserva do portal por pagar permitem «antes».";
   if (t.at && !/^([01]\d|2[0-3]):[0-5]\d$/.test(t.at)) errors.timing = "A hora tem de ser HH:MM.";
   if (a.event === "card.stageEntered" || a.event === "booking.stageEntered") {
     const key = a.event === "booking.stageEntered" ? "reservas" : a.filters.funnel;
@@ -546,6 +551,8 @@ export const save = mutation({
       ...(booking ? [] : ["source", "partnershipIds", "services", "pickupAirport", "legs"]),
       ...(a.event === "booking.pickup" ? [] : ["legs"]),
       ...(a.event === "booking.cancelled" || a.event === "checkout.abandoned" ? ["pickupAirport"] : []),
+      /* Only partner bookings wait on a guest's payment link. */
+      ...(a.event === "booking.awaitingPayment" ? ["source"] : []),
       ...(a.event === "request.received" ? [] : ["forms"]),
       ...(a.event.startsWith("application.") ? [] : ["applicationKind"]),
       ...(a.event === "card.stageEntered" ? [] : ["funnel"]),
@@ -741,7 +748,7 @@ export const preview = query({
   args: { channel: vChannel, texts: vTexts, language: vLanguage, kind: v.optional(v.union(v.literal("booking"), v.literal("person"))) },
   handler: async (ctx, a) => {
     await exigirAdmin(ctx, "automacoes", "ver");
-    const values = { ...sampleValues(PERSON_VARIABLES), ...sampleValues(a.kind === "person" ? PERSON_VARIABLES : BOOKING_VARIABLES) };
+    const values = { ...sampleValues(ALL_PERSON_VARIABLES), ...sampleValues(a.kind === "person" ? ALL_PERSON_VARIABLES : ALL_BOOKING_VARIABLES) };
     const s = await readSettings(ctx as unknown as MutationCtx);
     if (s.senderName) values.remetente = s.senderName;
     if (s.reviewUrl) values.link_avaliacao = s.reviewUrl;
@@ -767,7 +774,7 @@ export const sendTest = action({
     if (!t) throw new ConvexError("Este modelo já não existe.");
     const to = t.channel === "email" ? normalizarEmail(a.to) : normalizarTelefone(a.to);
     if (!to) throw new ConvexError(t.channel === "email" ? "Esse email não parece válido." : "Esse número não parece válido.");
-    const values = { ...sampleValues(PERSON_VARIABLES), ...sampleValues(BOOKING_VARIABLES) };
+    const values = { ...sampleValues(ALL_PERSON_VARIABLES), ...sampleValues(ALL_BOOKING_VARIABLES) };
     const text = pickText(t.texts, a.language);
     if (!text) throw new ConvexError("O modelo não tem texto.");
     const body = fill(text.body, values);

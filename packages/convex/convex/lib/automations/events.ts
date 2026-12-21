@@ -46,6 +46,26 @@ export const BOOKING_VARIABLES: VariableDef[] = [
   { key: "ponto_encontro", label: "Ponto de encontro (tour ou evento)", sample: "Hotel Avenida, Av. da Liberdade 1, Lisboa" },
   { key: "extras", label: "Extras escolhidos", sample: "Almoço (2), Fotógrafo" },
   { key: "pedido_especial", label: "Pedido especial do cliente", sample: "Aniversário de casamento" },
+  /* The partner's margin on this booking (lib/partnerCommission.ts). */
+  { key: "comissao", label: "Comissão do parceiro nesta reserva", sample: "12,50 €" },
+];
+
+/* A booking made in the partner portal, waiting for the guest: the link
+   is the whole point of the message. */
+export const AWAITING_PAYMENT_VARIABLES: VariableDef[] = [
+  ...BOOKING_VARIABLES.filter((x) => x.key !== "link_avaliacao" && x.key !== "metodo_pagamento" && x.key !== "pagamento_motorista"),
+  { key: "link_pagamento", label: "Link de pagamento do hóspede", sample: "https://partners.easytransferportugal.com/pagar/3f9a…", required: true },
+  { key: "reservado_por", label: "Quem reservou no portal", sample: "Ana Silva" },
+];
+
+/* A partner's commission payout. */
+export const PAYOUT_VARIABLES: VariableDef[] = [
+  { key: "nome", label: "Primeiro nome de quem recebe", sample: "Ana" },
+  { key: "empresa", label: "Parceiro", sample: "Hotel Avenida", required: true },
+  { key: "valor", label: "Valor pago", sample: "184,20 €", required: true },
+  { key: "referencia", label: "Referência da transferência", sample: "TRF 2026-12-21" },
+  { key: "periodo", label: "Viagens até (dia)", sample: "21 de dezembro de 2026" },
+  { key: "remetente", label: "Quem assina (Definições)", sample: "Carolina", required: true },
 ];
 
 /* Variables about a request, a partner lead or an application. */
@@ -68,6 +88,12 @@ export const PERSON_VARIABLES: VariableDef[] = [
   { key: "etapa", label: "Etapa do cartão", sample: "A Aguardar Confirmação" },
   { key: "remetente", label: "Quem assina (Definições)", sample: "Carolina", required: true },
 ];
+
+/* Every variable a template of each kind can use, for the editor's list
+   and the example values: the portal's and the payout's too. */
+const uniqueByKey = (xs: VariableDef[]) => xs.filter((x, i) => xs.findIndex((y) => y.key === x.key) === i);
+export const ALL_BOOKING_VARIABLES = uniqueByKey([...BOOKING_VARIABLES, ...AWAITING_PAYMENT_VARIABLES]);
+export const ALL_PERSON_VARIABLES = uniqueByKey([...PERSON_VARIABLES, ...PAYOUT_VARIABLES]);
 
 export const EVENT_GROUPS = ["Viagem", "Pedidos", "Parcerias", "Candidaturas", "Funis"] as const;
 export type EventGroup = (typeof EVENT_GROUPS)[number];
@@ -145,6 +171,16 @@ export const EVENTS: EventDef[] = [
     variables: BOOKING_VARIABLES,
   },
   {
+    key: "booking.awaitingPayment",
+    label: "Reserva do portal por pagar",
+    group: "Viagem",
+    help: "Uma reserva feita por um parceiro no portal, à espera de que o hóspede pague o link. Depois (logo, ou X horas depois) conta a partir de quando foi feita; antes, a partir da recolha. Se o hóspede pagar ou a reserva for cancelada, não sai.",
+    recipients: ["client", "passenger", "partner", "operation"],
+    recipientLabels: { client: "Hóspede (quem paga)", partner: "Parceiro (quem reservou)" },
+    allowsBefore: true,
+    variables: AWAITING_PAYMENT_VARIABLES,
+  },
+  {
     key: "request.received",
     label: "Pedido recebido",
     group: "Pedidos",
@@ -163,6 +199,16 @@ export const EVENTS: EventDef[] = [
     recipientLabels: { client: "Quem pediu (o hotel)" },
     allowsBefore: false,
     variables: PERSON_VARIABLES,
+  },
+  {
+    key: "payout.paid",
+    label: "Comissão paga",
+    group: "Parcerias",
+    help: "Quando a equipa marca como pago um pedido de pagamento da comissão de um parceiro.",
+    recipients: ["partner", "operation"],
+    recipientLabels: { partner: "O parceiro (titulares do portal)" },
+    allowsBefore: false,
+    variables: PAYOUT_VARIABLES,
   },
   {
     key: "application.received",
@@ -248,4 +294,5 @@ export const isBookingEvent = (e: AutomationEvent) =>
   e === "booking.driverAssigned" ||
   e === "booking.stageEntered" ||
   e === "booking.cancelled" ||
-  e === "checkout.abandoned";
+  e === "checkout.abandoned" ||
+  e === "booking.awaitingPayment";

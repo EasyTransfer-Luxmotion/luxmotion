@@ -37,6 +37,10 @@ export const vEvent = v.union(
   v.literal("application.rejected"),
   v.literal("card.stageEntered"),
   v.literal("booking.stageEntered"),
+  /* A booking made in the partner portal, waiting for the guest to pay
+     the link; and a partner's commission paid out. */
+  v.literal("booking.awaitingPayment"),
+  v.literal("payout.paid"),
 );
 export type AutomationEvent = Infer<typeof vEvent>;
 
@@ -59,7 +63,7 @@ export const vAudience = v.union(v.literal("external"), v.literal("internal"));
 export const vTiming = v.object({
   amount: v.number(),
   unit: v.union(v.literal("minutes"), v.literal("hours"), v.literal("days")),
-  /* «before» only for the pickup event. */
+  /* «before» only for the events counted from the pickup. */
   direction: v.union(v.literal("after"), v.literal("before")),
   /* Lisbon wall-clock "HH:mm", for whole days: «1 day before, at 18:00». */
   at: v.optional(v.string()),
@@ -120,5 +124,7 @@ export const vSubjectTable = v.union(
   v.literal("partnerApplications"),
   /* card.stageEntered: a funnel card. */
   v.literal("negocios"),
+  /* payout.paid: a partner's commission payout. */
+  v.literal("partnerPayouts"),
 );
 export type SubjectTable = Infer<typeof vSubjectTable>;

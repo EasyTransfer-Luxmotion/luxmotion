@@ -655,9 +655,32 @@ imagem de topo, o SEO e os dados da empresa; o titular convida colegas.
   `portalBookings`), e canceladas só as que chegaram a ser pagas ou eram do
   portal: um checkout abandonado no site não é uma reserva. A pesquisa usa o
   `search_orders` filtrado por `partnershipId`, nunca as encomendas todas.
+- **O link de pagamento sai sozinho** (desde 2026-12-21): uma reserva do
+  portal que passa a `pending` emite `booking.awaitingPayment` («Reserva do
+  portal por pagar»), com `{link_pagamento}` (precisa de
+  `PARTNERS_BASE_URL`). Automações de partida, desligadas: o link ao
+  hóspede (email e WhatsApp), o lembrete ao hóspede 24 h antes e o aviso ao
+  parceiro 24 h antes. Pagar ou cancelar cancela o que estava em fila. Se a
+  automação estiver ligada, o ecrã do portal diz que o link já foi.
+- **«Parceiro»** nas automações é quem fez a reserva no portal, senão o
+  `contactEmail` da página, senão os titulares. O aviso de reserva paga leva
+  `{comissao}`; `payout.paid` («Comissão paga», sujeito `partnerPayouts`)
+  sai quando a equipa marca o pagamento, para os titulares.
+- **Pedir alteração ou cancelamento** (`portal.requestChange`,
+  `portalRequests`): vai para o sino e para o cartão da reserva, e a
+  operação responde; nada muda sozinho. Uma reserva do portal ainda por
+  pagar cancela-se logo (`portal.cancelUnpaid`).
+- **Termos na página de pagamento**: `payStart` com `acceptTerms` grava
+  `termsAcceptedAt` no `portalBookings`. O argumento é opcional só pelas
+  páginas já publicadas antes da caixa.
+- **Reservas por origem** (Página e links): namespace `["partnerSource",
+  página, link | qr | portal]`, chave = criação, só as pagas, uma por
+  reserva. O QR leva `?utm_source=qr&utm_medium=partner`, que o site guarda
+  no `adSource`; o link que se copia fica limpo.
 - Num ambiente novo: `PARTNERS_BASE_URL` e `orderFacts:backfill` (enche o
-  `partnerTrip` e o `partnerLeg`; o `promover.sh` corre-o e avança também o
-  portal quando o repositório tem `origin`).
+  `partnerTrip`, o `partnerLeg` e o `partnerSource`; o `promover.sh` corre-o
+  e avança também o portal quando o repositório tem `origin`), e
+  `automations:seedDefaults` para as automações do portal.
 
 **Atribuição.** Três coisas distintas, três campos distintos, nunca misturar:
 `partnershipName` (parceiro, relação comercial), `adSource` (origem observada

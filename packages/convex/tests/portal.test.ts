@@ -222,6 +222,86 @@ describe("the bookings list filters on the server", () => {
   });
 });
 
+/* Booked in the portal for a guest, waiting for the guest to pay. */
+async function portalUnpaid(a: { orgId: Id<"organizacoes">; pageId: Id<"partnerships"> }, token = "c".repeat(32)) {
+  return write(async (db) => {
+    const id = await db.insert("orders", {
+      orderNumber: `ET${Math.floor(Math.random() * 1e6)}`, status: "draft", departure: { location: "Lisboa" }, arrival: { location: "Sintra" },
+      departureDate: `${dayOffset(5)} 09:00`, passengers: 1, isRoundTrip: false, totalAmount: 80, customerName: "Hóspede Portal",
+      partnershipId: a.pageId, partnershipName: "x", precoDeParceiro: true, createdAt: Date.now(), updatedAt: Date.now(),
+    } as never);
+    const user = (await db.query("partnerUsers").first())!;
+    await db.insert("portalBookings", { orderId: id, organizacaoId: a.orgId, partnershipId: a.pageId, userId: user._id, userName: "Ana", token, createdAt: Date.now() });
+    await db.patch(id, { status: "pending", paymentStatus: "pending" });
+    return id;
+  });
+}
+
+describe("asking for a change or a cancellation", () => {
+  test("goes to the bell and the booking's card, once a minute, and only for its own bookings", async () => {
+    const a = await partner("Hotel A");
+    const b = await partner("Hotel B");
+    const as = await signedIn(a.orgId, "ana@hotel-a.test");
+    const paid = await booking(a.pageId, dayOffset(2), "paid");
+    const theirs = await booking(b.pageId, dayOffset(2), "paid");
+    const cardId = await t.run(async (ctx) => {
+      const funilId = await ctx.db.insert("funis", { chave: "reservas", etapas: [{ id: "nova", nome: "Nova", cor: "#000", tipo: "aberta" }], criadoEm: 0, atualizadoEm: 0 });
+      return ctx.db.insert("negocios", { funilId, etapaId: "nova", ordem: 0, titulo: "Reserva", pessoa: { nome: "x" }, origem: "orders", origemId: paid, criadoEm: 0, movidoEm: 0, atualizadoEm: 0 });
+    });
+    await expect(as.mutation(api.portal.requestChange, { id: paid, kind: "change", message: "" })).rejects.toThrow("Diga o que quer mudar");
+    await as.mutation(api.portal.requestChange, { id: paid, kind: "change", message: "A hora passa para as 11:00" });
+    await expect(as.mutation(api.portal.requestChange, { id: paid, kind: "cancel", message: "" })).rejects.toThrow("Espere um minuto");
+    await expect(as.mutation(api.portal.requestChange, { id: theirs, kind: "cancel", message: "" })).rejects.toThrow("não é da sua página");
+    const bell = await t.run((ctx) => ctx.db.query("notificacoes").collect());
+    expect(bell.map((n) => n.titulo)).toEqual([expect.stringMatching(/^Hotel A pede uma alteração da reserva LT\d+$/)]);
+    const notes = await t.run((ctx) => ctx.db.query("negocioAtividades").filter((q) => q.eq(q.field("negocioId"), cardId)).collect());
+    expect(notes.map((n) => n.texto)).toEqual(["Pedido de alteração pelo parceiro:\nA hora passa para as 11:00"]);
+    const sheet = await as.query(api.portal.trip, { id: paid });
+    expect(sheet?.requests).toMatchObject([{ kind: "change", message: "A hora passa para as 11:00", done: false }]);
+    expect(sheet?.canCancel).toBe(false);
+    expect(sheet?.canRequest).toBe(true);
+  });
+
+  test("an unpaid portal booking is cancelled at once; a paid one only asked for", async () => {
+    const a = await partner("Hotel A");
+    const as = await signedIn(a.orgId, "ana@hotel-a.test");
+    const unpaid = await portalUnpaid(a);
+    const paid = await booking(a.pageId, dayOffset(2), "paid");
+    expect((await as.query(api.portal.trip, { id: unpaid }))?.canCancel).toBe(true);
+    await expect(as.mutation(api.portal.cancelUnpaid, { id: paid })).rejects.toThrow("Só se cancelam aqui as reservas feitas no portal");
+    await as.mutation(api.portal.cancelUnpaid, { id: unpaid });
+    const after = await as.query(api.portal.trip, { id: unpaid });
+    expect(after?.status).toBe("Cancelada");
+    expect(after?.canCancel).toBe(false);
+    expect(after?.requests).toMatchObject([{ kind: "cancel", done: true }]);
+    /* The guest's link says so. */
+    expect((await t.query(api.portalBooking.payInfo, { token: "c".repeat(32) }))?.state).toBe("cancelled");
+  });
+});
+
+describe("the guest's payment page", () => {
+  test("refuses to pay with the terms unticked", async () => {
+    const a = await partner("Hotel A");
+    await signedIn(a.orgId, "ana@hotel-a.test");
+    await portalUnpaid(a);
+    await expect(t.action(api.portalBooking.payStart, { token: "c".repeat(32), origin: "http://localhost:3020", acceptTerms: false })).rejects.toThrow("aceite os termos");
+  });
+});
+
+describe("bookings by source", () => {
+  test("links, the QR code and the portal, paid ones only", async () => {
+    const a = await partner("Hotel A");
+    const as = await signedIn(a.orgId, "ana@hotel-a.test");
+    await booking(a.pageId, dayOffset(2), "paid");
+    await booking(a.pageId, dayOffset(2), "paid", { adSource: { utmSource: "qr" } });
+    await booking(a.pageId, dayOffset(2), "pending", { adSource: { utmSource: "qr" } });
+    const viaPortal = await portalUnpaid(a);
+    expect((await as.query(api.portal.sources, {}))?.map((x) => [x.source, x.all])).toEqual([["link", 1], ["qr", 1], ["portal", 0]]);
+    await write((db) => db.patch(viaPortal, { status: "paid", paymentStatus: "completed" }));
+    expect((await as.query(api.portal.sources, {}))?.map((x) => [x.source, x.last30, x.all])).toEqual([["link", 1, 1], ["qr", 1, 1], ["portal", 1, 1]]);
+  });
+});
+
 describe("the team list", () => {
   test("filters, resends an invitation and changes a role, never one's own", async () => {
     const a = await partner("Hotel A");

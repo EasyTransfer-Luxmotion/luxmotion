@@ -1,3 +1,4 @@
+import { emitEvent } from "./lib/automations/engine";
 import { ConvexError, v } from "convex/values";
 import { query, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
@@ -348,6 +349,8 @@ export const markPayoutPaid = mutation({
     await ctx.db.patch(payoutId, { status: "paid", paidAt: Date.now(), paidBy: by, reference: reference.trim() || undefined });
     const org = (await ctx.db.get(x.organizacaoId))!;
     await recordPartnerEvent(ctx, org, "comissao", [{ field: "payout", label: "Pedido de pagamento", before: "Pedido", after: `Pago (${x.amount.toFixed(2).replace(".", ",")} €)` }]);
+    /* The partner hears it was paid (Automações → «Comissão paga»). */
+    await emitEvent(ctx, "payout.paid", { table: "partnerPayouts", id: payoutId });
   },
 });
 

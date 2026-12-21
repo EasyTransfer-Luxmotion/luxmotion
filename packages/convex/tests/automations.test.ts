@@ -831,3 +831,130 @@ describe("what the audit found", () => {
     expect(done.reason).toContain("Não chegou a +351922222222");
   });
 });
+
+describe("a booking made in the partner portal", () => {
+  /* A hotel with a page, the colleague who books in the portal, and a
+     booking for a guest that starts as a draft and turns pending once the
+     portal files it, as portalBooking.save does. */
+  async function portalBooking(o: OrderInput = {}) {
+    vi.stubEnv("PARTNERS_BASE_URL", "https://partners.example.test");
+    return await write(async (db) => {
+      const now = Date.now();
+      const pageId = await db.insert("partnerships", { name: "Hotel Avenida", slug: "hotel-avenida", theme: {}, status: "active", priceMarkupPercent: 15 } as never);
+      const orgId = await db.insert("organizacoes", {
+        nome: "Hotel Avenida",
+        nomeNormalizado: "hotel avenida",
+        etiquetas: [],
+        carteira: { estado: "ativa", partnershipId: pageId, commissionFrom: "2020-01-01" },
+        estadoCarteira: "ativa",
+        criadoEm: now,
+        atualizadoEm: now,
+      } as never);
+      const userId = await db.insert("partnerUsers", { organizacaoId: orgId, email: "rececao@hotel.example", name: "Ana Silva", role: "member", status: "active", invitedBy: "Equipa", invitedAt: now });
+      const id = await db.insert("orders", {
+        orderNumber: "ET200",
+        status: "draft",
+        paymentStatus: "pending",
+        paymentMethod: "ccard",
+        departure: { location: "Hotel Avenida, Lisboa" },
+        arrival: { location: "Lisbon Airport" },
+        departureDate: `${lisbonDay(3)} 10:00`,
+        passengers: 2,
+        isRoundTrip: false,
+        totalAmount: 115,
+        vehicleName: "Business Class Van",
+        customerName: "Marta Gomes",
+        customerEmail: "marta@example.com",
+        customerPhone: "+351912345678",
+        language: "pt",
+        partnershipId: pageId,
+        partnershipName: "Hotel Avenida",
+        precoDeParceiro: true,
+        pricingSnapshot: { model: "bands", distance: 20, car: 115, legs: [{ base: 100, airport: 1, night: 1, surge: 1, channel: 1.15, price: 115 }] },
+        createdAt: 0,
+        updatedAt: 0,
+        ...o,
+      } as never);
+      await db.insert("portalBookings", { orderId: id, organizacaoId: orgId, partnershipId: pageId, userId, userName: "Ana Silva", token: "a".repeat(32), createdAt: now });
+      await db.patch(id, { status: "pending" });
+      return { id, orgId, pageId };
+    });
+  }
+
+  test("the guest gets the link now, and a reminder and the hotel a warning the day before", async () => {
+    await turnOn("portalPayLink", "portalPayReminder", "partnerUnpaid");
+    const { id } = await portalBooking();
+    const runs = await runsOf(id);
+    expect(runs).toHaveLength(3);
+    const link = runs.find((r) => r.anchorStamp === "booking.awaitingPayment")!;
+    await deliver(link._id);
+    const done = (await run(link._id))!;
+    expect(done.status).toBe("sent");
+    expect(done.to).toBe("marta@example.com");
+    expect(done.language).toBe("pt");
+    expect(done.subject).toBe("Hotel Avenida reservou o seu transfer: falta só pagar");
+    expect(done.text).toContain(`https://partners.example.test/pagar/${"a".repeat(32)}`);
+
+    const before = runs.filter((r) => r.anchorStamp === `${lisbonDay(3)} 10:00`);
+    expect(before).toHaveLength(2);
+    for (const r of before) expect(lisbonClock(r.dueAt)).toBe(`${lisbonDay(2)} 10:00`);
+    const warning = before.find((r) => r.recipient === "partner")!;
+    await deliver(warning._id);
+    const w = (await run(warning._id))!;
+    /* Whoever booked it in the portal, not the page's empty contact email. */
+    expect(w.to).toBe("rececao@hotel.example");
+    expect(w.text).toContain("A reserva ET200 que fez no portal para Marta Gomes");
+  });
+
+  test("paying cancels what was still waiting, and so does cancelling", async () => {
+    await turnOn("portalPayReminder");
+    const paid = await portalBooking();
+    await pay(paid.id);
+    expect((await runsOf(paid.id)).filter((r) => r.event === "booking.awaitingPayment").map((r) => [r.status, r.reason])).toEqual([["cancelled", "O hóspede pagou."]]);
+
+    const dropped = await portalBooking({ orderNumber: "ET201" } as OrderInput);
+    await write((db) => db.patch(dropped.id, { status: "cancelled" }));
+    expect((await runsOf(dropped.id)).map((r) => r.status)).toEqual(["cancelled"]);
+  });
+
+  test("a booking from the hotel's page does not wait on a link", async () => {
+    await turnOn("portalPayLink");
+    const id = await booking({ status: "draft", partnershipId: undefined } as OrderInput);
+    await write((db) => db.patch(id, { status: "pending" }));
+    expect(await runsOf(id)).toHaveLength(0);
+  });
+
+  test("the hotel hears of a paid booking with its commission", async () => {
+    await turnOn("partnerNotice");
+    const { id } = await portalBooking();
+    await pay(id);
+    const [r] = (await runsOf(id)).filter((x) => x.event === "booking.paid");
+    await deliver(r!._id);
+    const done = (await run(r!._id))!;
+    expect(done.to).toBe("rececao@hotel.example");
+    expect(done.text).toContain("A vossa comissão: 15 €");
+  });
+
+  test("a commission marked paid tells the partner's owners", async () => {
+    await turnOn("partnerPayoutPaid");
+    const { orgId, pageId } = await portalBooking();
+    const payoutId = await write(async (db) => {
+      const now = Date.now();
+      await db.insert("partnerUsers", { organizacaoId: orgId, email: "dono@hotel.example", name: "Rui Costa", role: "owner", status: "active", invitedBy: "Equipa", invitedAt: now });
+      return db.insert("partnerPayouts", { organizacaoId: orgId, partnershipId: pageId, amount: 184.2, status: "requested", periodUntil: "2026-12-21", invoiceMode: "selfBilling", holder: "Hotel Avenida", iban: "PT50000000000000000000000", requestedAt: now, requestedBy: "Rui Costa" });
+    });
+    await asAdmin().mutation(api.partners.markPayoutPaid, { payoutId, reference: "TRF 123" });
+    const runs = await t.run((ctx) =>
+      ctx.db
+        .query("automationRuns")
+        .withIndex("by_subject", (q) => q.eq("subjectTable", "partnerPayouts").eq("subjectId", payoutId))
+        .collect(),
+    );
+    expect(runs).toHaveLength(1);
+    await deliver(runs[0]!._id);
+    const done = (await run(runs[0]!._id))!;
+    expect(done.to).toBe("dono@hotel.example");
+    expect(done.subject).toContain("Pagámos a vossa comissão: 184,20");
+    expect(done.text).toContain("Referência: TRF 123");
+  });
+});

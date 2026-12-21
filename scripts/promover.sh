@@ -8,7 +8,9 @@
 #   2. tipos e testes do Convex;
 #   3. publica o Convex do ambiente (deploy key em ~/.config/luxmotion/);
 #   4. acerta os funis (funis:criarFunisIniciais: chaves que mudaram e funis
-#      novos), dá um parceiro a cada página (partners:attachPages), corre a
+#      novos), acrescenta as automações de partida que faltam, desligadas
+#      (automations:seedDefaults), dá um parceiro a cada página
+#      (partners:attachPages), corre a
 #      migração dos agregados (orderFacts:backfill) e espera que acabe,
 #      a dos carros para as tarifas (veiculos:migrarParaTarifas) e a dos
 #      veículos com tamanhos (frota:migrar) e a do valor dos orçamentos
@@ -117,6 +119,18 @@ convex run funis:criarFunisIniciais | node -e '
     const partes = [...r.renomeados, ...r.criados.map((c) => "criado " + c)];
     if (r.cartoesAntigosApagados) partes.push(r.cartoesAntigosApagados + " cartões de funis antigos apagados");
     console.log("  " + (partes.length ? partes.join("; ") : "nada por acertar"));
+  });'
+
+# Os modelos e as automações de partida que ainda faltam (as do portal, de
+# 2026-12-21), sempre desligadas: ligá-las é escolha da equipa em Automações.
+# Idempotente.
+passo "Automações de partida (automations:seedDefaults)"
+convex run automations:seedDefaults '{}' | node -e '
+  let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+    const r = JSON.parse(s.slice(s.indexOf("{")));
+    console.log("  " + (r.templatesCreated + r.automationsCreated
+      ? r.templatesCreated + " modelos e " + r.automationsCreated + " automações novas, desligadas"
+      : "nada de novo"));
   });'
 
 # Cada página de parceiro tem um parceiro (2026-12-16): as antigas ganham a

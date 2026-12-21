@@ -822,13 +822,27 @@ function returnBase(origin: string): string {
   throw new ConvexError("O pagamento não está disponível de momento. Fale com quem lhe enviou o link.");
 }
 
+/* When the guest ticked the terms, kept with the booking. */
+export const recordTerms = internalMutation({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const found = await byToken(ctx, token);
+    if (found && !found.b.termsAcceptedAt) await ctx.db.patch(found.b._id, { termsAcceptedAt: Date.now() });
+  },
+});
+
 export const payStart = action({
-  args: { token: v.string(), origin: v.string() },
-  handler: async (ctx, { token, origin }): Promise<{ url: string }> => {
+  /* `acceptTerms` is optional only for the payment pages already out
+     there, published before the box: they call without it. The page asks
+     for it before this is called. */
+  args: { token: v.string(), origin: v.string(), acceptTerms: v.optional(v.boolean()) },
+  handler: async (ctx, { token, origin, acceptTerms }): Promise<{ url: string }> => {
     const t = await ctx.runQuery(internal.portalBooking.payTarget, { token });
     if (!t) throw new ConvexError("Este link de pagamento não existe.");
     if (t.state === "paid") throw new ConvexError("Esta reserva já está paga. Obrigado!");
     if (t.state === "cancelled") throw new ConvexError("Esta reserva foi cancelada.");
+    if (acceptTerms === false) throw new ConvexError("Para pagar, aceite os termos e condições.");
+    if (acceptTerms) await ctx.runMutation(internal.portalBooking.recordTerms, { token });
     const base = returnBase(origin);
     const session = await ctx.runAction(internal.stripe.createCheckoutSession, {
       kind: "transfer",

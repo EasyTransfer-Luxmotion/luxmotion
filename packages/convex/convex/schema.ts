@@ -2331,10 +2331,29 @@ export default defineSchema({
     userName: v.string(),
     token: v.string(),
     createdAt: v.number(),
+    /* The guest ticked the terms on the payment page before paying. */
+    termsAcceptedAt: v.optional(v.number()),
   })
     .index("by_token", ["token"])
     .index("by_order", ["orderId"])
     .index("by_organizacao", ["organizacaoId", "createdAt"]),
+
+  /* A partner asking, from a booking in the portal, for a change or a
+     cancellation. The operation answers it: nothing on the booking changes
+     by itself (only an unpaid portal booking is cancelled at once). */
+  portalRequests: defineTable({
+    /* The outbound leg. */
+    orderId: v.id("orders"),
+    organizacaoId: v.id("organizacoes"),
+    partnershipId: v.id("partnerships"),
+    kind: v.union(v.literal("change"), v.literal("cancel")),
+    message: v.string(),
+    userId: v.id("partnerUsers"),
+    userName: v.string(),
+    createdAt: v.number(),
+    /* Cancelled in the portal before the guest paid: done, not asked. */
+    done: v.optional(v.boolean()),
+  }).index("by_order", ["orderId", "createdAt"]),
 
   /* The portal's weather (portalWeather.ts): where a place is, and its
      forecast from MET Norway, kept 30 minutes so the portal's pages don't

@@ -180,7 +180,8 @@ async function tripRows(ctx: QueryCtx, page: Doc<"partnerships">, ids: string[])
       vehicle: o.vehicleName ?? null,
       status: STATUS[o.status] ?? o.status,
       amount: cents(chargedAmount(o)),
-      commission: await commissionOf(ctx, o, outbound, isReturn),
+      /* A cancelled trip earns nothing: the wallet already leaves it out. */
+      commission: o.status === "cancelled" ? 0 : await commissionOf(ctx, o, outbound, isReturn),
     });
   }
   return rows;
@@ -331,8 +332,17 @@ export const trip = query({
       .query("portalBookings")
       .withIndex("by_order", (q) => q.eq("orderId", outbound._id))
       .first();
+    const requests = await ctx.db
+      .query("portalRequests")
+      .withIndex("by_order", (q) => q.eq("orderId", outbound._id))
+      .order("desc")
+      .take(10);
     return {
       ...row,
+      requests: requests.map((r) => ({ kind: r.kind, message: r.message, by: r.userName, at: r.createdAt, done: r.done ?? false })),
+      /* An unpaid portal booking is the partner's to drop: no money moved. */
+      canCancel: Boolean(portal) && outbound.status === "pending" && outbound.paymentStatus !== "completed",
+      canRequest: outbound.status !== "cancelled" && outbound.status !== "completed" && outbound.status !== "draft",
       flight: o.flightNumber ?? null,
       notes: o.driverNotes ?? null,
       driver: o.motorista?.trim() || null,
@@ -594,7 +604,137 @@ export const requestPayout = mutation({
   },
 });
 
+/* How the guest gets the payment link by itself (Automações → «Reserva do
+   portal por pagar», sent at once): the portal says so after booking, and
+   offers the buttons only as a second way. */
+export const payLinkDelivery = query({
+  args: {},
+  handler: async (ctx) => {
+    await requirePartner(ctx);
+    const rules = await ctx.db
+      .query("automations")
+      .withIndex("by_event_active", (q) => q.eq("event", "booking.awaitingPayment").eq("active", true))
+      .collect();
+    const now = rules.filter((a) => (a.recipient === "client" || a.recipient === "passenger") && a.timing.direction === "after");
+    return { email: now.some((a) => a.channel === "email"), whatsapp: now.some((a) => a.channel === "whatsapp") };
+  },
+});
+
+/* ─── Pedidos de alteração e cancelamento ─────────────────────────── */
+
+/* The booking's outbound leg, if it is this partner's. */
+async function ownTrip(ctx: QueryCtx, page: Doc<"partnerships">, id: string) {
+  const oid = ctx.db.normalizeId("orders", id);
+  const o = oid ? await ctx.db.get(oid) : null;
+  if (!o) throw new ConvexError("Esta reserva já não existe.");
+  const { outbound } = await legOf(ctx, o);
+  if (outbound.partnershipId !== page._id) throw new ConvexError("Esta reserva não é da sua página.");
+  return outbound;
+}
+
+export const requestChange = mutation({
+  args: { id: v.string(), kind: v.union(v.literal("change"), v.literal("cancel")), message: v.string() },
+  handler: async (ctx, { id, kind, message }) => {
+    const p = await requirePartner(ctx);
+    if (!p.page) throw new ConvexError("O seu acesso não tem página de reservas.");
+    const o = await ownTrip(ctx, p.page, id);
+    if (o.status === "cancelled") throw new ConvexError("Esta reserva já está cancelada.");
+    if (o.status === "completed") throw new ConvexError("Esta viagem já foi feita.");
+    const text = message.trim().slice(0, 1000);
+    if (kind === "change" && text.length < 5) throw new ConvexError("Diga o que quer mudar: a hora, a morada, as pessoas…");
+    const last = await ctx.db
+      .query("portalRequests")
+      .withIndex("by_order", (q) => q.eq("orderId", o._id))
+      .order("desc")
+      .first();
+    /* A double click sent the same request twice to the operation. */
+    if (last && Date.now() - last.createdAt < 60_000) throw new ConvexError("Acabou de enviar um pedido para esta reserva. Espere um minuto.");
+    const now = Date.now();
+    const rid = await ctx.db.insert("portalRequests", {
+      orderId: o._id,
+      organizacaoId: p.org._id,
+      partnershipId: p.page._id,
+      kind,
+      message: text,
+      userId: p.user._id,
+      userName: p.user.name,
+      createdAt: now,
+    });
+    const what = kind === "cancel" ? "o cancelamento" : "uma alteração";
+    await notificar(ctx, {
+      chave: `portalRequest:${rid}`,
+      tipo: "reserva",
+      titulo: `${p.org.nome} pede ${what} da reserva ${o.orderNumber ?? ""}`.trim(),
+      detalhe: [p.user.name, text].filter(Boolean).join(" · ").slice(0, 200),
+      href: o.orderNumber ? `/orders/${encodeURIComponent(o.orderNumber)}` : "/orders",
+    });
+    /* On the booking's card too, where the operation works it. */
+    const card = await ctx.db
+      .query("negocios")
+      .withIndex("by_origem", (q) => q.eq("origem", "orders").eq("origemId", o._id))
+      .first();
+    if (card) {
+      await ctx.db.insert("negocioAtividades", {
+        negocioId: card._id,
+        tipo: "nota",
+        por: `${p.user.name} · Portal`,
+        texto: `Pedido de ${kind === "cancel" ? "cancelamento" : "alteração"} pelo parceiro${text ? `:\n${text}` : "."}`,
+        em: now,
+      });
+    }
+  },
+});
+
+/* A booking made in the portal that the guest has not paid: the partner
+   drops it (the guest changed plans) and the reminders stop. */
+export const cancelUnpaid = mutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    const p = await requirePartner(ctx);
+    if (!p.page) throw new ConvexError("O seu acesso não tem página de reservas.");
+    const o = await ownTrip(ctx, p.page, id);
+    const made = await ctx.db
+      .query("portalBookings")
+      .withIndex("by_order", (q) => q.eq("orderId", o._id))
+      .first();
+    if (!made) throw new ConvexError("Só se cancelam aqui as reservas feitas no portal. Para esta, peça o cancelamento.");
+    if (o.paymentStatus === "completed") throw new ConvexError("O hóspede já pagou: peça o cancelamento à EasyTransfer.");
+    if (o.status !== "pending") throw new ConvexError("Esta reserva já não está à espera de pagamento.");
+    for (const leg of [o, o.relatedOrderId ? await ctx.db.get(o.relatedOrderId) : null]) {
+      if (leg && leg.status !== "cancelled") await ctx.db.patch(leg._id, { status: "cancelled" });
+    }
+    await ctx.db.insert("portalRequests", {
+      orderId: o._id,
+      organizacaoId: p.org._id,
+      partnershipId: p.page._id,
+      kind: "cancel",
+      message: "Cancelada no portal antes de o hóspede pagar.",
+      userId: p.user._id,
+      userName: p.user.name,
+      createdAt: Date.now(),
+      done: true,
+    });
+  },
+});
+
 /* ─── Página e links ───────────────────────────────────────────────── */
+
+/* Paid bookings by where they came from: the page's links, its QR code,
+   or the portal. The last 30 days and since the start. */
+export const sources = query({
+  args: {},
+  handler: async (ctx) => {
+    const p = await requirePartner(ctx);
+    if (!p.page) return null;
+    const keys = ["link", "qr", "portal"] as const;
+    const since = Date.now() - 30 * 86_400_000;
+    const counts = await facts.countBatch(ctx, [
+      ...keys.map((k) => ({ namespace: ["partnerSource", p.page!._id, k], bounds: { lower: { key: since, inclusive: true } } })),
+      ...keys.map((k) => ({ namespace: ["partnerSource", p.page!._id, k], bounds: {} })),
+    ]);
+    return keys.map((k, i) => ({ source: k, last30: counts[i]!, all: counts[i + keys.length]! }));
+  },
+});
 
 export const pageInfo = query({
   args: {},

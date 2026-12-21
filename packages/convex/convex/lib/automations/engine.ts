@@ -87,7 +87,7 @@ export async function emitEvent(
       if (!bookingMatches(b, a.filters)) continue;
       let anchor = now;
       let stamp: string = event;
-      if (event === "booking.pickup") {
+      if (event === "booking.pickup" || (event === "booking.awaitingPayment" && a.timing.direction === "before")) {
         const pickup = lisbonToEpoch(b.when);
         if (pickup === null) continue;
         anchor = pickup;
@@ -101,8 +101,9 @@ export async function emitEvent(
       const dueAt = fireAtOf(anchor, a.timing);
       /* Turned on after this happened: no backlog. A pickup reminder for a
          trip still ahead is not backlog. */
-      if (event !== "booking.pickup" && a.activatedAt && anchor < a.activatedAt) continue;
-      if (event === "booking.pickup" && anchor < now) continue;
+      const fromPickup = event === "booking.pickup" || stamp === b.when;
+      if (!fromPickup && a.activatedAt && anchor < a.activatedAt) continue;
+      if (fromPickup && anchor < now) continue;
       queued += await queueRun(ctx, a, {
         subject,
         orderId: b.outbound._id,
@@ -211,12 +212,26 @@ export async function onOrderChange(ctx: MutationCtx, before: Doc<"orders"> | nu
   const wasPaid = before ? isPaid(before) : false;
   const paidNow = isPaid(after);
 
+  /* Made in the partner portal for a guest: the payment link goes out
+     (portalBooking.save files the portalBookings row before the legs
+     become pending, so the booking already knows it is the portal's). */
+  if (before && before.status !== "pending" && after.status === "pending" && after.paymentStatus !== "completed") {
+    const b = await loadBooking(ctx, after._id);
+    if (b && !b.isReturn && b.portal) await emitEvent(ctx, "booking.awaitingPayment", subject);
+  }
+
   /* Paid: the booking's messages (once, on the outbound) and each leg's
-     pickup reminders. */
+     pickup reminders. The reminders to pay are not needed any more. */
   if (paidNow && !wasPaid) {
+    await cancelPending(ctx, subject, "O hóspede pagou.", (r) => r.event !== "booking.awaitingPayment");
     const b = await loadBooking(ctx, after._id);
     if (b && !b.isReturn) await emitEvent(ctx, "booking.paid", subject);
     await emitEvent(ctx, "booking.pickup", subject);
+  }
+
+  /* A portal booking cancelled before the guest paid: no more reminders. */
+  if (before && before.status !== "cancelled" && after.status === "cancelled" && before.paymentStatus !== "completed") {
+    await cancelPending(ctx, subject, "A reserva foi cancelada.");
   }
 
   /* Cancelled after being paid: what was waiting is cancelled, then the

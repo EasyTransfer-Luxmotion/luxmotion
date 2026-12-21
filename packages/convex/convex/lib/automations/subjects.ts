@@ -3,6 +3,7 @@ import type { DataModel, Doc, Id } from "../../_generated/dataModel";
 import { eAeroporto, codigoDoAeroporto } from "../aeroportos";
 import { normalizarEmail, normalizarTelefone } from "../contactos";
 import { legOf, isTour } from "../orderFacts";
+import { commissionOf } from "../partnerCommission";
 import {
   mapearContactQuote,
   mapearContactSubmission,
@@ -59,6 +60,17 @@ export type Booking = {
   /* The tour, event or experience booked in the tour checkout, when this
      order came from one: its title, meeting point and extras. */
   product: Doc<"tourBookings"> | null;
+  /* Made in the partner portal for a guest: who made it and the guest's
+     payment link (null without PARTNERS_BASE_URL, so the message that
+     needs it is skipped rather than sent without it). */
+  portal: { by: string; payLink: string | null } | null;
+  /* Where a message to the partner goes: whoever made it in the portal,
+     else the page's contact email, else the portal's owners. The page's
+     contact email alone was empty on most pages, and the message to the
+     hotel was skipped. */
+  partnerEmails: string[];
+  /* The partner's margin on this leg. */
+  commission: number;
 };
 
 export async function loadBooking(ctx: Reader, legId: Id<"orders">): Promise<Booking | null> {
@@ -68,7 +80,35 @@ export async function loadBooking(ctx: Reader, legId: Id<"orders">): Promise<Boo
   const other = leg.relatedOrderId ? await ctx.db.get(leg.relatedOrderId) : null;
   const partnership = outbound.partnershipId ? await ctx.db.get(outbound.partnershipId) : null;
   const product = leg.tourBookingId ? await ctx.db.get(leg.tourBookingId) : null;
-  return { leg, outbound, isReturn, other, partnership, product, when: momentOf(leg, product) };
+  const made = await ctx.db
+    .query("portalBookings")
+    .withIndex("by_order", (q) => q.eq("orderId", outbound._id))
+    .first();
+  const base = process.env.PARTNERS_BASE_URL?.trim().replace(/\/+$/, "");
+  const portal = made ? { by: made.userName, payLink: base ? `${base}/pagar/${made.token}` : null } : null;
+  const partnerEmails: string[] = [];
+  if (partnership) {
+    const maker = made ? await ctx.db.get(made.userId) : null;
+    if (maker && maker.status === "active") partnerEmails.push(maker.email);
+    else if (partnership.contactEmail?.trim()) partnerEmails.push(partnership.contactEmail);
+    else partnerEmails.push(...(await ownerEmails(ctx, partnership._id)));
+  }
+  const commission = partnership ? await commissionOf(ctx, leg, outbound, isReturn) : 0;
+  return { leg, outbound, isReturn, other, partnership, product, portal, partnerEmails, commission, when: momentOf(leg, product) };
+}
+
+/* The active owners of the partner whose page this is. */
+async function ownerEmails(ctx: Reader, pageId: Id<"partnerships">): Promise<string[]> {
+  const org = await ctx.db
+    .query("organizacoes")
+    .withIndex("by_pagina", (q) => q.eq("carteira.partnershipId", pageId))
+    .first();
+  if (!org) return [];
+  const users = await ctx.db
+    .query("partnerUsers")
+    .withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id))
+    .collect();
+  return users.filter((u) => u.role === "owner" && u.status === "active").map((u) => u.email);
 }
 
 function momentOf(leg: Doc<"orders">, t: Doc<"tourBookings"> | null): string {
@@ -124,7 +164,7 @@ export function bookingAddresses(b: Booking, recipient: Recipient, channel: Chan
       /* Driver details live on each leg: the return can have another. */
       return channel === "whatsapp" ? one(b.leg.motoristaTelefone) : [];
     case "partner":
-      return channel === "email" ? one(b.partnership?.contactEmail) : [];
+      return channel === "email" ? b.partnerEmails.flatMap(one) : [];
     case "operation":
       return (channel === "email" ? s.operationEmails : s.operationWhatsapp).flatMap(one);
   }
@@ -210,6 +250,9 @@ export function bookingValues(b: Booking, recipient: Recipient, lang: Language, 
     aviso_contacto: contactNotice(daysBetween(lisbonDay(now), o.departureDate), lang),
     remetente: s.senderName?.trim() ?? "",
     link_avaliacao: s.reviewUrl?.trim() ?? "",
+    link_pagamento: b.portal?.payLink ?? "",
+    reservado_por: b.portal?.by ?? "",
+    comissao: b.commission > 0 ? formatMoney(b.commission, lang) : "",
     ...productValues(b, lang),
   };
 }
@@ -256,6 +299,9 @@ export type Person = {
   /* card.stageEntered: the funnel's key and the stage's name. */
   funnel?: ChaveFunil;
   stageName?: string;
+  /* payout.paid: every active owner of the partner, and the transfer. */
+  emails?: string[];
+  payout?: { reference: string; until: string };
 };
 
 type RequestDetails = { assunto?: string; data?: string; pessoas?: string; local?: string; mensagem?: string };
@@ -325,6 +371,24 @@ export async function loadPerson(ctx: Reader, table: SubjectTable, id: string): 
       const d = await get(table);
       return d && { table, doc: d, lead: mapearPartnerApplication(d), status: d.status, kind: "partner" };
     }
+    case "partnerPayouts": {
+      const x = await get(table);
+      if (!x) return null;
+      const org = await ctx.db.get(x.organizacaoId);
+      const users = await ctx.db
+        .query("partnerUsers")
+        .withIndex("by_organizacao", (q) => q.eq("organizacaoId", x.organizacaoId))
+        .collect();
+      const owners = users.filter((u) => u.role === "owner" && u.status === "active");
+      return {
+        table,
+        doc: x,
+        lead: { titulo: `Comissão de ${org?.nome ?? ""}`, pessoa: { nome: owners.length === 1 ? owners[0]!.name : "", email: owners[0]?.email ?? "" }, organizacao: org?.nome, valor: x.amount },
+        status: x.status,
+        emails: owners.map((u) => u.email),
+        payout: { reference: x.reference ?? "", until: x.periodUntil },
+      };
+    }
     case "negocios": {
       const card = await get(table);
       if (!card) return null;
@@ -352,7 +416,8 @@ const SUBJECT_TABLES = new Set<string>([...REQUEST_TABLES, "partnerLeads", "driv
 const isSubjectTable = (x: string): x is SubjectTable => SUBJECT_TABLES.has(x);
 
 export function personLanguage(p: Person, recipient: Recipient): Language {
-  if (recipient === "operation") return "pt";
+  /* Partners read Portuguese, as in the portal. */
+  if (recipient === "operation" || p.table === "partnerPayouts") return "pt";
   return languageForPhone(p.lead.pessoa.telefone) ?? "en";
 }
 
@@ -363,6 +428,7 @@ export function personAddresses(p: Person, recipient: Recipient, channel: Channe
       return a ? [a] : [];
     });
   }
+  if (p.emails) return channel === "email" ? p.emails.flatMap((x) => normalizarEmail(x) ?? []) : [];
   /* An application's WhatsApp field, when there is one, before the phone. */
   const d = p.doc as { whatsapp?: string; representativeWhatsapp?: string };
   const a = channel === "email" ? normalizarEmail(p.lead.pessoa.email) : normalizarTelefone(d.whatsapp || d.representativeWhatsapp || p.lead.pessoa.telefone);
@@ -390,6 +456,8 @@ export function personValues(p: Person, recipient: Recipient, s: Settings, lang:
       (p.funnel ? FUNIS[p.funnel]?.titulo : undefined) ??
       (p.kind === "driver" ? "Candidatura de motorista" : p.kind === "partner" ? "Candidatura de parceiro" : "Parceria"),
     remetente: s.senderName?.trim() ?? "",
+    referencia: p.payout?.reference ?? "",
+    periodo: p.payout?.until ? formatDate(p.payout.until, lang) : "",
   };
 }
 

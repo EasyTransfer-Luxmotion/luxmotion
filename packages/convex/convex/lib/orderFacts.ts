@@ -181,6 +181,8 @@ export async function factsOf(ctx: Reader, o: Doc<"orders">): Promise<FactEntry[
     out.push({ ns: ["partnerLeg", partnerLeg.page], key: o.departureDate, sum: 0 });
     out.push({ ns: ["partnerLeg", partnerLeg.page, partnerLeg.group], key: o.departureDate, sum: 0 });
   }
+  const source = await partnerSourceOf(ctx, o);
+  if (source) out.push({ ns: ["partnerSource", source.page, source.source], key: o._creationTime, sum: 0 });
   return out;
 }
 
@@ -200,6 +202,19 @@ export async function partnerLegOf(ctx: Reader, o: Doc<"orders">): Promise<{ pag
   const portal = await isPortalBooking(ctx, outbound._id);
   if (o.status === "pending") return portal ? { page: outbound.partnershipId, group: "unpaid" } : null;
   return portal || outbound.paymentStatus === "completed" ? { page: outbound.partnershipId, group: "cancelled" } : null;
+}
+
+/* Where a partner's paid booking came from (portal → Página e links):
+   made in the portal, from the QR code (its link carries utm_source=qr,
+   which the site keeps in adSource), or any other way to its page. One per
+   booking: the outbound leg. */
+export type PartnerSource = "portal" | "qr" | "link";
+export async function partnerSourceOf(ctx: Reader, o: Doc<"orders">): Promise<{ page: Id<"partnerships">; source: PartnerSource } | null> {
+  if (!SERVICE.has(o.status) || !o.partnershipId) return null;
+  const { outbound } = await legOf(ctx, o);
+  if (outbound._id !== o._id) return null;
+  if (await isPortalBooking(ctx, o._id)) return { page: o.partnershipId, source: "portal" };
+  return { page: o.partnershipId, source: o.adSource?.utmSource?.toLowerCase() === "qr" ? "qr" : "link" };
 }
 
 /* Made by a partner in the portal (portalBooking.save), not on its page. */
