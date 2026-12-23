@@ -123,6 +123,20 @@ const deliver = (runId: Id<"automationRuns">) => t.action(internal.automations.d
 const run = (id: Id<"automationRuns">) => t.run((ctx) => ctx.db.get(id));
 
 describe("a paid booking", () => {
+  test("a wedding: the messages go with the first half, not again with the second", async () => {
+    await turnOn("confirmation", "pickupReminder");
+    const id = await booking({ status: "confirmed", installments: [{ key: "before", amount: 35 }, { key: "after", amount: 35 }] } as OrderInput);
+    expect(await runsOf(id)).toHaveLength(0);
+    await write((db) => db.patch(id, { installments: [{ key: "before", amount: 35, paidAt: 1 }, { key: "after", amount: 35 }] }));
+    const queued = (await runsOf(id)).map((r) => r._id);
+    expect(queued.length).toBeGreaterThan(0);
+    const first = (await runsOf(id)).find((r) => r.event === "booking.paid")!;
+    await deliver(first._id);
+    expect((await run(first._id))!.status).toBe("sent");
+    await pay(id);
+    expect((await runsOf(id)).map((r) => r._id)).toEqual(queued);
+  });
+
   test("queues the confirmation now and the reminder for the eve at 18:00", async () => {
     await turnOn("confirmation", "pickupReminder");
     const id = await booking();

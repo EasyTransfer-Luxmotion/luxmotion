@@ -117,7 +117,7 @@ export function diffOf<T>(fields: Field<T>[], before: T, after: T): Change[] {
    automation or the site. A person of the partner, signed in to the
    partner portal, is marked as such: «Ana Silva · Portal», source
    «portal» — the team must never read a partner's edit as a colleague's. */
-async function author(ctx: Ctx): Promise<{ by: string; source?: "portal" }> {
+export async function author(ctx: Ctx): Promise<{ by: string; source?: "portal" }> {
   const who = await ctx.auth.getUserIdentity().catch(() => null);
   if (!who) return { by: "Sistema" };
   const partnerUser = await ctx.db

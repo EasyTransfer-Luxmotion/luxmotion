@@ -34,6 +34,7 @@ import {
   tripLabels,
 } from "./format";
 import { LANGUAGES, type AutomationEvent, type Channel, type Language, type Recipient, type Service, type SubjectTable } from "./validators";
+import { secured } from "../installments";
 
 /*
  * What a run is about, read when it is sent: who it goes to, in which
@@ -124,7 +125,9 @@ export function serviceOf(b: Pick<Booking, "outbound" | "product">): Service {
   return isTour(b.outbound) ? "tour" : "transfer";
 }
 
-export const isPaid = (o: Doc<"orders">) => o.paymentStatus === "completed" && o.status !== "cancelled";
+/* Paid, or a wedding with its first half in: the booking stands, and the
+   customer's messages cannot wait for the half paid after the day. */
+export const isPaid = (o: Doc<"orders">) => secured(o) && o.status !== "cancelled";
 
 export const isLisbonAirportPickup = (o: Doc<"orders">) => eAeroporto(o.departure) && codigoDoAeroporto(o.departure) === "LIS";
 

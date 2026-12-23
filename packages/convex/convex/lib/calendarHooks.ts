@@ -29,6 +29,7 @@ function bookingShape(o: Doc<"orders"> | null): string | null {
     o.flightNumber,
     o.motorista,
     o.motoristaTelefone,
+    o.cars,
     o.customerName,
     o.customerPhone,
     o.driverNotes,

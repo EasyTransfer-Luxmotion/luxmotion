@@ -1,3 +1,4 @@
+import { STRIPE_FEE_RATE } from "./stripeFee";
 import type { GenericDatabaseReader, GenericDatabaseWriter } from "convex/server";
 import type { DataModel, Doc } from "../_generated/dataModel";
 import { chargedAmount } from "./chargedAmount";
@@ -42,7 +43,6 @@ export type Values = Partial<Record<Metric, number>>;
 /* IVA included in the price (6% transport, 23% tours and events) and the
    ~2% card fee absorbed on Stripe payments: estimates, as in Finanças. */
 const IVA: Record<Produto, number> = { transfer: 0.06, tour: 0.23, evento: 0.23 };
-const TAXA_STRIPE = 0.02;
 const PELO_STRIPE = new Set(["ccard", "card", "link", "mbway", "mb", "multibanco"]);
 const NIF_EMPRESA = /^[5689]\d{8}$/;
 
@@ -147,7 +147,7 @@ export async function statsOf(ctx: Reader, o: Doc<"orders">): Promise<Contributi
 
   /* Paid: a round trip is one service (the outbound) and both legs' money. */
   const metodo = (ida.paymentMethod ?? "").trim().toLowerCase();
-  const taxa = PELO_STRIPE.has(metodo) ? valor * TAXA_STRIPE : 0;
+  const taxa = PELO_STRIPE.has(metodo) ? valor * STRIPE_FEE_RATE : 0;
   const pessoas = c ? (o.passengers ?? 0) : 0;
   const cliente = clientKey(ida);
   const dv = String(o.departureDate);

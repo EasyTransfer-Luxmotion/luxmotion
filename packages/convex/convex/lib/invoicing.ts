@@ -125,9 +125,11 @@ export async function planInvoice(ctx: Reader, rootId: Id<"orders">): Promise<In
   const nif = raw && raw !== "999999990" ? raw : null;
   if (nif && !isValidNif(nif)) throw new Error(`O NIF ${nif} não é um NIF português válido: corrija-o ou apague-o no Cliente da reserva.`);
   const name = root.customerBillingName?.trim() || root.customerName?.trim() || root.passengerName?.trim() || "Consumidor final";
+  /* In instalments, the date is the last one's: when it became paid. */
   const tx = await ctx.db
     .query("transactions")
     .withIndex("by_booking", (q) => q.eq("bookingId", root._id))
+    .order(root.installments ? "desc" : "asc")
     .first();
   return {
     root,

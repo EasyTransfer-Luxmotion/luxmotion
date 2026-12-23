@@ -1,4 +1,4 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { boardFiltersActive, lisbonToday, matchesBoardFilters, periodStart, vBoardFilters } from "./lib/boardFilters";
 import { pageArgs, pageOf } from "./lib/list";
 import { internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -17,6 +17,9 @@ import { euros, type TabelaLead } from "./lib/leadSummary";
 import { arquivarNoDrive, exigirDocumentosValidados, zona } from "./candidaturas";
 import { tipoDaEncomenda, tipoDoPedido } from "./lib/tipoServico";
 import { categoriasDe, estadoDaDocumentacao, type Documentacao, type Tabela } from "./lib/avaliacao";
+import { halves, progressOf } from "./lib/installments";
+import { MAX_CARS, carsLabel, carsOf, cleanCars } from "./lib/serviceCars";
+import { vQuoteDetails } from "./schema";
 
 /*
  * O quadro (kanban) dos Serviços — Website (despacho) e Por medida (venda)
@@ -135,6 +138,10 @@ async function filtraveis(ctx: QueryCtx, n: Doc<"negocios">) {
     /* A booking created from a quote and not yet paid (spec 3.2: it must
        stand out in Operação). Cash is paid on the day: not flagged. */
     porPagar: false,
+    /* A wedding with the first half in («50% pago» instead of «Por pagar»). */
+    sinalPago: false,
+    /* Each car with its driver (lib/serviceCars.ts), when there are several. */
+    carros: [] as { name: string; driver: string | null; phone: string | null }[],
     /* Paid, and its invoice-receipt failed (invoicing.ts): stands out on
        the board until someone issues it. */
     semFatura: false,
@@ -156,6 +163,8 @@ async function filtraveis(ctx: QueryCtx, n: Doc<"negocios">) {
       tipoServico: o ? await tipoDaEncomenda(ctx, o) : null,
       atraso: n.fechadoEm ? 0 : diasDeAtraso(viagem, lisbonToday()),
       porPagar: Boolean(o && o.paymentStatus !== "completed" && o.paymentMethod !== "cash" && o.status !== "cancelled"),
+      sinalPago: Boolean(o && o.status !== "cancelled" && progressOf(o) === "deposit"),
+      carros: o && (o.cars?.length ?? 0) > 1 ? carsOf(o) : [],
       semFatura: Boolean(
         o &&
           o.paymentStatus === "completed" &&
@@ -470,8 +479,36 @@ async function lerNegocio(ctx: QueryCtx, id: Id<"negocios">) {
     contactoId: n.contactoId ?? null,
     organizacaoId: n.organizacaoId ?? null,
     atualizadoEm: n.atualizadoEm,
+    detalhes: n.details ?? null,
+    reservas: await quoteBookings(ctx, n, acesso),
     atividades: await Promise.all(atividades.map(atividadeParaEcra(ctx))),
   };
+}
+
+/*
+ * The bookings made from a quote, for its card: after «Reserva Confirmada»
+ * it only said «1 reserva criada», with no date, cars or link to them.
+ */
+async function quoteBookings(ctx: QueryCtx, n: Doc<"negocios">, acesso: Acesso) {
+  if (!n.reservasCriadas?.length) return [];
+  const valores = temCapacidade(acesso, "valores");
+  const orders = (await Promise.all(n.reservasCriadas.map((id) => ctx.db.get(id)))).filter((o): o is Doc<"orders"> => o !== null);
+  return orders
+    .sort((a, b) => a.departureDate.localeCompare(b.departureDate))
+    .map((o) => ({
+      id: o._id,
+      numero: o.orderNumber ?? "",
+      estado: o.status,
+      data: o.departureDate,
+      recolha: o.departure.location,
+      destino: o.arrival.location,
+      passageiros: o.passengers,
+      carros: carsOf(o).filter((c) => c.name),
+      tipoServico: o.tipoServico ?? null,
+      pagamento: progressOf(o),
+      valor: valores ? (o.totalAmount ?? null) : null,
+      parcelas: (o.installments ?? []).map((x) => ({ key: x.key, valor: valores ? x.amount : null, pagoEm: x.paidAt ?? null })),
+    }));
 }
 
 /* For calendly.createLink: may this person act on the card, and who is it
@@ -666,8 +703,9 @@ export const atribuirMotorista = mutation({
   /* `telefone`: the driver's WhatsApp, when the back-office knows it; the
      automations write to it (lib/automations). Without it, an approved
      driver with the same name gives theirs. */
-  args: { id: v.id("negocios"), motorista: v.string(), telefone: v.optional(v.string()) },
-  handler: async (ctx, { id, motorista, telefone }) => {
+  /* `carro`: which of the booking's cars (0, the default, is the first). */
+  args: { id: v.id("negocios"), motorista: v.string(), telefone: v.optional(v.string()), carro: v.optional(v.number()) },
+  handler: async (ctx, { id, motorista, telefone, carro = 0 }) => {
     const { n, funil, acesso } = await exigirNegocio(ctx, id, "editar");
     if (n.origem !== "orders" || !n.origemId) throw new ConvexError("Só os serviços têm motorista.");
     const nome = motorista.trim().replace(/\s+/g, " ");
@@ -682,10 +720,19 @@ export const atribuirMotorista = mutation({
     /* An empty `telefone` clears it: the lookup by name only fills in when
        the back-office sent no phone at all. */
     const tel = !nome ? undefined : telefone !== undefined ? (normalizarTelefone(telefone) ?? undefined) : (normalizarTelefone(await phoneOfDriver(ctx, nome)) ?? undefined);
-    for (const o of pernas) await ctx.db.patch(o._id, { motorista: nome || undefined, motoristaTelefone: tel, updatedAt: agora });
+    if (carro !== 0 && !ida.cars?.[carro]) throw new ConvexError("Esse carro já não está na reserva. Recarregue a página.");
+    for (const o of pernas) {
+      if (carro === 0) await ctx.db.patch(o._id, { motorista: nome || undefined, motoristaTelefone: tel, updatedAt: agora });
+      else if (o.cars?.[carro]) {
+        const cars = o.cars.map((c, i) => (i === carro ? { name: c.name, driver: nome || undefined, driverPhone: tel } : c));
+        await ctx.db.patch(o._id, { cars, updatedAt: agora });
+      }
+    }
+    /* «Motorista atribuído» only once every car has one. */
+    const semMotorista = carsOf((await ctx.db.get(ida._id))!).some((c) => !c.driver);
 
     const abertas = funil.etapas.filter((e) => e.tipo === "aberta");
-    const destino = nome && abertas[0]?.id === n.etapaId ? (funil.etapas.find((e) => e.id === "atribuido") ?? abertas[1]) : undefined;
+    const destino = nome && !semMotorista && abertas[0]?.id === n.etapaId ? (funil.etapas.find((e) => e.id === "atribuido") ?? abertas[1]) : undefined;
     if (destino) {
       await ctx.db.patch(id, { etapaId: destino.id, ordem: await ordemNoFim(ctx, funil._id, destino.id), movidoEm: agora, atualizadoEm: agora });
     } else {
@@ -695,7 +742,7 @@ export const atribuirMotorista = mutation({
       negocioId: id,
       tipo: destino ? "etapa" : "editado",
       por: quem(acesso),
-      texto: nome ? `Motorista: ${nome}${destino ? ` · ${abertas[0]!.nome} → ${destino.nome}` : ""}` : "Tirou o motorista",
+      texto: nome ? `Motorista${(ida.cars?.length ?? 0) > 1 ? ` (${ida.cars![carro]!.name})` : ""}: ${nome}${destino ? ` · ${abertas[0]!.nome} → ${destino.nome}` : ""}` : "Tirou o motorista",
       em: agora,
     });
     return null;
@@ -729,9 +776,23 @@ function limparDados(a: { titulo: string; nome: string; email?: string; telefone
   return { titulo, pessoa: { nome, email, telefone }, organizacao, valor: a.valor };
 }
 
+/* What the service is, on a hand-made quote. Empty fields are left out. */
+function cleanDetails(d: Infer<typeof vQuoteDetails> | undefined) {
+  if (!d) return undefined;
+  const erros: Record<string, string> = {};
+  if (d.date && !/^\d{4}-\d{2}-\d{2}$/.test(d.date)) erros.data = "A data não parece válida.";
+  if (d.time && !/^\d{2}:\d{2}$/.test(d.time)) erros.hora = "A hora não parece válida.";
+  if (d.passengers !== undefined && (!Number.isInteger(d.passengers) || d.passengers < 1 || d.passengers > 5000)) erros.passageiros = "Os passageiros têm de ser um número inteiro.";
+  if (Object.keys(erros).length) throw new ConvexError({ tipo: "validacao", erros });
+  const place = (x?: string) => x?.trim().replace(/\s+/g, " ").slice(0, 200) || undefined;
+  const cars = cleanCars(d.cars ?? []);
+  const r = { date: d.date || undefined, time: d.time || undefined, pickup: place(d.pickup), dropoff: place(d.dropoff), passengers: d.passengers, cars: cars.length ? cars : undefined };
+  return Object.values(r).some((x) => x !== undefined) ? r : undefined;
+}
+
 /* Um pedido que não veio do site: um telefonema, uma conversa num evento. */
 export const criarManual = mutation({
-  args: { chave: vChave, etapaId: v.optional(v.string()), canal: v.string(), segmento: v.optional(v.string()), nota: v.optional(v.string()), ...vDados },
+  args: { chave: vChave, etapaId: v.optional(v.string()), canal: v.string(), segmento: v.optional(v.string()), nota: v.optional(v.string()), detalhes: v.optional(vQuoteDetails), ...vDados },
   handler: async (ctx, a) => {
     if (!FUNIS[a.chave].manual) throw new ConvexError(`No quadro das ${FUNIS[a.chave].titulo.toLowerCase()} os cartões só chegam sozinhos.`);
     const funil = await funilPorChave(ctx, a.chave);
@@ -740,6 +801,7 @@ export const criarManual = mutation({
     await exigirAdmin(ctx, FUNIS[a.chave].modulo, "editar");
     if (a.etapaId && !funil!.etapas.some((e) => e.id === a.etapaId)) throw new ConvexError("Essa etapa já não existe.");
     const d = limparDados(a);
+    const details = a.chave === "medida" ? cleanDetails(a.detalhes) : undefined;
     const id = await colocarNoFunil(ctx, {
       origem: "manual",
       ...d,
@@ -751,14 +813,15 @@ export const criarManual = mutation({
       etapaId: a.etapaId,
     });
     if (!id) throw new ConvexError("Não foi possível criar o cartão: o funil não tem etapas.");
+    if (details) await ctx.db.patch(id, { details });
     return id;
   },
 });
 
 export const editar = mutation({
-  args: { id: v.id("negocios"), nota: v.optional(v.string()), ...vDados },
+  args: { id: v.id("negocios"), nota: v.optional(v.string()), detalhes: v.optional(vQuoteDetails), ...vDados },
   handler: async (ctx, a) => {
-    const { n, acesso } = await exigirNegocio(ctx, a.id, "editar");
+    const { n, acesso, chave } = await exigirNegocio(ctx, a.id, "editar");
     const d = limparDados(a);
     /* Sem "Ver valores", o valor nem chegou ao ecrã: não se apaga por isso. */
     const valor = temCapacidade(acesso, "valores") ? d.valor : n.valor;
@@ -766,6 +829,7 @@ export const editar = mutation({
       ...d,
       valor,
       ...(a.nota !== undefined ? { nota: a.nota.trim() || undefined } : {}),
+      ...(a.detalhes !== undefined && chave === "medida" ? { details: cleanDetails(a.detalhes) } : {}),
       atualizadoEm: Date.now(),
     });
     await ctx.db.insert("negocioAtividades", { negocioId: a.id, tipo: "editado", por: quem(acesso), em: Date.now() });
@@ -1367,8 +1431,13 @@ const vServico = v.object({
   passageiros: v.number(),
   /* The car category, by name (shown to the operation). */
   viatura: v.optional(v.string()),
+  /* One name per car, repeated when there are two of the same: a wedding
+     takes several at once. Takes the place of `viatura`. */
+  carros: v.optional(v.array(v.string())),
   valor: v.number(),
   pago: v.boolean(),
+  /* A wedding not fully paid: the first half is in. */
+  sinalPago: v.optional(v.boolean()),
   /* How it was paid, when paid: cash, transferencia, tpa, link. */
   metodo: v.optional(v.string()),
 });
@@ -1393,7 +1462,7 @@ export const converterEmReservas = mutation({
       if (!s.recolha.trim() || !s.destino.trim()) throw new ConvexError(`Indique a recolha e o destino${linha}.`);
       if (!Number.isInteger(s.passageiros) || s.passageiros < 1) throw new ConvexError(`Indique quantos passageiros${linha}.`);
       if (!Number.isFinite(s.valor) || s.valor < 0) throw new ConvexError(`Indique o valor${linha}.`);
-      if (s.pago && !s.metodo) throw new ConvexError(`Diga como foi pago${linha}.`);
+      if ((s.pago || s.sinalPago) && !s.metodo) throw new ConvexError(`Diga como foi pago${linha}.`);
     });
     const ganho = funil.etapas.find((e) => e.tipo === "ganho");
     if (!ganho) throw new ConvexError("Este funil não tem etapa de ganho.");
@@ -1422,6 +1491,11 @@ export const converterEmReservas = mutation({
     let novas = 0;
     for (const [indice, s] of servicos.entries()) {
       if (ja.some((o) => o.origemOrcamento?.indice === indice)) continue;
+      const cars = cleanCars(s.carros ?? (s.viatura ? [s.viatura] : []));
+      /* Weddings pay half before and half after (lib/installments.ts). */
+      const plan = s.tipoServico === "casamento" && !s.pago && s.valor > 0 ? halves(s.valor) : undefined;
+      const deposit = plan && s.sinalPago ? plan[0]! : undefined;
+      if (deposit) Object.assign(deposit, { paidAt: agora, method: s.metodo });
       const orderNumber = `ET${agora}${String(indice).padStart(2, "0")}${Math.floor(Math.random() * 90 + 10)}`;
       const orderId = await ctx.db.insert("orders", {
         orderNumber,
@@ -1435,7 +1509,9 @@ export const converterEmReservas = mutation({
         departureDate: s.data,
         passengers: s.passageiros,
         isRoundTrip: false,
-        vehicleName: s.viatura?.trim() || undefined,
+        vehicleName: carsLabel(cars) || undefined,
+        cars: cars.length ? cars.map((name) => ({ name })) : undefined,
+        installments: plan,
         customerName: n.pessoa.nome,
         customerEmail: n.pessoa.email,
         customerPhone: n.pessoa.telefone,
@@ -1452,6 +1528,10 @@ export const converterEmReservas = mutation({
       });
       criadas.push(orderId);
       novas++;
+      const received = s.pago ? s.valor : (deposit?.amount ?? 0);
+      if (received > 0) {
+        await ctx.db.insert("transactions", { amount: received, bookingId: orderId, paymentMethod: s.metodo!, status: "completed", timestamp: agora });
+      }
       const o = (await ctx.db.get(orderId))!;
       /* Straight into «Por atribuir», in this transaction; the webhook path
          below finds the card already there (by_origem). */
@@ -1479,7 +1559,7 @@ export const converterEmReservas = mutation({
         ator: quem(acesso),
         operacao: `orcamento-${id}-${indice}`,
         resultado: "feito",
-        nota: `Criada do orçamento «${n.titulo}».${s.pago ? "" : " Por pagar."}`,
+        nota: `Criada do orçamento «${n.titulo}».${s.pago ? "" : deposit ? " 50% antes recebidos; faltam os 50% depois." : plan ? " Por pagar: 50% antes, 50% depois." : " Por pagar."}`,
         em: agora,
       });
       await ctx.scheduler.runAfter(0, internal.newBookings.announce, { orderId });
@@ -1570,16 +1650,23 @@ export const paraConverter = query({
       const hora = /^\d{1,2}:\d{2}/.test(txt("departureTime")) ? txt("departureTime").padStart(5, "0").slice(0, 5) : "";
       return { dia, hora };
     })();
+    /* The request's cars: how many it asks for, of the one it names. */
+    const named = txt("vehicle") || txt("vehicleType");
+    const wanted = Math.min(num("numVehicles") ?? 1, MAX_CARS);
+    const m = n.details;
     return {
       tipoServico: tipoDoPedido(n),
       jaCriadas: ja.map((o) => ({ id: o._id, numero: o.orderNumber ?? "", indice: o.origemOrcamento?.indice ?? 0 })),
       servico: {
-        dia: quando.dia,
-        hora: quando.hora,
-        recolha: txt("pickup") || txt("venue"),
-        destino: txt("dropoff") || txt("venue"),
-        passageiros: num("guests") ?? num("children") ?? num("people"),
-        viatura: txt("vehicle") || txt("vehicleType"),
+        dia: m?.date ?? quando.dia,
+        hora: m?.time ?? quando.hora,
+        recolha: m?.pickup ?? (txt("pickup") || txt("venue")),
+        destino: m?.dropoff ?? (txt("dropoff") || txt("venue")),
+        passageiros: m?.passengers ?? num("guests") ?? num("children") ?? num("people"),
+        viatura: named,
+        carros: m?.cars ?? (named ? Array.from({ length: wanted }, () => named) : []),
+        /* Asked for, without saying which (the sheet says so). */
+        nCarros: num("numVehicles"),
         valor: n.valor ?? null,
       },
       viaturas: await vehicleChoices(ctx),
@@ -1593,6 +1680,14 @@ export const paraConverter = query({
  * (one size is the vehicle; the Minibus has three). It was a free text box,
  * and «Minibus» typed by hand matched nothing in the fleet.
  */
+export const viaturas = query({
+  args: {},
+  handler: async (ctx) => {
+    await exigirAdmin(ctx, ["pedidos", "reservas"], "ver");
+    return await vehicleChoices(ctx);
+  },
+});
+
 async function vehicleChoices(ctx: QueryCtx): Promise<string[]> {
   const categories = await ctx.db.query("vehicleCategories").withIndex("by_order").collect();
   const place = new Map(categories.map((c, i) => [c._id as string, i]));

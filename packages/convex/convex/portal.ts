@@ -14,6 +14,7 @@ import { notificar } from "./lib/notificar";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { readPartnerAccess, requirePartner } from "./lib/partnerAccess";
 import { createInvite, inviteLink, portfolioListOf } from "./lib/partnerInvites";
+import { directionOf, driverOf, flightOf, guestOf, missingOf, ownTrip, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
 
 /*
  * Partner portal (partners.easytransferportugal.com, 2026-12-18): what a
@@ -36,15 +37,6 @@ function lisbonStart(day: string): number {
   return utc - h * 3_600_000;
 }
 
-const STATUS: Record<string, string> = {
-  paid: "Paga",
-  confirmed: "Confirmada",
-  completed: "Concluída",
-  cancelled: "Cancelada",
-  pending: "Por pagar",
-  draft: "Por concluir",
-};
-
 const LEAD_LABEL: Record<LeadTable, string> = {
   contactSubmissions: "Contacto",
   contactQuotes: "Orçamento",
@@ -64,9 +56,6 @@ const LEAD_STATUS: Record<string, string> = {
   approved: "Aceite",
   rejected: "Recusado",
 };
-
-const placeOf = (p: Doc<"orders">["departure"]) => p.name?.trim() || p.location;
-
 
 /* ─── Who is signed in ─────────────────────────────────────────────── */
 
@@ -172,7 +161,10 @@ async function tripRows(ctx: QueryCtx, page: Doc<"partnerships">, ids: string[])
       number: o.orderNumber ?? null,
       leg: o.isRoundTrip || o.relatedOrderId ? (isReturn ? "Volta" : "Ida") : null,
       kind: isTour(o) ? "Tour ou evento" : "Transfer",
-      guest: o.passengerName?.trim() || o.customerName?.trim() || "Hóspede sem nome",
+      guest: guestOf(o),
+      reference: (await portalRowOf(ctx, outbound._id))?.reference ?? null,
+      direction: directionOf(o),
+      driverName: o.motorista?.trim() || null,
       when: o.departureDate,
       from: placeOf(o.departure),
       to: placeOf(o.arrival),
@@ -325,13 +317,24 @@ export const trip = query({
     const [row] = await tripRows(ctx, p.page, [oid]);
     if (!row) return null;
     const o = (await ctx.db.get(oid))!;
-    const { outbound } = await legOf(ctx, o);
+    const { isReturn, outbound } = await legOf(ctx, o);
     /* Booked in the portal: who did it, and while unpaid the guest's
        payment link, to send again from the sheet. */
-    const portal = await ctx.db
-      .query("portalBookings")
+    const portal = await portalRowOf(ctx, outbound._id);
+    const direction = directionOf(o);
+    const open = o.status !== "cancelled" && o.status !== "completed" && o.status !== "draft";
+    const other = o.relatedOrderId ? await ctx.db.get(o.relatedOrderId) : null;
+    /* What went out to the guest by itself (Automações), so the desk
+       answers «did I get an email?» without calling us. Never the text nor
+       the address: only what, how and when. */
+    const runs = await ctx.db
+      .query("automationRuns")
       .withIndex("by_order", (q) => q.eq("orderId", outbound._id))
-      .first();
+      .take(60);
+    const messages = runs
+      .filter((r) => (r.recipient === "client" || r.recipient === "passenger") && (r.status === "sent" || (r.status === "pending" && r.dueAt > Date.now())))
+      .sort((a, b) => a.dueAt - b.dueAt)
+      .map((r) => ({ event: r.event, channel: r.channel, sent: r.status === "sent", at: r.status === "sent" ? (r.attemptedAt ?? r.dueAt) : r.dueAt }));
     const requests = await ctx.db
       .query("portalRequests")
       .withIndex("by_order", (q) => q.eq("orderId", outbound._id))
@@ -339,16 +342,38 @@ export const trip = query({
       .take(10);
     return {
       ...row,
-      requests: requests.map((r) => ({ kind: r.kind, message: r.message, by: r.userName, at: r.createdAt, done: r.done ?? false })),
+      requests: requests.map((r) => ({ kind: r.kind, message: r.message, by: r.userName, at: r.createdAt, done: r.done ?? false, answer: r.answer ?? null, outcome: r.outcome ?? null, answeredAt: r.answeredAt ?? null })),
       /* An unpaid portal booking is the partner's to drop: no money moved. */
       canCancel: Boolean(portal) && outbound.status === "pending" && outbound.paymentStatus !== "completed",
       canRequest: outbound.status !== "cancelled" && outbound.status !== "completed" && outbound.status !== "draft",
+      /* Text, as the portal already published reads them: the Convex goes out
+         first, and an object here would blank that sheet until its build ends. */
       flight: o.flightNumber ?? null,
-      notes: o.driverNotes ?? null,
       driver: o.motorista?.trim() || null,
+      flightInfo: await flightOf(ctx, o, direction),
+      notes: o.driverNotes ?? null,
+      driverInfo: driverOf(o, Date.now()),
+      missing: open ? missingOf(o, outbound, direction) : [],
+      /* An empty flight or phone the partner fills in (portalDesk.ts). */
+      canAddFlight: open && !isTour(o) && direction !== "other" && !o.flightNumber?.trim(),
+      canAddPhone: open && !o.passengerWhatsapp?.trim() && !o.customerPhone?.trim(),
+      canSetReference: Boolean(portal),
+      /* Booking it again, or the way back, needs Google's places. */
+      canRepeat: Boolean(o.departure.placeId && o.arrival.placeId) && !isTour(o),
+      canReturn: Boolean(o.departure.placeId && o.arrival.placeId) && !isTour(o) && !other && o.status !== "cancelled",
+      otherLeg: other && other.status !== "draft" ? { id: other._id as string, leg: isReturn ? "Ida" : "Volta", when: other.departureDate } : null,
+      stops: (o.stops ?? []).map((x) => x.location),
+      minutes: o.routeDurationMinutes ?? null,
+      luggage: { checked: o.checkedBaggage ?? 0, hand: o.handbaggage ?? 0, backpack: o.backpacks ?? 0 },
+      children: o.children ?? 0,
+      seats: (o.babySeats ?? 0) + (o.childSeats ?? 0) + (o.boosterSeats ?? 0),
+      messages,
       createdAt: o._creationTime,
       bookedBy: portal?.userName ?? null,
       payToken: portal && outbound.status === "pending" ? portal.token : null,
+      /* The guest's page also after paying: it shows the trip, the flight
+         and the driver (portalBooking.payInfo). */
+      guestToken: portal && outbound.status !== "cancelled" ? portal.token : null,
       guestEmail: portal ? (outbound.customerEmail ?? null) : null,
       guestPhone: portal ? (outbound.passengerWhatsapp ?? outbound.customerPhone ?? null) : null,
       guestLanguage: portal ? (outbound.language ?? null) : null,
@@ -621,16 +646,6 @@ export const payLinkDelivery = query({
 });
 
 /* ─── Pedidos de alteração e cancelamento ─────────────────────────── */
-
-/* The booking's outbound leg, if it is this partner's. */
-async function ownTrip(ctx: QueryCtx, page: Doc<"partnerships">, id: string) {
-  const oid = ctx.db.normalizeId("orders", id);
-  const o = oid ? await ctx.db.get(oid) : null;
-  if (!o) throw new ConvexError("Esta reserva já não existe.");
-  const { outbound } = await legOf(ctx, o);
-  if (outbound.partnershipId !== page._id) throw new ConvexError("Esta reserva não é da sua página.");
-  return outbound;
-}
 
 export const requestChange = mutation({
   args: { id: v.string(), kind: v.union(v.literal("change"), v.literal("cancel")), message: v.string() },

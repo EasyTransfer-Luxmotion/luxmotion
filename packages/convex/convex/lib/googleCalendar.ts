@@ -2,6 +2,7 @@ import type { Doc } from "../_generated/dataModel";
 import type { Booking } from "./automations/subjects";
 import { FUNIS, eChaveFunil, screenHref } from "./funis";
 import { simulated } from "./simulated";
+import { carsOf } from "./serviceCars";
 
 /*
  * Google Calendar, through the account linked with «Ligar ao Google»
@@ -188,7 +189,7 @@ export function bookingEvent(b: Booking, adminBase: string | null): EventBody | 
     `Passageiros: ${o.passengers}`,
     !product || o.arrival.location !== o.departure.location ? `Destino: ${o.arrival.location}` : null,
     o.flightNumber?.trim() ? `Voo: ${o.flightNumber.trim()}` : null,
-    `Motorista: ${o.motorista?.trim() ? `${o.motorista.trim()}${o.motoristaTelefone ? ` · ${o.motoristaTelefone}` : ""}` : "por atribuir"}`,
+    ...carsOf(o).map((c, _, all) => `${all.length > 1 ? `Motorista (${c.name})` : "Motorista"}: ${c.driver ? `${c.driver}${c.phone ? ` · ${c.phone}` : ""}` : "por atribuir"}`),
     `Cliente: ${who}${o.customerPhone ? ` · ${o.customerPhone}` : ""}`,
     o.driverNotes?.trim() ? `Notas: ${o.driverNotes.trim()}` : null,
     adminBase ? `\n${adminBase}/orders/${encodeURIComponent(ref)}` : null,

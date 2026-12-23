@@ -43,6 +43,17 @@ const vEstadoAssinatura = v.union(v.literal("enviado"), v.literal("visto"), v.li
 /* The unibox channels; «phone» is CloudTalk's calls (and SMS). */
 export const vConversationChannel = v.union(v.literal("whatsapp"), v.literal("instagram"), v.literal("email"), v.literal("phone"));
 
+/* A hand-made quote's service (funis.criarManual, funis.editar). */
+export const vQuoteDetails = v.object({
+  /* "YYYY-MM-DD" and "HH:mm", Lisbon. */
+  date: v.optional(v.string()),
+  time: v.optional(v.string()),
+  pickup: v.optional(v.string()),
+  dropoff: v.optional(v.string()),
+  passengers: v.optional(v.number()),
+  cars: v.optional(v.array(v.string())),
+});
+
 export default defineSchema({
   orders: defineTable({
     orderNumber: v.optional(v.string()),
@@ -245,6 +256,21 @@ export default defineSchema({
        the automations write to it (lib/automations). Before this the
        number was guessed from the name. */
     motoristaTelefone: v.optional(v.string()),
+    /* The cars, one line each, when the booking came from a quote
+       (lib/serviceCars.ts); vehicleName says them all. The first car's
+       driver is `motorista`; the others' are here. */
+    cars: v.optional(v.array(v.object({ name: v.string(), driver: v.optional(v.string()), driverPhone: v.optional(v.string()) }))),
+    /* Weddings: half before, half after (lib/installments.ts). */
+    installments: v.optional(
+      v.array(
+        v.object({
+          key: v.union(v.literal("before"), v.literal("after")),
+          amount: v.number(),
+          paidAt: v.optional(v.number()),
+          method: v.optional(v.string()),
+        }),
+      ),
+    ),
     /* The site language the booking was made in (pt en es fr de nl): the
        automatic messages go in it. Old bookings don't have it. */
     language: v.optional(v.string()),
@@ -482,7 +508,7 @@ export default defineSchema({
   registoReservas: defineTable({
     reservaId: v.id("orders"),
     numero: v.string(),
-    accao: v.union(v.literal("estado"), v.literal("pagamento"), v.literal("aviso")),
+    accao: v.union(v.literal("estado"), v.literal("pagamento"), v.literal("aviso"), v.literal("carros")),
     de: v.string(),
     para: v.string(),
     /* Email verificado de quem fez (o mesmo que o ADMIN_EMAILS deixou entrar). */
@@ -2271,6 +2297,8 @@ export default defineSchema({
     inviteExpiresAt: v.optional(v.number()),
     firstSignInAt: v.optional(v.number()),
     lastSignInAt: v.optional(v.number()),
+    /* Until when this person has seen the portal's bell. */
+    noticesSeenAt: v.optional(v.number()),
   })
     .index("by_email", ["email"])
     .index("by_token_identifier", ["tokenIdentifier"])
@@ -2333,6 +2361,11 @@ export default defineSchema({
     createdAt: v.number(),
     /* The guest ticked the terms on the payment page before paying. */
     termsAcceptedAt: v.optional(v.number()),
+    /* Flights the guest asked about from the link: each one is paid. */
+    flightTries: v.optional(v.number()),
+    /* The partner's own reference: the room, the wedding, the file. Only
+       the partner sees it (portal lists and the statement). */
+    reference: v.optional(v.string()),
   })
     .index("by_token", ["token"])
     .index("by_order", ["orderId"])
@@ -2353,7 +2386,51 @@ export default defineSchema({
     createdAt: v.number(),
     /* Cancelled in the portal before the guest paid: done, not asked. */
     done: v.optional(v.boolean()),
+    /* What the operation answered, from the booking in the dashboard
+       (partners.answerRequest). Without it the partner never knew whether
+       anyone had read the request. */
+    answer: v.optional(v.string()),
+    outcome: v.optional(v.union(v.literal("done"), v.literal("refused"))),
+    answeredAt: v.optional(v.number()),
+    answeredBy: v.optional(v.string()),
   }).index("by_order", ["orderId", "createdAt"]),
+
+  /* The portal's bell: what happened to a partner's bookings and money
+     (lib/portalNotices.ts), written by the triggers. Read state is per
+     person: partnerUsers.noticesSeenAt. */
+  portalNotices: defineTable({
+    organizacaoId: v.id("organizacoes"),
+    /* Unique: the triggers repeat (both legs, a webhook twice). */
+    key: v.string(),
+    kind: v.union(v.literal("paid"), v.literal("booking"), v.literal("driver"), v.literal("moved"), v.literal("cancelled"), v.literal("answer"), v.literal("payout")),
+    title: v.string(),
+    detail: v.optional(v.string()),
+    /* The leg to open in Reservas; without it, Comissões. */
+    orderId: v.optional(v.id("orders")),
+    at: v.number(),
+  })
+    .index("by_organizacao", ["organizacaoId", "at"])
+    .index("by_key", ["key"]),
+
+  /* The live state of a flight a portal is waiting for today
+     (portalDesk.refreshFlights), shared by everyone looking at it: each
+     lookup is paid. key: «TP1351@2026-12-23». */
+  flightChecks: defineTable({
+    key: v.string(),
+    checkedAt: v.number(),
+    status: v.optional(v.string()),
+    airline: v.optional(v.string()),
+    /* Local wall-clock times, «2026-12-23T14:35». */
+    departs: v.optional(v.string()),
+    arrives: v.optional(v.string()),
+    arrivesScheduled: v.optional(v.string()),
+    departsScheduled: v.optional(v.string()),
+    terminal: v.optional(v.string()),
+    /* Empty answers in a row: an unknown number is given up. */
+    misses: v.optional(v.number()),
+    /* Landed, left or cancelled: not asked again. */
+    settled: v.optional(v.boolean()),
+  }).index("by_key", ["key"]),
 
   /* The portal's weather (portalWeather.ts): where a place is, and its
      forecast from MET Norway, kept 30 minutes so the portal's pages don't
@@ -2420,6 +2497,9 @@ export default defineSchema({
     motivoPerda: v.optional(v.string()),
     /* Applications: who evaluates it (a team member's email). */
     responsavel: v.optional(v.string()),
+    /* What a quote made by hand asks for (the site's forms keep theirs in
+       the request): shown on the card and filled in when converting. */
+    details: v.optional(vQuoteDetails),
     /* A won quote: the bookings created from it (funis.converterEmReservas). */
     reservasCriadas: v.optional(v.array(v.id("orders"))),
     /* Tirado do quadro sem se perder nem apagar (funis.arquivar): o registo

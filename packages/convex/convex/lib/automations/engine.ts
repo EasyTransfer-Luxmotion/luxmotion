@@ -230,13 +230,13 @@ export async function onOrderChange(ctx: MutationCtx, before: Doc<"orders"> | nu
   }
 
   /* A portal booking cancelled before the guest paid: no more reminders. */
-  if (before && before.status !== "cancelled" && after.status === "cancelled" && before.paymentStatus !== "completed") {
+  if (before && before.status !== "cancelled" && after.status === "cancelled" && !wasPaid) {
     await cancelPending(ctx, subject, "A reserva foi cancelada.");
   }
 
   /* Cancelled after being paid: what was waiting is cancelled, then the
      cancellation's own messages. */
-  if (before && before.status !== "cancelled" && after.status === "cancelled" && before.paymentStatus === "completed") {
+  if (before && before.status !== "cancelled" && after.status === "cancelled" && wasPaid) {
     await cancelPending(ctx, subject, "A reserva foi cancelada.");
     const b = await loadBooking(ctx, after._id);
     if (b && !b.isReturn) await emitEvent(ctx, "booking.cancelled", subject);

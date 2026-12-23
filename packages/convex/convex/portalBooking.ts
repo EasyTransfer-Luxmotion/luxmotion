@@ -14,6 +14,9 @@ import { minimoDoTransfer } from "./lib/precoTransfer";
 import { loadPricing } from "./lib/quote";
 import { siteSettingsDefaults } from "./siteSettings";
 import { quotedCars } from "./vehicles";
+import { cleanFlightNumber } from "./flights";
+import { directionOf, driverOf, flightOf, wayOf } from "./lib/portalTrips";
+import { fillFlight } from "./portalDesk";
 
 /*
  * Booking for a guest inside the partner portal (2026-12-21). It used to
@@ -504,12 +507,12 @@ const vGuest = v.object({
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const LANGUAGES = new Set(["pt", "en", "es", "fr", "de", "nl"]);
 
-async function lookupFlight(ctx: ActionCtx, raw: string | undefined, date: string) {
+async function lookupFlight(ctx: ActionCtx, raw: string | undefined, when: string, way: "arrival" | "departure") {
   const number = raw?.trim().toUpperCase().replace(/\s+/g, "").slice(0, 12);
   if (!number) return null;
   /* AeroDataBox through the checkout's own action: the airline and the
      arrival the driver watches. Nothing found keeps the number as typed. */
-  const info = await ctx.runAction(api.flights.lookupFlightAction, { flightNumber: number, departureDate: date.slice(0, 10) }).catch(() => null);
+  const info = await ctx.runAction(internal.flights.lookupForPickup, { number, when, way }).catch(() => null);
   return {
     flightNumber: number,
     airlineCompany: (info?.airlineCompany as string | undefined) ?? undefined,
@@ -525,13 +528,15 @@ export const book = action({
     flight: v.optional(v.string()),
     returnFlight: v.optional(v.string()),
     notes: v.optional(v.string()),
+    /* The room, the wedding: the partner's own, never shown to the guest. */
+    reference: v.optional(v.string()),
     /* The total the partner saw: if the price moved since (the surge as
        the pickup nears, a change in Preços), the booking is refused and the
        new price shown, rather than charge the guest another number. */
     seenPrice: v.number(),
   },
-  handler: async (ctx, a): Promise<{ orderNumber: string; token: string; total: number }> => {
-    const { vehicleId, guest, flight, returnFlight, notes, seenPrice, ...t } = a;
+  handler: async (ctx, a): Promise<{ id: string; orderNumber: string; token: string; total: number }> => {
+    const { vehicleId, guest, flight, returnFlight, notes, reference, seenPrice, ...t } = a;
     const { minHours } = await ctx.runQuery(internal.portalBooking.context, {});
     checkTrip(t, minHours);
     const name = guest.name.trim().replace(/\s+/g, " ");
@@ -542,7 +547,12 @@ export const book = action({
     if (!EMAIL.test(email)) throw new ConvexError("O email do hóspede não parece certo. É para lá que vai a confirmação.");
     if (phone.replace(/\D/g, "").length < 8) throw new ConvexError("Escreva o telemóvel do hóspede, com o indicativo. É por lá que o motorista fala com ele.");
     const r = await resolveTrip(t);
-    const [outFlight, backFlight] = await Promise.all([lookupFlight(ctx, flight, t.date), t.returnDate ? lookupFlight(ctx, returnFlight, t.returnDate) : Promise.resolve(null)]);
+    /* From the airport the flight lands; any other way, it leaves. */
+    const lands = eAeroporto(placeArg(r.from));
+    const [outFlight, backFlight] = await Promise.all([
+      lookupFlight(ctx, flight, t.date, lands ? "arrival" : "departure"),
+      t.returnDate ? lookupFlight(ctx, returnFlight, t.returnDate, lands ? "departure" : "arrival") : Promise.resolve(null),
+    ]);
     return await ctx.runMutation(internal.portalBooking.save, {
       trip: t,
       from: placeArg(r.from),
@@ -555,6 +565,7 @@ export const book = action({
       flight: outFlight ?? undefined,
       returnFlight: backFlight ?? undefined,
       notes: notes?.trim().slice(0, 1000) || undefined,
+      reference: reference?.trim().slice(0, 60) || undefined,
       seenPrice,
     });
   },
@@ -580,6 +591,7 @@ export const save = internalMutation({
     flight: v.optional(vFlight),
     returnFlight: v.optional(vFlight),
     notes: v.optional(v.string()),
+    reference: v.optional(v.string()),
     seenPrice: v.number(),
   },
   handler: async (ctx, a) => {
@@ -706,6 +718,7 @@ export const save = internalMutation({
       userId: p.user._id,
       userName: p.user.name,
       token,
+      reference: a.reference,
       createdAt: now,
     });
     /* The outbound carries the extras, the options and the experiences,
@@ -713,7 +726,7 @@ export const save = internalMutation({
     await ctx.db.patch(outboundId, { ...legFields(pricedLegs[0], money(total - backAmount)), pricingSnapshot: priced.snapshot });
     if (returnId) await ctx.db.patch(returnId, legFields(pricedLegs[1], backAmount));
 
-    return { orderNumber: stamp, token, total };
+    return { id: outboundId as string, orderNumber: stamp, token, total };
   },
 });
 
@@ -766,7 +779,27 @@ async function byToken(ctx: QueryCtx, token: string) {
   return o ? { b, o } : null;
 }
 
-/* The guest's payment page: the booking, without anyone's contacts. */
+/* A leg as the guest's page shows it: live flight, and the driver with the
+   phone from the day before (lib/portalTrips.ts). */
+async function guestLeg(ctx: QueryCtx, o: Doc<"orders">, paid: boolean, now: number) {
+  const direction = directionOf(o);
+  return {
+    from: o.departure?.location ?? "",
+    to: o.arrival?.location ?? "",
+    when: o.departureDate,
+    minutes: o.routeDurationMinutes ?? null,
+    direction,
+    flight: await flightOf(ctx, o, direction),
+    asksFlight: direction === "arrival" && !o.flightNumber?.trim() && o.status !== "cancelled" && o.status !== "completed",
+    driver: paid ? driverOf(o, now) : null,
+    done: o.status === "completed",
+    /* The operation can cancel one way only: the other still happens. */
+    cancelled: o.status === "cancelled",
+  };
+}
+
+/* The guest's page: the payment, and once paid the trip itself (the driver,
+   the flight). Without the guest's own contacts: the link gets forwarded. */
 export const payInfo = query({
   args: { token: v.string() },
   handler: async (ctx, { token }) => {
@@ -775,6 +808,8 @@ export const payInfo = query({
     const { b, o } = found;
     const page = await ctx.db.get(b.partnershipId);
     const back = o.relatedOrderId ? await ctx.db.get(o.relatedOrderId) : null;
+    /* Only the way out was cancelled: the page is still the way back's. */
+    const state = o.status === "cancelled" && back && stateOf(back) === "paid" ? "paid" : stateOf(o);
     return {
       partner: page?.name ?? "",
       logo: page?.logoId ? await urlDaImagem(ctx, page.logoId) : null,
@@ -788,9 +823,61 @@ export const payInfo = query({
       vehicle: o.vehicleName ?? "",
       flight: o.flightNumber ?? null,
       total: await totalOf(ctx, o),
-      state: stateOf(o),
+      state,
       language: o.language ?? "en",
+      legs: await Promise.all([o, ...(back ? [back] : [])].map((l) => guestLeg(ctx, l, state === "paid", Date.now()))),
     };
+  },
+});
+
+/* The guest types the flight the partner did not have: on an empty one, so
+   the link can't move a pickup the driver already has. The try is counted
+   before the lookup, which is paid: anyone with the link could otherwise
+   ask a hundred times in parallel. */
+const GUEST_FLIGHT_TRIES = 6;
+
+async function guestLegDoc(ctx: QueryCtx, token: string, leg: number) {
+  const found = await byToken(ctx, token);
+  if (!found) throw new ConvexError("Este link não existe.");
+  const back = found.o.relatedOrderId ? await ctx.db.get(found.o.relatedOrderId) : null;
+  const o = leg === 1 ? back : found.o;
+  if (!o || o.status === "cancelled" || o.status === "completed") throw new ConvexError("Esta viagem já não aceita alterações.");
+  if (o.paymentStatus !== "completed" && found.o.paymentStatus !== "completed") throw new ConvexError("O voo indica-se depois do pagamento.");
+  if (o.flightNumber?.trim()) throw new ConvexError("Esta viagem já tem voo.");
+  return { leg: o, outbound: found.o, row: found.b };
+}
+
+export const guestFlightClaim = internalMutation({
+  args: { token: v.string(), leg: v.number() },
+  handler: async (ctx, { token, leg }) => {
+    const { leg: o, row } = await guestLegDoc(ctx as unknown as QueryCtx, token, leg);
+    const tries = (row.flightTries ?? 0) + 1;
+    if (tries > GUEST_FLIGHT_TRIES) throw new ConvexError("Já tentou várias vezes. Diga-nos o voo por telefone ou WhatsApp.");
+    await ctx.db.patch(row._id, { flightTries: tries });
+    return { when: o.departureDate, way: wayOf(directionOf(o)) };
+  },
+});
+
+export const guestFlightSave = internalMutation({
+  args: { token: v.string(), leg: v.number(), number: v.string(), airline: v.optional(v.string()), info: v.optional(v.any()) },
+  handler: async (ctx, a) => {
+    const { leg, outbound } = await guestLegDoc(ctx as unknown as QueryCtx, a.token, a.leg);
+    await fillFlight(ctx, leg, outbound, a, "O hóspede");
+  },
+});
+
+/* A number nobody knows is only saved when the guest insists (`sure`):
+   once saved it can't be corrected from the link. */
+export const guestFlight = action({
+  args: { token: v.string(), leg: v.number(), flight: v.string(), sure: v.optional(v.boolean()) },
+  handler: async (ctx, { token, leg, flight, sure }): Promise<{ saved: boolean }> => {
+    const number = cleanFlightNumber(flight);
+    if (!number) throw new ConvexError("O número do voo não parece certo. Escreva-o como no bilhete, por exemplo TP1351.");
+    const { when, way }: { when: string; way: "arrival" | "departure" } = await ctx.runMutation(internal.portalBooking.guestFlightClaim, { token, leg });
+    const r = await ctx.runAction(internal.flights.lookupForPickup, { number, when, way }).catch(() => null);
+    if (!r && !sure) return { saved: false };
+    await ctx.runMutation(internal.portalBooking.guestFlightSave, { token, leg, number, airline: r?.airlineCompany, info: r?.amadeusFlightInfo });
+    return { saved: true };
   },
 });
 

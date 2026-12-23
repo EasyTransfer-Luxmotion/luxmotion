@@ -1,0 +1,542 @@
+import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
+import { action, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, mutation } from "./functions";
+import { eAeroporto } from "./lib/aeroportos";
+import { lisbonDay, lisbonToEpoch } from "./lib/automations/format";
+import { cleanFlightNumber } from "./flights";
+import { normalizarTelefone } from "./lib/contactos";
+import { notificar } from "./lib/notificar";
+import { facts, isTour, legOf, normaliseSearch, partnerLegOf } from "./lib/orderFacts";
+import { requirePartner } from "./lib/partnerAccess";
+import { DAY_MS, directionOf, driverOf, flightKey, flightOf, guestOf, missingOf, ownTrip, placeOf, portalRowOf, STATUS, wayOf } from "./lib/portalTrips";
+
+/*
+ * The partner portal as a front desk uses it (Início, 2026-12-23): who
+ * arrives and who leaves today, with the flight and the driver; what is
+ * still missing on the next trips; the guests who came and have no way
+ * back booked. Also the bell, the quick search and booking again.
+ *
+ * As in portal.ts, every function starts with requirePartner and the
+ * partner is always the session's.
+ */
+
+const HOUR = 3_600_000;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/* AAAA-MM-DD plus n days, on the calendar (no time zone involved). */
+export function plusDays(day: string, n: number): string {
+  return new Date(Date.parse(`${day}T12:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+}
+
+/* Orders keep «2026-12-23 14:35» (or with a «T»): by the day's first ten
+   characters, a day is everything from itself up to the next. */
+const dayBounds = (from: string, days = 1) => ({ lower: { key: from, inclusive: true }, upper: { key: plusDays(from, days), inclusive: false } });
+
+/* ─── A row ────────────────────────────────────────────────────────── */
+
+async function deskRow(ctx: QueryCtx, page: Doc<"partnerships">, id: string, now: number) {
+  const o = await ctx.db.get(id as Id<"orders">);
+  if (!o) return null;
+  const { isReturn, outbound } = await legOf(ctx, o);
+  /* Never another partner's order, whatever the facts say. */
+  if (outbound.partnershipId !== page._id) return null;
+  const direction = directionOf(o);
+  const made = await portalRowOf(ctx, outbound._id);
+  const bags = (o.checkedBaggage ?? 0) + (o.handbaggage ?? 0) + (o.backpacks ?? 0);
+  return {
+    id: o._id as string,
+    number: o.orderNumber ?? null,
+    leg: o.isRoundTrip || o.relatedOrderId ? (isReturn ? ("return" as const) : ("outbound" as const)) : null,
+    direction,
+    tour: isTour(o),
+    guest: guestOf(o),
+    reference: made?.reference ?? null,
+    when: o.departureDate,
+    from: placeOf(o.departure),
+    to: placeOf(o.arrival),
+    passengers: o.passengers,
+    bags,
+    vehicle: o.vehicleName ?? null,
+    status: STATUS[o.status] ?? o.status,
+    flight: await flightOf(ctx, o, direction),
+    driver: driverOf(o, now),
+    missing: missingOf(o, outbound, direction),
+  };
+}
+export type DeskRow = NonNullable<Awaited<ReturnType<typeof deskRow>>>;
+
+/* The ids of the partner's legs that count (not cancelled) in some days,
+   soonest first. */
+async function legsBetween(ctx: QueryCtx, pageId: Id<"partnerships">, from: string, days: number, limit: number): Promise<string[]> {
+  const pages = await Promise.all(
+    (["paid", "unpaid", "done"] as const).map((g) => facts.paginate(ctx, { namespace: ["partnerLeg", pageId, g], order: "asc", pageSize: limit, bounds: dayBounds(from, days) })),
+  );
+  return pages
+    .flatMap((p) => p.page)
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .slice(0, limit)
+    .map((i) => i.id);
+}
+
+/* ─── Início ───────────────────────────────────────────────────────── */
+
+const MAX_DAY = 80;
+
+/* A day at the desk, and how busy each of the next seven days is. */
+export const board = query({
+  /* The day comes from the browser, so the screen moves on at midnight. */
+  args: { day: v.string(), first: v.string() },
+  handler: async (ctx, { day, first }) => {
+    const p = await requirePartner(ctx);
+    if (!p.page) return null;
+    if (!DAY.test(day) || !DAY.test(first)) throw new ConvexError("Data inválida.");
+    const pageId = p.page._id;
+    const now = Date.now();
+    const week = Array.from({ length: 7 }, (_, i) => plusDays(first, i));
+    const counts = await facts.countBatch(
+      ctx,
+      week.flatMap((d) => (["paid", "unpaid", "done"] as const).map((g) => ({ namespace: ["partnerLeg", pageId, g], bounds: dayBounds(d) }))),
+    );
+    const rows: DeskRow[] = [];
+    for (const id of await legsBetween(ctx, pageId, day, 1, MAX_DAY)) {
+      const r = await deskRow(ctx, p.page, id, now);
+      if (r) rows.push(r);
+    }
+    rows.sort((a, b) => (a.when < b.when ? -1 : a.when > b.when ? 1 : 0));
+    return {
+      day,
+      week: week.map((d, i) => ({ day: d, trips: counts[i * 3]! + counts[i * 3 + 1]! + counts[i * 3 + 2]! })),
+      rows,
+    };
+  },
+});
+
+const LOOK_AHEAD_DAYS = 14;
+const LOOK_AHEAD_MAX = 60;
+/* How long a stay can be and still have its way back found. */
+const STAY_DAYS = 21;
+const RETURN_DAYS = LOOK_AHEAD_DAYS + STAY_DAYS;
+const RETURN_MAX = 240;
+
+/* What needs someone: the next two weeks' trips with something missing,
+   and the arrivals (a week back, two ahead) with no way back booked. */
+export const attention = query({
+  args: { today: v.string() },
+  handler: async (ctx, { today }) => {
+    const p = await requirePartner(ctx);
+    if (!p.page) return { items: [], returns: [] };
+    if (!DAY.test(today)) throw new ConvexError("Data inválida.");
+    const now = Date.now();
+    const pageId = p.page._id;
+
+    const items = [];
+    for (const id of await legsBetween(ctx, pageId, today, LOOK_AHEAD_DAYS, LOOK_AHEAD_MAX)) {
+      const r = await deskRow(ctx, p.page, id, now);
+      if (!r || !r.missing.length || r.status === STATUS.completed) continue;
+      const at = lisbonToEpoch(r.when);
+      /* A pickup that has passed can't be fixed any more. */
+      if (at === null || at < now) continue;
+      items.push({ id: r.id, guest: r.guest, when: r.when, direction: r.direction, missing: r.missing, urgent: at - now < DAY_MS });
+    }
+
+    /* Someone who arrived with us and has no trip after it: the return is
+       the easiest booking there is. By the phone, the email or the name. */
+    const recent = await legsBetween(ctx, pageId, plusDays(today, -7), 7 + RETURN_DAYS, RETURN_MAX);
+    const docs = (await Promise.all(recent.map((id) => ctx.db.get(id as Id<"orders">)))).filter((o): o is Doc<"orders"> => o !== null);
+    /* The departures are read a month ahead, the arrivals only while their
+       departure would be in what was read: a stay of ten days was listed as
+       having no way back because the way back was not looked at. */
+    const lastDay = recent.length === RETURN_MAX && docs.length ? docs[docs.length - 1]!.departureDate.slice(0, 10) : plusDays(today, RETURN_DAYS);
+    const lastArrival = [plusDays(lastDay, -STAY_DAYS), plusDays(today, LOOK_AHEAD_DAYS)].sort()[0]!;
+    /* The hotel's own address, typed for every guest, says nothing of who. */
+    const names = new Map<string, Set<string>>();
+    for (const o of docs) {
+      const email = o.customerEmail?.toLowerCase();
+      if (email) names.set(email, (names.get(email) ?? new Set()).add(guestOf(o).toLowerCase()));
+    }
+    const personal = (email: string | undefined) => (email && (names.get(email)?.size ?? 0) < 3 ? email : undefined);
+    const whoOf = (o: Doc<"orders">) => [personal(o.customerEmail?.toLowerCase()), normalizarTelefone(o.passengerWhatsapp ?? o.customerPhone ?? "") ?? undefined, guestOf(o).toLowerCase()].filter((x): x is string => Boolean(x));
+    const leaves = docs.filter((o) => directionOf(o) === "departure");
+    const returns = [];
+    for (const o of docs) {
+      if (o.isRoundTrip || o.relatedOrderId || isTour(o) || directionOf(o) !== "arrival") continue;
+      if (o.status === "pending" || o.departureDate.slice(0, 10) > lastArrival) continue;
+      const who = new Set(whoOf(o));
+      if (leaves.some((x) => x.departureDate > o.departureDate && whoOf(x).some((k) => who.has(k)))) continue;
+      if (!o.departure.placeId || !o.arrival.placeId) continue;
+      returns.push({ id: o._id as string, guest: guestOf(o), when: o.departureDate, passengers: o.passengers });
+      if (returns.length === 6) break;
+    }
+    return { items: items.slice(0, 12), returns };
+  },
+});
+
+/* ─── Live flights ─────────────────────────────────────────────────── */
+
+/* A lookup is paid (2 units), so a flight is asked about at most every 20
+   minutes, whoever is looking, from five hours before the pickup until it
+   lands (or takes off, on a departure), and never more than eight in one
+   go. A number nobody knows is given up after three empty answers. */
+const FLIGHT_EVERY = 20 * 60_000;
+const FLIGHT_BEFORE = 5 * HOUR;
+const FLIGHT_AFTER = 3 * HOUR;
+const FLIGHTS_PER_CALL = 8;
+const FLIGHT_MISSES = 3;
+type Due = { key: string; number: string; when: string; way: "arrival" | "departure" };
+
+/* Takes the flights that are due, marking them as asked in the same
+   transaction: two people with Início open don't pay twice. */
+export const claimFlights = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const p = await requirePartner(ctx);
+    if (!p.page) return [];
+    const now = Date.now();
+    /* Not «today»: a pickup at 00:30 is followed from the evening before. */
+    const from = lisbonDay(now - FLIGHT_AFTER);
+    const days = lisbonDay(now + FLIGHT_BEFORE) === from ? 1 : 2;
+    const out: Due[] = [];
+    for (const id of await legsBetween(ctx as unknown as QueryCtx, p.page._id, from, days, days * MAX_DAY)) {
+      if (out.length === FLIGHTS_PER_CALL) break;
+      const o = await ctx.db.get(id as Id<"orders">);
+      const number = o?.flightNumber ? cleanFlightNumber(o.flightNumber) : null;
+      const at = o ? lisbonToEpoch(o.departureDate) : null;
+      if (!o || !number || at === null || at - now > FLIGHT_BEFORE || now - at > FLIGHT_AFTER) continue;
+      const direction = directionOf(o);
+      const key = flightKey(number, o.departureDate.slice(0, 10), direction);
+      if (out.some((x) => x.key === key)) continue;
+      const known = await ctx.db
+        .query("flightChecks")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .first();
+      if (known && (known.settled || now - known.checkedAt < FLIGHT_EVERY)) continue;
+      if (known) await ctx.db.patch(known._id, { checkedAt: now });
+      else await ctx.db.insert("flightChecks", { key, checkedAt: now });
+      out.push({ key, number, when: o.departureDate, way: wayOf(direction) });
+    }
+    return out;
+  },
+});
+
+type RawMovement = { scheduledTime?: { local?: string }; terminal?: string };
+type RawFlight = { status?: string; arrival?: RawMovement; departure?: RawMovement };
+/* Nothing more to learn: it landed, or it left without a guest of ours to wait for. */
+const OVER = { arrival: /^(arrived|canceled|cancelled|diverted)$/i, departure: /^(departed|enroute|approaching|arrived|canceled|cancelled|diverted)$/i };
+const localTime = (t: string | undefined) => (t ? t.replace(" ", "T").slice(0, 16) : undefined);
+
+export const saveFlight = internalMutation({
+  args: {
+    key: v.string(),
+    status: v.optional(v.string()),
+    airline: v.optional(v.string()),
+    departs: v.optional(v.string()),
+    arrives: v.optional(v.string()),
+    departsScheduled: v.optional(v.string()),
+    arrivesScheduled: v.optional(v.string()),
+    terminal: v.optional(v.string()),
+  },
+  handler: async (ctx, { key, ...a }) => {
+    const row = await ctx.db
+      .query("flightChecks")
+      .withIndex("by_key", (q) => q.eq("key", key))
+      .first();
+    if (row) await ctx.db.patch(row._id, { ...a, misses: undefined, settled: OVER[key.endsWith("@out") ? "departure" : "arrival"].test(a.status ?? "") || undefined });
+  },
+});
+
+export const missFlight = internalMutation({
+  args: { key: v.string() },
+  handler: async (ctx, { key }) => {
+    const row = await ctx.db
+      .query("flightChecks")
+      .withIndex("by_key", (q) => q.eq("key", key))
+      .first();
+    if (!row) return;
+    const misses = (row.misses ?? 0) + 1;
+    /* One that was found before is only having a bad hour. */
+    await ctx.db.patch(row._id, { misses, settled: (misses >= FLIGHT_MISSES && !row.status) || undefined });
+  },
+});
+
+export const refreshFlights = action({
+  args: {},
+  handler: async (ctx): Promise<number> => {
+    const due: Due[] = await ctx.runMutation(internal.portalDesk.claimFlights, {});
+    await Promise.all(
+      due.map(async (f) => {
+        const r = await ctx.runAction(internal.flights.lookupForPickup, { number: f.number, when: f.when, way: f.way }).catch(() => null);
+        if (!r) {
+          await ctx.runMutation(internal.portalDesk.missFlight, { key: f.key });
+          return;
+        }
+        const info = r.amadeusFlightInfo as { rawFlightData?: RawFlight; departureDateTimeLocal?: string; arrivalTerminal?: string; departureTerminal?: string };
+        const raw = info.rawFlightData;
+        await ctx.runMutation(internal.portalDesk.saveFlight, {
+          key: f.key,
+          status: raw?.status,
+          airline: r.airlineCompany,
+          arrives: localTime(r.arrivalDateTimeLocal),
+          departs: localTime(info.departureDateTimeLocal),
+          arrivesScheduled: localTime(raw?.arrival?.scheduledTime?.local),
+          departsScheduled: localTime(raw?.departure?.scheduledTime?.local),
+          terminal: f.way === "arrival" ? info.arrivalTerminal : info.departureTerminal,
+        });
+      }),
+    );
+    return due.length;
+  },
+});
+
+/* ─── Filling in what is missing ───────────────────────────────────── */
+
+/* The partner fills in an empty flight or phone itself; changing one that
+   is there is a request to the operation (portal.requestChange), because
+   the driver may already be working with it. */
+async function openLeg(ctx: QueryCtx, id: string) {
+  const p = await requirePartner(ctx);
+  if (!p.page) throw new ConvexError("O seu acesso não tem página de reservas.");
+  const outbound = await ownTrip(ctx, p.page, id);
+  const leg = (await ctx.db.get(ctx.db.normalizeId("orders", id)!))!;
+  if (leg.status === "cancelled") throw new ConvexError("Esta reserva está cancelada.");
+  if (leg.status === "completed") throw new ConvexError("Esta viagem já foi feita.");
+  return { p, page: p.page, outbound, leg };
+}
+
+/* Also from the guest's own page (portalBooking.guestFlight). */
+export async function fillFlight(ctx: MutationCtx, leg: Doc<"orders">, outbound: Doc<"orders">, f: { number: string; airline?: string; info?: Doc<"orders">["amadeusFlightInfo"] }, who: string) {
+  await ctx.db.patch(leg._id, { flightNumber: f.number, airlineCompany: f.airline, amadeusFlightInfo: f.info, updatedAt: Date.now() });
+  await notificar(ctx, {
+    chave: `portalVoo:${leg._id}:${f.number}`,
+    tipo: "reserva",
+    titulo: `${who} indicou o voo da reserva ${outbound.orderNumber ?? ""}`.trim(),
+    detalhe: `${guestOf(leg)} · ${f.number}`,
+    href: outbound.orderNumber ? `/orders/${encodeURIComponent(outbound.orderNumber)}` : "/orders",
+  });
+}
+
+export const flightTarget = internalQuery({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    const { leg } = await openLeg(ctx, id);
+    if (leg.flightNumber?.trim()) throw new ConvexError("Esta viagem já tem voo. Para o mudar, peça a alteração.");
+    return { when: leg.departureDate, way: wayOf(directionOf(leg)) };
+  },
+});
+
+export const writeFlight = internalMutation({
+  args: { id: v.string(), number: v.string(), airline: v.optional(v.string()), info: v.optional(v.any()) },
+  handler: async (ctx, a) => {
+    const { p, outbound, leg } = await openLeg(ctx as unknown as QueryCtx, a.id);
+    if (leg.flightNumber?.trim()) throw new ConvexError("Esta viagem já tem voo. Para o mudar, peça a alteração.");
+    await fillFlight(ctx, leg, outbound, a, p.org.nome);
+  },
+});
+
+export const signedIn = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    await requirePartner(ctx);
+    return null;
+  },
+});
+
+export const addFlight = action({
+  /* `sure`: saves a number nobody knows. Without it the answer is only
+     «not found», because what is saved can't be corrected here. */
+  args: { id: v.string(), flight: v.string(), sure: v.optional(v.boolean()) },
+  handler: async (ctx, { id, flight, sure }): Promise<{ saved: boolean; found: boolean; airline: string | null; time: string | null }> => {
+    const { when, way }: { when: string; way: "arrival" | "departure" } = await ctx.runQuery(internal.portalDesk.flightTarget, { id });
+    const number = cleanFlightNumber(flight);
+    if (!number) throw new ConvexError("O número do voo não parece certo. Escreva-o como no bilhete, por exemplo TP1351.");
+    const r = await ctx.runAction(internal.flights.lookupForPickup, { number, when, way }).catch(() => null);
+    if (!r && !sure) return { saved: false, found: false, airline: null, time: null };
+    await ctx.runMutation(internal.portalDesk.writeFlight, { id, number, airline: r?.airlineCompany, info: r?.amadeusFlightInfo });
+    const leaves = (r?.amadeusFlightInfo as { departureDateTimeLocal?: string } | undefined)?.departureDateTimeLocal;
+    return { saved: true, found: Boolean(r), airline: r?.airlineCompany ?? null, time: (way === "arrival" ? r?.arrivalDateTimeLocal : leaves)?.slice(11, 16) ?? null };
+  },
+});
+
+/* The flight typed in the booking form, before there is a booking: it sets
+   the hour of the pickup. */
+export const findFlight = action({
+  args: { flight: v.string(), day: v.string(), way: v.union(v.literal("arrival"), v.literal("departure")) },
+  handler: async (ctx, { flight, day, way }): Promise<{ airline: string | null; day: string | null; time: string | null } | null> => {
+    await ctx.runQuery(internal.portalDesk.signedIn, {});
+    const number = cleanFlightNumber(flight);
+    if (!number || !DAY.test(day)) return null;
+    const r = await ctx.runAction(internal.flights.lookupForPickup, { number, when: day, way }).catch(() => null);
+    if (!r) return null;
+    const leaves = (r.amadeusFlightInfo as { departureDateTimeLocal?: string }).departureDateTimeLocal;
+    const at = (way === "arrival" ? r.arrivalDateTimeLocal : leaves) ?? null;
+    return { airline: r.airlineCompany ?? null, day: at?.slice(0, 10) ?? null, time: at?.slice(11, 16) ?? null };
+  },
+});
+
+export const addPhone = mutation({
+  args: { id: v.string(), phone: v.string() },
+  handler: async (ctx, { id, phone }) => {
+    const { p, outbound, leg } = await openLeg(ctx as unknown as QueryCtx, id);
+    if (leg.passengerWhatsapp?.trim() || leg.customerPhone?.trim()) throw new ConvexError("Esta viagem já tem telemóvel. Para o mudar, peça a alteração.");
+    const number = normalizarTelefone(phone);
+    if (!number || number.replace(/\D/g, "").length < 8) throw new ConvexError("Escreva o telemóvel com o indicativo do país.");
+    /* Both legs: the same guest goes and comes back. */
+    const other = leg.relatedOrderId ? await ctx.db.get(leg.relatedOrderId) : null;
+    for (const o of [leg, other]) if (o && !o.passengerWhatsapp?.trim() && !o.customerPhone?.trim()) await ctx.db.patch(o._id, { passengerWhatsapp: number, updatedAt: Date.now() });
+    await notificar(ctx, {
+      chave: `portalTelefone:${outbound._id}`,
+      tipo: "reserva",
+      titulo: `${p.org.nome} indicou o telemóvel da reserva ${outbound.orderNumber ?? ""}`.trim(),
+      detalhe: guestOf(leg),
+      href: outbound.orderNumber ? `/orders/${encodeURIComponent(outbound.orderNumber)}` : "/orders",
+    });
+  },
+});
+
+/* The partner's own reference (the room, the wedding), on a booking made
+   in the portal. */
+export const setReference = mutation({
+  args: { id: v.string(), reference: v.string() },
+  handler: async (ctx, { id, reference }) => {
+    const p = await requirePartner(ctx);
+    if (!p.page) throw new ConvexError("O seu acesso não tem página de reservas.");
+    const outbound = await ownTrip(ctx as unknown as QueryCtx, p.page, id);
+    const made = await portalRowOf(ctx as unknown as QueryCtx, outbound._id);
+    if (!made) throw new ConvexError("Só as reservas feitas no portal têm referência.");
+    await ctx.db.patch(made._id, { reference: reference.trim().slice(0, 60) || undefined });
+  },
+});
+
+/* ─── Booking again ────────────────────────────────────────────────── */
+
+type Prefill = { placeId: string; main: string; secondary: string; kind: "airport" | "address" };
+function prefillPlace(p: Doc<"orders">["departure"]): Prefill | null {
+  if (!p.placeId) return null;
+  const text = p.location;
+  const cut = text.indexOf(",");
+  return { placeId: p.placeId, main: p.name?.trim() || (cut > 0 ? text.slice(0, cut) : text), secondary: cut > 0 ? text.slice(cut + 1).trim() : "", kind: eAeroporto(p) ? "airport" : "address" };
+}
+
+/* A new booking from one that exists: the same trip again, or the way
+   back. The guest's contacts only when the partner typed them itself (a
+   booking made in the portal): the others are never shown to it. */
+export const prefill = query({
+  args: { id: v.string(), reverse: v.boolean() },
+  handler: async (ctx, { id, reverse }) => {
+    const p = await requirePartner(ctx);
+    const oid = ctx.db.normalizeId("orders", id);
+    const o = oid ? await ctx.db.get(oid) : null;
+    if (!p.page || !o) return null;
+    const { outbound } = await legOf(ctx, o);
+    if (outbound.partnershipId !== p.page._id) return null;
+    const made = await portalRowOf(ctx, outbound._id);
+    const from = prefillPlace(o.departure);
+    const to = prefillPlace(o.arrival);
+    return {
+      from: reverse ? to : from,
+      to: reverse ? from : to,
+      adults: o.adults ?? Math.max(1, o.passengers - (o.children ?? 0)),
+      children: o.children ?? 0,
+      luggage: { checked: o.checkedBaggage ?? 0, hand: o.handbaggage ?? 0, backpack: o.backpacks ?? 0 },
+      guest: {
+        name: guestOf(o),
+        email: made ? (outbound.customerEmail ?? "") : "",
+        phone: made ? (outbound.passengerWhatsapp ?? outbound.customerPhone ?? "") : "",
+        language: outbound.language ?? "en",
+        nif: made ? (outbound.customerNif ?? "") : "",
+      },
+      reference: made?.reference ?? "",
+    };
+  },
+});
+
+/* The guests this partner has booked for, to fill the form by the name. */
+export const guests = query({
+  args: { text: v.string() },
+  handler: async (ctx, { text }) => {
+    const p = await requirePartner(ctx);
+    const q = normaliseSearch(text).trim();
+    if (q.length < 2) return [];
+    const mine = await ctx.db
+      .query("portalBookings")
+      .withIndex("by_organizacao", (x) => x.eq("organizacaoId", p.org._id))
+      .order("desc")
+      .take(300);
+    const out = new Map<string, { name: string; email: string; phone: string; language: string; nif: string }>();
+    for (const b of mine) {
+      if (out.size === 5) break;
+      const o = await ctx.db.get(b.orderId);
+      if (!o) continue;
+      const name = guestOf(o);
+      const email = o.customerEmail ?? "";
+      /* By the name too: a hotel types its own address for many guests. */
+      const who = `${normaliseSearch(name).trim()}|${email.toLowerCase()}`;
+      if (out.has(who) || !normaliseSearch(`${name} ${email}`).includes(q)) continue;
+      out.set(who, { name, email, phone: o.passengerWhatsapp ?? o.customerPhone ?? "", language: o.language ?? "en", nif: o.customerNif ?? "" });
+    }
+    return [...out.values()];
+  },
+});
+
+/* ─── Quick search ─────────────────────────────────────────────────── */
+
+/* ⌘K: a guest, a booking number or a place, whatever the date. The ones
+   ahead first, soonest first; then the past, latest first. */
+export const find = query({
+  args: { text: v.string() },
+  handler: async (ctx, { text }) => {
+    const p = await requirePartner(ctx);
+    const q = normaliseSearch(text).trim();
+    if (!p.page || q.length < 2) return [];
+    const pageId = p.page._id;
+    const hits = await ctx.db
+      .query("orders")
+      .withSearchIndex("search_orders", (x) => x.search("searchText", q).eq("partnershipId", pageId))
+      .take(30);
+    const kept = [];
+    for (const o of hits) {
+      const leg = await partnerLegOf(ctx, o);
+      if (leg?.page === pageId) kept.push(o);
+    }
+    const today = lisbonDay(Date.now());
+    const ahead = kept.filter((o) => o.departureDate >= today).sort((a, b) => a.departureDate.localeCompare(b.departureDate));
+    const past = kept.filter((o) => o.departureDate < today).sort((a, b) => b.departureDate.localeCompare(a.departureDate));
+    return [...ahead, ...past].slice(0, 8).map((o) => ({
+      id: o._id as string,
+      guest: guestOf(o),
+      number: o.orderNumber ?? null,
+      when: o.departureDate,
+      from: placeOf(o.departure),
+      to: placeOf(o.arrival),
+      status: STATUS[o.status] ?? o.status,
+    }));
+  },
+});
+
+/* ─── The bell ─────────────────────────────────────────────────────── */
+
+export const notices = query({
+  args: {},
+  handler: async (ctx) => {
+    const p = await requirePartner(ctx);
+    const rows = await ctx.db
+      .query("portalNotices")
+      .withIndex("by_organizacao", (q) => q.eq("organizacaoId", p.org._id))
+      .order("desc")
+      .take(20);
+    const seen = p.user.noticesSeenAt ?? 0;
+    return {
+      unread: rows.filter((n) => n.at > seen).length,
+      rows: rows.map((n) => ({ id: n._id as string, kind: n.kind, title: n.title, detail: n.detail ?? null, orderId: (n.orderId as string | undefined) ?? null, at: n.at, unread: n.at > seen })),
+    };
+  },
+});
+
+export const seeNotices = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const p = await requirePartner(ctx);
+    await ctx.db.patch(p.user._id, { noticesSeenAt: Date.now() });
+  },
+});

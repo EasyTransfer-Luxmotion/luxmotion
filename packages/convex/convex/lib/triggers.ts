@@ -7,6 +7,7 @@ import { onRunChange } from "./automations/counts";
 import { onActivityForCalendar, onCardForCalendar, onOrderForCalendar } from "./calendarHooks";
 import { syncConversationFacts } from "./conversations";
 import { onContactForHistory, onOrgForHistory, onPageForHistory } from "./partnerChanges";
+import { onOrderForNotices, onPayoutForNotices, onRequestForNotices } from "./portalNotices";
 import type { DataModel } from "../_generated/dataModel";
 import { LEAD_TABLES, requestSearchText, searchTextOf, syncLeadFacts, syncAddonFacts, syncNewsletterFacts, syncOrderFacts } from "./orderFacts";
 
@@ -39,6 +40,14 @@ triggers.register("orders", async (ctx, change) => {
   await onOrderChange(ctx, change.oldDoc, o);
   /* The booking's event in Google Calendar (calendarSync.ts). */
   await onOrderForCalendar(ctx, change.oldDoc, o);
+  /* The partner portal's bell (lib/portalNotices.ts). */
+  await onOrderForNotices(ctx, change.oldDoc, o);
+});
+triggers.register("partnerPayouts", async (ctx, change) => {
+  await onPayoutForNotices(ctx, change.oldDoc, change.newDoc);
+});
+triggers.register("portalRequests", async (ctx, change) => {
+  await onRequestForNotices(ctx, change.oldDoc, change.newDoc);
 });
 
 /* The Conversas list and its counts (lib/conversations.ts). */

@@ -9,7 +9,7 @@ import { attachPage, partnerOfPage } from "./lib/partnerPages";
 import type { Doc, Id } from "./_generated/dataModel";
 import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
 import { inPortfolio } from "./lib/contactos";
-import { facts, driverKey } from "./lib/orderFacts";
+import { facts, driverKey, legOf } from "./lib/orderFacts";
 import { somarMeses, paraDia } from "./lib/orderLabels";
 import { DOCUMENTOS, estadoDaDocumentacao, type Tabela } from "./lib/avaliacao";
 import { pageArgs, pageOf } from "./lib/list";
@@ -322,6 +322,54 @@ export const setPortalUserBlocked = mutation({
     const org = (await ctx.db.get(u.organizacaoId))!;
     await ctx.db.patch(userId, { status: blocked ? "blocked" : u.tokenIdentifier ? "active" : "invited" });
     await recordPartnerEvent(ctx, org, "acesso", [{ field: "portal", label: "Portal", after: `${u.email}: ${blocked ? "acesso retirado" : "acesso reposto"}` }]);
+  },
+});
+
+/* The changes and cancellations a partner asked for from the portal, for
+   the booking's page in the dashboard, and the answer to them. */
+export const requestsOf = query({
+  args: { orderId: v.id("orders") },
+  handler: async (ctx, { orderId }) => {
+    await exigirAdmin(ctx, "reservas", "ver");
+    const o = await ctx.db.get(orderId);
+    if (!o) return [];
+    const { outbound } = await legOf(ctx, o);
+    const rows = await ctx.db
+      .query("portalRequests")
+      .withIndex("by_order", (q) => q.eq("orderId", outbound._id))
+      .order("desc")
+      .take(20);
+    const org = rows[0] ? await ctx.db.get(rows[0].organizacaoId) : null;
+    return rows
+      .filter((r) => !r.done)
+      .map((r) => ({
+        id: r._id,
+        kind: r.kind,
+        message: r.message,
+        by: r.userName,
+        partner: org?.nome ?? "",
+        at: r.createdAt,
+        outcome: r.outcome ?? null,
+        answer: r.answer ?? null,
+        answeredAt: r.answeredAt ?? null,
+        answeredBy: r.answeredBy ?? null,
+      }));
+  },
+});
+
+/* The answer goes to the partner's bell (lib/portalNotices.ts) and the
+   booking's sheet in the portal. It changes nothing on the booking: the
+   operation does that first, where it always does. */
+export const answerRequest = mutation({
+  args: { id: v.id("portalRequests"), outcome: v.union(v.literal("done"), v.literal("refused")), answer: v.string() },
+  handler: async (ctx, a) => {
+    const me = await exigirAdmin(ctx, "reservas");
+    const r = await ctx.db.get(a.id);
+    if (!r) throw new ConvexError("Este pedido já não existe.");
+    if (r.outcome) throw new ConvexError("Este pedido já foi respondido.");
+    const answer = a.answer.trim().slice(0, 600);
+    if (a.outcome === "refused" && answer.length < 3) throw new ConvexError("Diga ao parceiro porque não é possível.");
+    await ctx.db.patch(a.id, { outcome: a.outcome, answer: answer || undefined, answeredAt: Date.now(), answeredBy: me.name || me.email || "Equipa" });
   },
 });
 

@@ -7,6 +7,7 @@ import { applyStats, statsOf, type StoredContribution } from "./orderStats";
 import { chargedAmount } from "./chargedAmount";
 import { TIPO_DA_TABELA, estadoDe, grupoDe, resumo, type Qualquer } from "./requests";
 import { commissionOf } from "./partnerCommission";
+import { carsOf } from "./serviceCars";
 
 /*
  * Order facts: what each order counts for, kept up to date on every write.
@@ -158,8 +159,8 @@ export async function factsOf(ctx: Reader, o: Doc<"orders">): Promise<FactEntry[
     /* The driver's services (Parcerias → the partner's numbers): each leg
        is a trip someone drove, by trip date. The order keeps the driver's
        name, not an id (funis.atribuirMotorista). */
-    const driver = driverKey(o.motorista);
-    if (driver) out.push({ ns: ["driver", driver], key: o.departureDate, sum: 0 });
+    const drivers = new Set(carsOf(o).map((c) => driverKey(c.driver)));
+    for (const driver of drivers) if (driver) out.push({ ns: ["driver", driver], key: o.departureDate, sum: 0 });
     /* The partner's numbers (parceiros.lista/detalhe): bookings count the
        outbound legs only, revenue both. Filed by the outbound's creation, the
        moment the partner sold it. */

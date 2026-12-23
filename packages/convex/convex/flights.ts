@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { action } from "./_generated/server";
+import { action, internalAction } from "./_generated/server";
 import { aerodataboxRequest } from "./lib/aerodatabox";
 
 /*
@@ -71,6 +71,44 @@ export function pickFlight(flights: AdbFlight[], date: string): AdbFlight | null
   return pool.find((f) => PORTUGUESE_AIRPORTS.has(f.arrival?.airport?.iata ?? "")) ?? pool[pool.length - 1] ?? null;
 }
 
+/*
+ * The flight of a pickup, for the partner portal, which knows the day of the
+ * pickup and not the day of the flight. A daily flight that lands at 06:30
+ * left the evening before: `pickFlight` took the one *departing* that day,
+ * which lands the morning after, and the desk read «on time» of another
+ * plane. So: an arrival by its landing, a departure by its take-off, in a
+ * Portuguese airport if there is one, the nearest to the pickup.
+ */
+export type Way = "arrival" | "departure";
+const minutesOf = (local: string) => Date.parse(`${local.replace(" ", "T").slice(0, 16)}:00Z`) / 60_000;
+
+export function pickFlightFor(flights: AdbFlight[], when: string, way: Way): { flight: AdbFlight; gap: number } | null {
+  const end = (f: AdbFlight) => (way === "arrival" ? f.arrival : f.departure);
+  const pax = flights.filter((f) => !f.isCargo && f.arrival && end(f)?.scheduledTime?.local);
+  const here = pax.filter((f) => PORTUGUESE_AIRPORTS.has(end(f)?.airport?.iata ?? ""));
+  const pool = here.length ? here : pax;
+  if (!/[T ]\d{2}:\d{2}/.test(when)) {
+    const f = pool.find((x) => dayOf(end(x)!.scheduledTime!.local) === when.slice(0, 10));
+    return f ? { flight: f, gap: 0 } : null;
+  }
+  let best: { flight: AdbFlight; gap: number } | null = null;
+  for (const f of pool) {
+    /* Minutes from the flight to the pickup: a guest is met after landing and
+       leaves for the airport before take-off, so the wrong side counts double. */
+    const d = minutesOf(when) - minutesOf(end(f)!.scheduledTime!.local!);
+    const gap = way === "arrival" ? (d >= -15 ? Math.abs(d) : -2 * d) : d <= 0 ? -d : 2 * d;
+    if (!best || gap < best.gap) best = { flight: f, gap };
+  }
+  return best && best.gap <= 18 * 60 ? best : null;
+}
+
+/* Around midnight the flight is on the other side of the day. */
+export function otherDay(when: string, way: Way): string | null {
+  const hour = Number(/[T ](\d{2}):/.exec(when)?.[1] ?? NaN);
+  const move = way === "arrival" && hour < 4 ? -1 : way === "departure" && hour >= 18 ? 1 : 0;
+  return move ? new Date(Date.parse(`${when.slice(0, 10)}T12:00:00Z`) + move * 86_400_000).toISOString().slice(0, 10) : null;
+}
+
 /* The order keeps it as `amadeusFlightInfo`: a stored field, read by the
    site and the back-office, so the name stays. */
 export function toFlightInfo(f: AdbFlight, number: string) {
@@ -106,35 +144,56 @@ export function toFlightInfo(f: AdbFlight, number: string) {
   };
 }
 
+/* What AeroDataBox has for that number and day: 2 units each time. */
+async function fetchFlights(number: string, date: string): Promise<AdbFlight[]> {
+  if (!process.env.AERODATABOX_API_KEY) {
+    console.warn("[Voos] AERODATABOX_API_KEY não está definida: o voo não é confirmado.");
+    return [];
+  }
+  try {
+    const { url, headers } = aerodataboxRequest(`/flights/number/${encodeURIComponent(number)}/${date}?withAircraftImage=false&withLocation=false`);
+    const r = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+    /* 204: no flight with that number that day. */
+    if (r.status === 204 || r.status === 404) return [];
+    if (!r.ok) {
+      console.warn(`[Voos] A AeroDataBox respondeu ${r.status} para ${number} em ${date}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
+      return [];
+    }
+    const flights = (await r.json()) as AdbFlight[];
+    return Array.isArray(flights) ? flights : [];
+  } catch (e) {
+    console.warn(`[Voos] Pesquisa de ${number} em ${date} falhou: ${e instanceof Error ? e.message : e}`);
+    return [];
+  }
+}
+
 export const lookupFlightAction = action({
   args: {
     flightNumber: v.string(),
     departureDate: v.string(),
   },
   handler: async (_ctx, args) => {
-    const key = process.env.AERODATABOX_API_KEY;
     const number = cleanFlightNumber(args.flightNumber);
     const date = /^(\d{4}-\d{2}-\d{2})/.exec(args.departureDate.trim())?.[1];
-    if (!key) {
-      console.warn("[Voos] AERODATABOX_API_KEY não está definida: o voo não é confirmado.");
-      return null;
-    }
     if (!number || !date) return null;
-    try {
-      const { url, headers } = aerodataboxRequest(`/flights/number/${encodeURIComponent(number)}/${date}?withAircraftImage=false&withLocation=false`);
-      const r = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
-      /* 204: no flight with that number that day. */
-      if (r.status === 204 || r.status === 404) return null;
-      if (!r.ok) {
-        console.warn(`[Voos] A AeroDataBox respondeu ${r.status} para ${number} em ${date}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
-        return null;
-      }
-      const flights = (await r.json()) as AdbFlight[];
-      const f = Array.isArray(flights) ? pickFlight(flights, date) : null;
-      return f ? toFlightInfo(f, number) : null;
-    } catch (e) {
-      console.warn(`[Voos] Pesquisa de ${number} em ${date} falhou: ${e instanceof Error ? e.message : e}`);
-      return null;
+    const f = pickFlight(await fetchFlights(number, date), date);
+    return f ? toFlightInfo(f, number) : null;
+  },
+});
+
+/* For the portal: by the pickup («AAAA-MM-DD HH:MM», or only the day) and
+   which way the guest goes. */
+export const lookupForPickup = internalAction({
+  args: { number: v.string(), when: v.string(), way: v.union(v.literal("arrival"), v.literal("departure")) },
+  handler: async (_ctx, { number: raw, when, way }) => {
+    const number = cleanFlightNumber(raw);
+    if (!number || !/^\d{4}-\d{2}-\d{2}/.test(when)) return null;
+    let best = pickFlightFor(await fetchFlights(number, when.slice(0, 10)), when, way);
+    const other = otherDay(when, way);
+    if (other && (!best || best.gap > 6 * 60)) {
+      const second = pickFlightFor(await fetchFlights(number, other), when, way);
+      if (second && (!best || second.gap < best.gap)) best = second;
     }
+    return best ? toFlightInfo(best.flight, number) : null;
   },
 });

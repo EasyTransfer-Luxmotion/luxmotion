@@ -529,6 +529,28 @@ estão fechadas. Só as viagens a partir de 2026-12-18: as anteriores ficaram
 «paga» de propósito (em produção, 302 que nunca tiveram cartão). Cancelar ou
 marcar à mão antes disso continua a valer.
 
+**Casamentos** (desde 2026-12-23): vários carros por serviço, metade paga
+antes e metade depois.
+- **Carros** (`lib/serviceCars.ts`): uma reserva só, com `orders.cars` (um por
+  carro) e o `vehicleName` a dizer todos («2× Van + Classic»), que é o que as
+  listas, a agenda, as mensagens e a fatura leem. O motorista do primeiro
+  carro é o `motorista` da reserva; os dos outros ficam em `cars[i].driver`
+  (`funis.atribuirMotorista` com `carro`). **As automações só escrevem ao do
+  primeiro.** O cartão só passa a «Motorista atribuído» com todos atribuídos.
+  Mudam-se depois na ficha (`reservas.definirCarros`), só numa reserva que
+  veio de um orçamento: nas do site, o carro é o que o cliente pagou.
+- **50% + 50%** (`lib/installments.ts`): um casamento criado de um orçamento e
+  não pago por inteiro nasce com `installments`. O `paymentStatus` só passa a
+  `completed` com as duas metades, e é aí que sai a fatura-recibo, pelo total.
+  Para saber se a reserva está segura (confirmação ao cliente, lembretes)
+  usa-se `secured`, que já conta com a primeira metade. A segunda confirma-se
+  mesmo com a viagem concluída. Os confirmados antes disto dividem-se na ficha
+  (`reservas.dividirPagamento`).
+- **Um pedido feito à mão** guarda o serviço em `negocios.details` (data,
+  sítios, pessoas, carros), que preenche a folha «Confirmar e criar reservas».
+- **A taxa da Stripe** (`lib/stripeFee.ts`, 2%, estimativa) aparece nos
+  simuladores e em Finanças. É só informação: não entra no preço.
+
 **O Inbound chamava-se Parcerias** (chave `parcerias`, ecrã `/partner-leads`)
 até 2026-12-16. O `criarFunisIniciais` **apaga os funis com chave que não
 conhece, com os cartões**: por isso muda primeiro o nome dos que estão em
@@ -670,6 +692,38 @@ imagem de topo, o SEO e os dados da empresa; o titular convida colegas.
   `portalRequests`): vai para o sino e para o cartão da reserva, e a
   operação responde; nada muda sozinho. Uma reserva do portal ainda por
   pagar cancela-se logo (`portal.cancelUnpaid`).
+- **O balcão** (`portalDesk.ts`, `lib/portalTrips.ts`, desde 2026-12-23): o
+  Início do portal é o dia do hotel, com chegadas e saídas, o voo ao vivo, o
+  motorista, «Por tratar» (sem pagar, sem voo, sem telemóvel) e quem chegou
+  e não tem regresso. O telefone do motorista só aparece numa viagem paga e
+  a partir de 24 h antes da recolha (`driverOf`); o hóspede vê o mesmo na
+  página dele. Voo e telemóvel só se preenchem quando estão vazios: mudar o
+  que já lá está é um pedido à operação.
+- **Voos ao vivo são pagos**: `refreshFlights` só pergunta perto da recolha,
+  no máximo de 20 em 20 minutos por voo e nunca depois de aterrar (ou de
+  partir, numa saída); um número que nunca se encontrou desiste à terceira.
+  O hóspede só o escreve depois de pagar, num campo vazio, e tem 6 tentativas
+  por reserva (`flightTries`, contadas antes da pesquisa).
+- **O voo certo sai da recolha, não do dia** (`lookupForPickup`,
+  `pickFlightFor` em `flights.ts`): numa chegada conta a aterragem, numa
+  saída a descolagem, e perto da meia-noite pergunta-se também o dia do lado.
+  Escolher pelo dia de partida dava o avião da noite seguinte a quem aterra
+  às 06:30. O `lookupFlightAction` ficou como era, para o site.
+- **Um voo que não se encontra não se grava sem confirmação** (`sure`), no
+  portal e no link do hóspede: depois de gravado só a operação o muda.
+- **Sino do portal** (`portalNotices`, `lib/portalNotices.ts`): escrito pelos
+  gatilhos, na transação da mudança, e nunca lança erro (um pagamento não
+  pode falhar por causa de um aviso). O lido é por pessoa. Cancelar só uma
+  perna diz qual; as duas juntas dão um aviso só.
+- **Responder a um pedido** faz-se na ficha da reserva do dashboard
+  (`partners.requestsOf` e `answerRequest`): vai para o sino e para a reserva
+  do parceiro. Responder não muda a reserva.
+- **Referência** (`portalBookings.reference`, «Quarto 214»): é do parceiro,
+  nunca aparece ao hóspede.
+- **O link do hóspede serve também depois de pagar**: `/pagar/<token>` mostra
+  a viagem, o voo e o motorista. `portal.trip` devolve `flight` e `driver`
+  em texto e o resto em `flightInfo` e `driverInfo`: os primeiros só ficam
+  pelos portais publicados antes de 2026-12-23.
 - **Termos na página de pagamento**: `payStart` com `acceptTerms` grava
   `termsAcceptedAt` no `portalBookings`. O argumento é opcional só pelas
   páginas já publicadas antes da caixa.

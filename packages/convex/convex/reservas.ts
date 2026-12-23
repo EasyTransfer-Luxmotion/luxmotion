@@ -8,6 +8,8 @@ import { acertarCartaoDaOrigem } from "./lib/funilEstado";
 import { facts } from "./lib/orderFacts";
 import { facetOptions, readOrderList } from "./lib/orderList";
 import { tipoDaEncomenda } from "./lib/tipoServico";
+import { INSTALLMENT_LABEL, halves } from "./lib/installments";
+import { carsLabel, carsOf, cleanCars } from "./lib/serviceCars";
 
 /*
  * Reservas no dashboard (E2 do plano de reconstrução do back-office).
@@ -80,7 +82,9 @@ function destinos(o: Pick<Doc<"orders">, "status" | "paymentStatus">): Estado[] 
 
 function podeConfirmarPagamento(o: Pick<Doc<"orders">, "status" | "paymentStatus">): boolean {
   /* Os rascunhos ficam de fora: são carrinhos, muitas vezes sem cliente. */
-  return o.paymentStatus !== "completed" && (o.status === "pending" || o.status === "confirmed");
+  /* Concluded too: the second half of a wedding is paid after the day, and
+     the trip concludes by itself the morning after (tripCompletion.ts). */
+  return o.paymentStatus !== "completed" && (o.status === "pending" || o.status === "confirmed" || o.status === "completed");
 }
 
 function local(p: { location?: string; name?: string } | undefined): string {
@@ -324,6 +328,7 @@ export const detalhe = query({
         anuncio: origemAnuncio(o) || null,
         perna: pernaDe(o, outra),
       },
+      carros: carsOf(o).filter((c) => c.name),
       outra: outra ? resumo(outra) : null,
       extras: extras.map(resumo),
       pagamentos: pagamentos
@@ -347,6 +352,8 @@ export const detalhe = query({
       accoes: {
         estados: podeMexer ? destinos(o).map((para) => ({ para, rotulo: ROTULO[para] })) : [],
         confirmarPagamento: podeMexer && confirmaPagamentos && podeConfirmarPagamento(o),
+        carros: podeMexer && podeMudarCarros(o),
+        dividir: podeMexer && confirmaPagamentos && podeDividir(o),
       },
     };
   },
@@ -458,6 +465,9 @@ export const confirmarPagamento = mutation({
     /* Como foi pago de facto. Sem isto ficava o método da tentativa no
        checkout — um pagamento em dinheiro aparecia como "Cartão". */
     metodo: v.union(v.literal("cash"), v.literal("transferencia"), v.literal("link"), v.literal("tpa")),
+    /* Only this half came in (lib/installments.ts). Without it, everything
+       still missing did. */
+    parcela: v.optional(v.union(v.literal("before"), v.literal("after"))),
     operacao: v.string(),
   },
   handler: async (ctx, a) => {
@@ -487,6 +497,34 @@ export const confirmarPagamento = mutation({
     }
     if (!podeConfirmarPagamento(o)) {
       throw new ConvexError(`Uma reserva ${ROTULO[o.status].toLowerCase()} não pode ser dada como paga.`);
+    }
+
+    /* One half, with the other still to come: the booking stays to pay, and
+       the invoice waits for the second one. */
+    const plan = o.installments;
+    const half = a.parcela ? plan?.find((x) => x.key === a.parcela) : undefined;
+    if (a.parcela && !half) throw new ConvexError("Esta reserva não está dividida em 50% antes e 50% depois. Recarregue a página.");
+    if (half?.paidAt) return { resultado: "jaEstava" as const };
+    if (plan && half && plan.some((x) => x !== half && !x.paidAt)) {
+      const other = half.key === "before" ? "after" : "before";
+      await ctx.db.patch(o._id, {
+        installments: plan.map((x) => (x === half ? { ...x, paidAt: agora, method: a.metodo } : x)),
+        updatedAt: agora,
+      });
+      await ctx.db.insert("transactions", { amount: half.amount, bookingId: o._id, paymentMethod: a.metodo, status: "completed", timestamp: agora });
+      await ctx.db.insert("registoReservas", {
+        reservaId: o._id,
+        numero: o.orderNumber ?? "",
+        accao: "pagamento",
+        de: "pending",
+        para: "pending",
+        ator: quem.email ?? "",
+        operacao: a.operacao,
+        resultado: "feito",
+        nota: `Recebidos os ${INSTALLMENT_LABEL[half.key]}. Faltam os ${INSTALLMENT_LABEL[other]}.`,
+        em: agora,
+      });
+      return { resultado: "parcial" as const };
     }
 
     /* A outra perna lida antes da cadeia de pagamento, que também a paga:
@@ -527,9 +565,90 @@ export const confirmarPagamento = mutation({
       nota: outra ? `${outra.orderNumber ?? "A outra perna"} também ficou paga.` : undefined,
       em: agora,
     });
-    /* In the same transaction: nothing is announced unless the payment was saved. */
-    await ctx.scheduler.runAfter(0, internal.newBookings.announce, { orderId: o._id });
+    /* In the same transaction: nothing is announced unless the payment was
+       saved. A trip already done is not news, nor back on the board. */
+    if (o.status !== "completed") await ctx.scheduler.runAfter(0, internal.newBookings.announce, { orderId: o._id });
     return { resultado: "feito" as const };
+  },
+});
+
+/* The cars are chosen by hand only on a booking made from a quote: on the
+   site's, the car is what the customer paid for. */
+function podeMudarCarros(o: Pick<Doc<"orders">, "origemOrcamento" | "status">): boolean {
+  return Boolean(o.origemOrcamento) && o.status !== "cancelled";
+}
+
+export const definirCarros = mutation({
+  /* One name per car, in order: each keeps the driver of its place. */
+  args: { reservaId: v.id("orders"), carros: v.array(v.string()) },
+  handler: async (ctx, a) => {
+    const quem = await exigirAdmin(ctx, "reservas");
+    const o = await ctx.db.get(a.reservaId);
+    if (!o) throw new ConvexError("Esta reserva já não existe.");
+    if (!podeMudarCarros(o)) throw new ConvexError("Só se mudam os carros de uma reserva que veio de um orçamento e não foi cancelada.");
+    const names = cleanCars(a.carros);
+    if (!names.length) throw new ConvexError("Escolha pelo menos um carro.");
+    const before = carsOf(o);
+    /* A driver follows their car by name when it moved up in the list (the
+       first van taken out), instead of landing in another car. */
+    const free = [...before];
+    const next = names.map((name) => {
+      const at = free.findIndex((c) => c.name === name);
+      return { name, from: at >= 0 ? free.splice(at, 1)[0]! : null };
+    });
+    /* A car changed for another keeps the driver nobody else took. */
+    for (const c of next) if (!c.from && free.length) c.from = free.shift()!;
+    const agora = Date.now();
+    await ctx.db.patch(o._id, {
+      vehicleName: carsLabel(names),
+      cars: next.map((c, i) => ({ name: c.name, ...(i > 0 && c.from?.driver ? { driver: c.from.driver, driverPhone: c.from.phone ?? undefined } : {}) })),
+      motorista: next[0]!.from?.driver ?? undefined,
+      motoristaTelefone: next[0]!.from?.phone ?? undefined,
+      updatedAt: agora,
+    });
+    await ctx.db.insert("registoReservas", {
+      reservaId: o._id,
+      numero: o.orderNumber ?? "",
+      accao: "carros",
+      de: o.vehicleName ?? "",
+      para: carsLabel(names),
+      ator: quem.email ?? "",
+      operacao: `carros-${o._id}-${agora}`,
+      resultado: "feito",
+      em: agora,
+    });
+    return null;
+  },
+});
+
+/* A wedding confirmed before the halves existed, still to pay. */
+function podeDividir(o: Pick<Doc<"orders">, "tipoServico" | "installments" | "paymentStatus" | "status" | "totalAmount" | "relatedOrderId">): boolean {
+  return o.tipoServico === "casamento" && !o.installments && !o.relatedOrderId && (o.totalAmount ?? 0) > 0 && podeConfirmarPagamento(o);
+}
+
+export const dividirPagamento = mutation({
+  args: { reservaId: v.id("orders") },
+  handler: async (ctx, { reservaId }) => {
+    const quem = await exigirAdmin(ctx, "reservas", "editar", "pagamentos");
+    const o = await ctx.db.get(reservaId);
+    if (!o) throw new ConvexError("Esta reserva já não existe.");
+    if (o.installments) return null;
+    if (!podeDividir(o)) throw new ConvexError("Só um casamento por pagar se divide em 50% antes e 50% depois.");
+    const agora = Date.now();
+    await ctx.db.patch(o._id, { installments: halves(o.totalAmount!), updatedAt: agora });
+    await ctx.db.insert("registoReservas", {
+      reservaId: o._id,
+      numero: o.orderNumber ?? "",
+      accao: "pagamento",
+      de: "pending",
+      para: "pending",
+      ator: quem.email ?? "",
+      operacao: `dividir-${o._id}`,
+      resultado: "feito",
+      nota: "Pagamento dividido: 50% antes, 50% depois.",
+      em: agora,
+    });
+    return null;
   },
 });
 

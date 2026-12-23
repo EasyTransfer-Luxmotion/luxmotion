@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internalMutation } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { getDepartureArrivalFromBooking, buildOrderFromTourBooking } from "./tourBookings";
+import { outstandingOf } from "./lib/installments";
 
 export const updatePaymentStatus = internalMutation({
   args: {
@@ -87,9 +88,17 @@ export const updatePaymentStatus = internalMutation({
     if (args.paymentMethod) updates.paymentMethod = args.paymentMethod;
 
     if (args.paymentStatus === "completed") {
-      updates.status = "paid";
+      /* The half paid after the wedding arrives on a booking already done:
+         it stays concluded. */
+      updates.status = order.status === "completed" ? "completed" : "paid";
 
-      const orderAmount = (order as any).totalAmount || (order as any).price || 0;
+      /* In instalments, this payment is what was still missing. */
+      const paidAt = args.paymentDateTime ? new Date(args.paymentDateTime).getTime() : Date.now();
+      const remaining = order.installments ? outstandingOf(order.installments) : null;
+      if (order.installments) {
+        updates.installments = order.installments.map((x) => (x.paidAt ? x : { ...x, paidAt, method: args.paymentMethod }));
+      }
+      const orderAmount = remaining ?? ((order as any).totalAmount || (order as any).price || 0);
       const orderPaymentMethod = args.paymentMethod ?? order.paymentMethod ?? "unknown";
       await ctx.db.insert("transactions", {
         amount: args.amount || orderAmount,

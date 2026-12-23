@@ -120,6 +120,8 @@ describe("booking for a guest", () => {
     const price = await quoted(as);
     const r = await as.mutation(internal.portalBooking.save, trip(car, price));
     expect(r.total).toBe(price);
+    // «Reservar a volta» and «Abrir a reserva», right after booking.
+    expect(await as.query(api.portal.trip, { id: r.id })).toMatchObject({ guestToken: r.token });
     const o = await t.run((ctx) => ctx.db.query("orders").first());
     expect(o).toMatchObject({
       partnershipId: pageId,

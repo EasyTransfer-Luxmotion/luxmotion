@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { api } from "../convex/_generated/api";
-import { cleanFlightNumber, pickFlight, toFlightInfo, type AdbFlight } from "../convex/flights";
+import { api, internal } from "../convex/_generated/api";
+import { cleanFlightNumber, otherDay, pickFlight, pickFlightFor, toFlightInfo, type AdbFlight } from "../convex/flights";
 import { makeTest } from "./convex";
 
 const leg = (from: string, to: string, depLocal: string, arrLocal: string, extra: Partial<AdbFlight> = {}): AdbFlight => ({
@@ -33,6 +33,39 @@ describe("flights through AeroDataBox", () => {
     expect(pickFlight([cargo, a, b], "2026-12-21")).toBe(b);
     expect(pickFlight([a], "2026-12-20")).toBe(a);
     expect(pickFlight([], "2026-12-20")).toBeNull();
+  });
+
+  test("by the pickup: the overnight flight that lands that morning, not the one that leaves that day", async () => {
+    const lands = leg("JFK", "LIS", "2026-12-20 18:30-05:00", "2026-12-21 06:30+00:00");
+    const next = leg("JFK", "LIS", "2026-12-21 18:30-05:00", "2026-12-22 06:30+00:00");
+    expect(pickFlightFor([next, lands], "2026-12-21 07:00", "arrival")?.flight).toBe(lands);
+    expect(pickFlightFor([next, lands], "2026-12-21", "arrival")?.flight).toBe(lands);
+    expect(pickFlightFor([next], "2026-12-19 07:00", "arrival")).toBeNull();
+    /* Going home: the take-off after the pickup, not the one of that morning. */
+    const early = leg("LIS", "LHR", "2026-12-21 07:00+00:00", "2026-12-21 09:45+00:00");
+    const late = leg("LIS", "LHR", "2026-12-21 18:00+00:00", "2026-12-21 20:45+00:00");
+    expect(pickFlightFor([early, late], "2026-12-21 11:00", "departure")?.flight).toBe(late);
+    expect([otherDay("2026-12-21 00:40", "arrival"), otherDay("2026-12-31 22:30", "departure"), otherDay("2026-12-21 12:00", "arrival")]).toEqual(["2026-12-20", "2027-01-01", null]);
+  });
+
+  test("just after midnight the day before is asked too, and only then", async () => {
+    const t = makeTest();
+    vi.stubEnv("AERODATABOX_API_KEY", "k");
+    const days: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        const day = /(\d{4}-\d{2}-\d{2})\?/.exec(String(input))![1]!;
+        days.push(day);
+        return Response.json([leg("LHR", "LIS", `${day} 21:00+00:00`, `${day} 23:50+00:00`)]);
+      }),
+    );
+    const r = await t.action(internal.flights.lookupForPickup, { number: "TP1234", when: "2026-12-21 00:30", way: "arrival" });
+    expect(r?.arrivalDateTimeLocal).toBe("2026-12-20T23:50+00:00");
+    expect(days).toEqual(["2026-12-21", "2026-12-20"]);
+    days.length = 0;
+    await t.action(internal.flights.lookupForPickup, { number: "TP1234", when: "2026-12-21 23:55", way: "arrival" });
+    expect(days).toEqual(["2026-12-21"]);
   });
 
   test("the order keeps the same shape as with Amadeus, times in ISO, revised first", () => {
