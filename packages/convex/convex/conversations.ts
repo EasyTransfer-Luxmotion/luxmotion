@@ -495,8 +495,8 @@ export const send = action({
         if (!files.length) externalId = await sendWhatsAppText(c.handle, text);
       } else if (c.channel === "instagram") {
         const humanAgent = !c.lastInboundAt || Date.now() - c.lastInboundAt > IG_WINDOW;
-        for (const f of files) externalId = await sendInstagram(c.handle, { imageUrl: f.url! }, humanAgent);
-        if (text) externalId = await sendInstagram(c.handle, { text }, humanAgent);
+        for (const f of files) externalId = await sendInstagram(c.handle, { imageUrl: f.url! }, humanAgent, ctx);
+        if (text) externalId = await sendInstagram(c.handle, { text }, humanAgent, ctx);
       } else {
         const quoted = c.previous
           .filter((m) => m.direction === "in" && m.text)
@@ -532,7 +532,7 @@ export const attachMedia = internalMutation({
   args: { messageId: v.id("conversationMessages"), media: vMedia },
   handler: async (ctx, a) => {
     const m = await ctx.db.get(a.messageId);
-    if (!m) {
+    if (!m || m.withdrawn) {
       for (const f of a.media) await ctx.storage.delete(f.file);
       return null;
     }

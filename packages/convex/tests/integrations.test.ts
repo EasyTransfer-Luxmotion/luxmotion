@@ -190,13 +190,15 @@ describe("panel and health checks", () => {
     vi.stubEnv("INSTAGRAM_ACCESS_TOKEN", "EAAsecret");
     vi.stubEnv("INSTAGRAM_ACCOUNT_ID", "1784");
     let scopes = ["instagram_basic", "instagram_manage_messages"];
+    let subscribedApp = "other";
     const seen: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: URL | string) => {
         const u = new URL(String(input));
         seen.push(u.pathname);
-        if (u.pathname.endsWith("/debug_token")) return Response.json({ data: { scopes } });
+        if (u.pathname.endsWith("/debug_token")) return Response.json({ data: { scopes, app_id: "ours" } });
+        if (u.pathname.endsWith("/subscribed_apps")) return Response.json({ data: [{ app_id: subscribedApp, subscribed_fields: ["messages"] }] });
         return Response.json({ username: "luxmotion.tours", media_count: 163 });
       }),
     );
@@ -212,7 +214,11 @@ describe("panel and health checks", () => {
 
     vi.stubEnv("META_APP_SECRET", "s");
     vi.stubEnv("INSTAGRAM_WEBHOOK_VERIFY_TOKEN", "v");
-    expect((await check())?.detail).toContain("o token pode responder");
+    expect((await check())?.detail).toContain("pages_manage_metadata");
+    scopes.push("pages_manage_metadata", "pages_show_list", "pages_read_engagement");
+    expect((await check())?.detail).toContain("desta aplicação por confirmar");
+    subscribedApp = "ours";
+    expect((await check())?.detail).toContain("Subscrição de mensagens ativa");
     scopes = ["instagram_basic"];
     expect((await check())?.detail).toContain("não tem instagram_manage_messages");
 

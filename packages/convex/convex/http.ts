@@ -1,3 +1,6 @@
+import { receiveMirror } from "./instagramMirror";
+import { mirrorPath } from "./lib/instagramMirror";
+import { connectInstagram } from "./lib/instagramOAuth";
 import { stripeCheckoutPaymentStatus } from "./lib/stripeCheckout";
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
@@ -8,6 +11,11 @@ import { isVendorKey } from "./lib/integrations";
 import { eventTypeOf, externalIdOf, sameString, verifyWebhook } from "./lib/webhookSignatures";
 
 const http = httpRouter();
+http.route({ path: mirrorPath, method: "POST", handler: receiveMirror });
+
+for (const path of ["/instagram/connect", "/instagram/callback", "/instagram/result", "/instagram/unified/connect", "/instagram/unified/callback"] as const) {
+  http.route({ path, method: "GET", handler: httpAction(connectInstagram) });
+}
 
 // Rota para webhook de pagamento
 http.route({
@@ -856,12 +864,24 @@ http.route({
     } catch {
       return new Response("invalid json", { status: 400 });
     }
+    // Keep other Instagram accounts out of the audit log as well as the inbox.
+    // Always verify the original bytes above, before narrowing a batched event.
+    let raw = vendor === "evolution" ? stripSecrets(body) : body;
+    if (vendor === "instagram" && ["INSTAGRAM_LOGIN", "INSTAGRAM_AUTO"].includes(process.env.INSTAGRAM_PROVIDER ?? "")) {
+      const owner = process.env.INSTAGRAM_ACCOUNT_ID;
+      if (!owner) return new Response("unconfigured", { status: 503 });
+      const instagram = payload as { object?: unknown; entry?: { id?: string }[] } | null;
+      if (instagram?.object !== "instagram" || !Array.isArray(instagram.entry)) return new Response(null, { status: 204 });
+      const entry = instagram.entry.filter(item => item?.id === owner);
+      if (!entry.length) return new Response(null, { status: 204 });
+      payload = { object: "instagram", entry };
+      raw = JSON.stringify(payload);
+    }
     await ctx.runMutation(internal.integrations.recordEvent, {
       vendor,
       externalId: await externalIdOf(vendor, request.headers, body),
       type: eventTypeOf(vendor, payload),
-      /* Evolution puts its instance key in every body. */
-      raw: vendor === "evolution" ? stripSecrets(body) : body,
+      raw,
     });
     return new Response(null, { status: 204 });
   }),

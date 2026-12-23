@@ -3,6 +3,8 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+crons.daily("renew Instagram Login", { hourUTC: 4, minuteUTC: 10 }, internal.instagramLogin.refresh, {});
+
 // Trips driven yesterday become «concluída» (tripCompletion.ts). 03:30 UTC
 // is after midnight in Lisbon all year.
 crons.daily(

@@ -173,7 +173,7 @@ export async function recordMessage(ctx: MutationCtx, m: MessageInput): Promise<
     if (already) {
       const patch: Partial<Doc<"conversationMessages">> = {};
       if (m.by && !already.by) patch.by = m.by;
-      if (m.media?.length && !already.media?.length) patch.media = m.media;
+      if (!already.withdrawn && m.media?.length && !already.media?.length) patch.media = m.media;
       const filled = Boolean(m.text?.trim() && !already.text?.trim());
       if (filled) {
         patch.text = m.text;
@@ -233,6 +233,17 @@ export async function recordMessage(ctx: MutationCtx, m: MessageInput): Promise<
     await ctx.db.patch(thread._id, patch);
   }
   return { conversationId: thread._id, messageId, duplicate: false, created, contactoId: thread.contactoId ?? null, before: created ? null : thread };
+}
+
+export async function withdrawInstagramMessage(ctx: MutationCtx, m: Doc<"conversationMessages">, thread: Doc<"conversations">) {
+  const text = "Mensagem apagada pela pessoa.";
+  for (const f of m.media ?? []) await ctx.storage.delete(f.file);
+  await ctx.db.patch(m._id, { text, media: undefined, kind: "text", withdrawn: true, error: undefined });
+  const latest = await ctx.db.query("conversationMessages")
+    .withIndex("by_conversation_at", q => q.eq("conversationId", m.conversationId)).order("desc").first();
+  if (latest?._id === m._id) await ctx.db.patch(thread._id, { preview: text });
+  const bell = await ctx.db.query("notificacoes").withIndex("by_chave", q => q.eq("chave", `conversa:${m._id}`)).first();
+  if (bell) await ctx.db.patch(bell._id, { detalhe: text });
 }
 
 const RANK: Record<MessageStatus, number> = { queued: 0, sent: 1, delivered: 2, read: 3, failed: 4 };

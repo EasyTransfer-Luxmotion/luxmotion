@@ -78,6 +78,7 @@ describe("Instagram Direct", () => {
         if (u.pathname.endsWith("/IGSID-1")) return Response.json({ name: "Ana Costa", username: "ana.costa", profile_pic: "https://cdn.example/ana.jpg" });
         if (u.host === "cdn.example") return new Response(new Blob(["jpg"], { type: "image/jpeg" }));
         if (u.pathname.endsWith(`/${PAGE}/messages`)) {
+          expect(new Headers(init?.headers).get("authorization")).toBe("Bearer PAGE-TOKEN");
           sent.push({ url: String(input), body: JSON.parse(String(init?.body)) });
           return Response.json({ recipient_id: "IGSID-1", message_id: `mid.out.${sent.length}` });
         }
@@ -93,6 +94,135 @@ describe("Instagram Direct", () => {
     return r;
   }
   const dm = (mid: string, text: string, at = Date.now(), o: object = {}) => ({ sender: { id: "IGSID-1" }, recipient: { id: ACCOUNT }, timestamp: at, message: { mid, text, ...o } });
+
+  test("direct login accepts signed deliveries once, isolates accounts and uses only the Instagram token", async () => {
+    vi.stubEnv("INSTAGRAM_PROVIDER", "INSTAGRAM_LOGIN");
+    vi.stubEnv("INSTAGRAM_DIRECT_TOKEN", "direct-test");
+    vi.stubEnv("INSTAGRAM_DIRECT_APP_SECRET", "product-test");
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = new URL(url);
+      calls.push(u.pathname);
+      expect(u.hostname).toBe("graph.instagram.com");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer direct-test");
+      expect(u.search).not.toContain("token");
+      if (u.pathname.endsWith("/IGSID-1")) return Response.json({ username: "test_person" });
+      if (u.pathname.endsWith("/messages")) return Response.json({ message_id: "result" });
+      throw new Error("Unexpected request");
+    }));
+    async function deliver(id: string) {
+      const body = JSON.stringify({ object: "instagram", entry: [{ id, messaging: [dm("item-" + id, "Olá 🌙", 100)] }] });
+      const res = await t.fetch("/integrations/instagram", { method: "POST", body,
+        headers: new Headers({ "x-hub-signature-256": await metaSignature("product-test", body) }) });
+      await settle();
+      expect(res.status).toBe(204);
+    }
+    await deliver("555");
+    expect(await t.run(ctx => ctx.db.query("integrationEvents").collect())).toHaveLength(0);
+    await deliver(ACCOUNT);
+    await deliver(ACCOUNT);
+    const as = t.withIdentity(ident);
+    const { rows } = await as.query(api.conversations.list, { page: 0, pageSize: 20, channel: "instagram" });
+    expect(rows).toMatchObject([{ username: "test_person", handle: "IGSID-1" }]);
+    expect((await as.query(api.conversations.messages, { id: rows[0]!.id })).messages).toHaveLength(1);
+    expect(calls).toEqual(["/v26.0/IGSID-1"]);
+    await t.run(ctx => ctx.db.patch(rows[0]!.id, { lastInboundAt: Date.now() - 1000 }));
+    await as.action(api.conversations.send, { id: rows[0]!.id, text: "Synthetic only" });
+    expect(calls).toEqual(["/v26.0/IGSID-1", "/v26.0/" + ACCOUNT + "/messages"]);
+  });
+
+  test("direct mode without its credential cannot use the Page for the inbox", async () => {
+    vi.stubEnv("INSTAGRAM_PROVIDER", "INSTAGRAM_LOGIN");
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    await expect(t.action(internal.instagram.importConversations, {})).rejects.toThrow("Instagram Login");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  test("renewal verifies ownership, encrypts the credential, and rejects a different account", async () => {
+    vi.stubEnv("INSTAGRAM_DIRECT_TOKEN", "seed-test");
+    vi.stubEnv("INSTAGRAM_DIRECT_APP_ID", "333");
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ access_token: "next-test", expires_in: 60 * 86400 }))
+      .mockResolvedValueOnce(Response.json({ id: "123", user_id: ACCOUNT, username: "test_studio" }))
+      .mockResolvedValueOnce(Response.json({ id: "123", user_id: ACCOUNT, username: "test_studio" }))
+      .mockResolvedValueOnce(Response.json({ data: [{ app_id: "333", subscribed_fields: ["messages"] }] }));
+    vi.stubGlobal("fetch", fetcher);
+    const refresh = () => t.action(internal.instagramLogin.refresh, {});
+    expect(await refresh()).toBe("disabled");
+    vi.stubEnv("INSTAGRAM_PROVIDER", "INSTAGRAM_LOGIN");
+    vi.stubEnv("INSTAGRAM_DIRECT_ISSUED_AT", String(Date.now()));
+    expect(await refresh()).toBe("new");
+    vi.advanceTimersByTime(2 * 86400000);
+    expect(await refresh()).toBe("renewed");
+    expect(await refresh()).toBe("current");
+    expect(await t.action(internal.instagramLogin.check, {})).toEqual({ username: "test_studio", direct: true, subscribed: true });
+    expect(fetcher.mock.calls[2][1].headers.Authorization).toBe("Bearer next-test");
+    const rows = await t.run(ctx => ctx.db.query("instagramCredentials").collect());
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toMatch(/seed-test|next-test/);
+    vi.advanceTimersByTime(55 * 86400000);
+    fetcher.mockResolvedValueOnce(Response.json({ access_token: "wrong", expires_in: 60 * 86400 }))
+      .mockResolvedValueOnce(Response.json({ id: "123", user_id: "999", username: "test_studio" }));
+    await expect(refresh()).rejects.toThrow("account mismatch");
+    expect(await t.run(ctx => ctx.db.query("instagramCredentials").collect())).toEqual(rows);
+  });
+
+  test("preflight and health check require a subscription belonging to our app, with no writes to Meta", async () => {
+    vi.stubEnv("INSTAGRAM_DIRECT_TOKEN", "direct-test");
+    vi.stubEnv("INSTAGRAM_DIRECT_APP_ID", "333");
+    vi.stubEnv("INSTAGRAM_DIRECT_APP_SECRET", "product-test");
+    vi.stubEnv("INSTAGRAM_WEBHOOK_VERIFY_TOKEN", "verify-test");
+    let app = "999";
+    const fetcher = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const u = new URL(url);
+      expect(init?.method ?? "GET").toBe("GET");
+      if (u.hostname === "graph.facebook.com" && u.pathname.endsWith("/" + ACCOUNT))
+        return Response.json({ username: "test_studio", media_count: 7 });
+      expect(u.hostname).toBe("graph.instagram.com");
+      if (u.pathname.endsWith("/me")) return Response.json({ id: "123", user_id: ACCOUNT, username: "test_studio" });
+      if (u.pathname.endsWith("/subscribed_apps")) return Response.json({ data: [{ app_id: app, subscribed_fields: ["messages"] }] });
+      throw new Error("Unexpected request");
+    });
+    vi.stubGlobal("fetch", fetcher);
+    expect(await t.action(internal.instagramLogin.check, {})).toMatchObject({ direct: false, subscribed: false });
+    app = "333";
+    vi.stubEnv("INSTAGRAM_PROVIDER", "INSTAGRAM_LOGIN");
+    await t.withIdentity(ident).action(api.integrationHealth.checkNow, { vendor: "instagram" });
+    const check = await t.run(ctx => ctx.db.query("integrationChecks").withIndex("by_vendor", q => q.eq("vendor", "instagram")).first());
+    expect(check?.ok).toBe(true);
+    expect(check?.detail).toContain("Instagram Login @test_studio");
+    expect(check?.detail).not.toContain("direct-test");
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+
+  test("a withdrawn Instagram message leaves no retrievable attachment, content, preview or bell detail", async () => {
+    graph();
+    const body = dm("mid.rev", "LUX-TEST-22", Date.now(), { attachments: [
+      { type: "image", payload: { url: "https://cdn.example/test" } },
+    ] });
+    await post([body]);
+    const original = await t.run(ctx => ctx.db.query("conversationMessages").first());
+    const file = original!.media![0]!.file;
+    const withdrawn = dm("mid.rev", "", Date.now(), { is_deleted: true });
+    await post([{ ...withdrawn, sender: { id: "another" } }]);
+    expect((await t.run(ctx => ctx.db.get(original!._id)))?.text).toBe("LUX-TEST-22");
+    await post([withdrawn]);
+    await post([{ ...body, timestamp: body.timestamp + 1 }]);
+    const late = await t.run(ctx => ctx.storage.store(new Blob(["late"])));
+    await t.mutation(internal.conversations.attachMedia, { messageId: original!._id, media: [{ file: late, mime: "image/png" }] });
+    await t.run(async ctx => {
+      expect(await ctx.storage.getUrl(file)).toBeNull();
+      expect(await ctx.storage.getUrl(late)).toBeNull();
+      const m = await ctx.db.get(original!._id);
+      expect(m?.withdrawn).toBe(true);
+      expect(m?.media).toBeUndefined();
+      expect(m?.text).toBe("Mensagem apagada pela pessoa.");
+      expect((await ctx.db.get(original!.conversationId))?.preview).toBe(m?.text);
+      expect((await ctx.db.query("notificacoes").first())?.detalhe).toBe(m?.text);
+      expect((await ctx.db.query("integrationEvents").collect()).every(e => !e.raw)).toBe(true);
+    });
+    expect(sent).toHaveLength(0);
+  });
 
   test("a DM: its thread with the person's name, @ and photo, once; the bell; a page reply from the app comes in as ours", async () => {
     graph();
@@ -187,7 +317,7 @@ describe("Instagram Direct", () => {
     const id = row!.id;
 
     await as.action(api.conversations.send, { id, text: "Bom dia Ana!" });
-    expect(sent[0]!.url).toContain(`/${PAGE}/messages?access_token=PAGE-TOKEN`);
+    expect(sent[0]!.url).toBe(`https://graph.facebook.com/v21.0/${PAGE}/messages`);
     expect(sent[0]!.body).toEqual({ recipient: { id: "IGSID-1" }, message: { text: "Bom dia Ana!" }, messaging_type: "RESPONSE" });
 
     await t.run((ctx) => ctx.db.patch(id, { lastInboundAt: now - 3 * 24 * 60 * 60 * 1000 }));

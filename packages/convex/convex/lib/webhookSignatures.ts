@@ -137,8 +137,12 @@ export async function verifyWebhook(vendor: VendorKey, secret: string, headers: 
       return verifyDocusign(secret, headers, body);
     case "evolution":
       return verifyToken(secret, headers);
-    case "instagram":
-      return verifyMeta(secret, headers, body);
+    case "instagram": {
+      if (await verifyMeta(secret, headers, body)) return true;
+      const product = process.env.INSTAGRAM_DIRECT_APP_SECRET;
+      if (!["INSTAGRAM_LOGIN", "INSTAGRAM_AUTO"].includes(process.env.INSTAGRAM_PROVIDER ?? "") || !product || !process.env.INSTAGRAM_ACCOUNT_ID) return false;
+      return verifyMeta(product, headers, body);
+    }
     default:
       return false;
   }

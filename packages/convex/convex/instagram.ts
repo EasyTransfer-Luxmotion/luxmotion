@@ -1,8 +1,12 @@
+import { mirrorKey } from "./lib/instagramMirror";
+import { unifiedGraph } from "./lib/instagramUnified";
 import { ConvexError, v } from "convex/values";
+import { activeLogin, directGraph, verifyInstagramIdentity } from "./lib/instagramLogin";
+import { messagingCredential } from "./instagramLogin";
 import { simulated, simulatedId } from "./lib/simulated";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, internalQuery, query, type ActionCtx } from "./_generated/server";
-import { bellFor, conversationSearchText, previewOf, recordMessage, updateStatus } from "./lib/conversations";
+import { withdrawInstagramMessage, bellFor, conversationSearchText, previewOf, recordMessage, updateStatus } from "./lib/conversations";
 import { kindOfAttachment, readGraphMessage, readInstagramEvent, type GraphMessage } from "./lib/instagramMessages";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
@@ -132,18 +136,19 @@ function credentials(): { token: string; accountId: string } {
 }
 
 /** Nunca deixar o token entrar numa mensagem de erro ou num log. */
-async function graphGet(path: string, params: Record<string, string>, token: string) {
-  const url = new URL(`${graphBase()}${path}`);
+async function graphGet(path: string, params: Record<string, string>, token: string, base = graphBase()) {
+  const url = new URL(base + path);
   for (const [k, value] of Object.entries(params)) url.searchParams.set(k, value);
-  url.searchParams.set("access_token", token);
 
-  const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+  const res = await fetch(url, {
+    headers: { Authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(20_000),
+  });
   const body = await res.json().catch(() => ({}) as Record<string, unknown>);
 
   if (!res.ok) {
     const detail = (body as { error?: { message?: string; type?: string } }).error;
     throw new Error(
-      `Graph API ${res.status}: ${detail?.message ?? res.statusText}${
+      `Graph API ${res.status}: ${detail?.message?.replaceAll(token, "[redigido]") ?? res.statusText}${
         detail?.type ? ` (${detail.type})` : ""
       }`,
     );
@@ -246,7 +251,7 @@ export const syncInstagram = internalAction({
 /* ─── Direct messages (Conversas) ─────────────────────────────────────── */
 
 /*
- * Instagram messaging goes through the Facebook page the account is linked
+ * In Page mode Instagram messaging goes through the Facebook page the account is linked
  * to: the System User token reaches the page (pages_show_list) and its
  * page token answers in the page's name. Read per send: a cached page token
  * would outlive a token rotated in the env.
@@ -261,16 +266,28 @@ async function pageOf(): Promise<{ pageId: string; pageToken: string }> {
   return { pageId: page.id, pageToken: page.access_token };
 }
 
+/* Keep messaging separate from the website feed. A failed operation is never
+   retried with a different token or a different provider. */
+async function inbox(ctx: ActionCtx | undefined) {
+  if (ctx ? await activeLogin(ctx) : ["INSTAGRAM_LOGIN", "INSTAGRAM_AUTO"].includes(process.env.INSTAGRAM_PROVIDER ?? "")) {
+    if (!ctx) throw new Error("Instagram Login requires an action context");
+    const { accountId, token, unified } = await messagingCredential(ctx);
+    return { base: unified ? unifiedGraph : directGraph, endpoint: accountId, token, accountId, unified };
+  }
+  const { pageId, pageToken } = await pageOf();
+  return { base: graphBase(), endpoint: pageId, token: pageToken, accountId: credentials().accountId, unified: false };
+}
+
 /* One message to one person (their IGSID). Past 24 h since their last
    message it goes as a human agent, which Meta allows up to 7 days. */
-export async function sendInstagram(igsid: string, content: { text: string } | { imageUrl: string }, humanAgent: boolean): Promise<string | undefined> {
+export async function sendInstagram(igsid: string, content: { text: string } | { imageUrl: string }, humanAgent: boolean, ctx?: ActionCtx): Promise<string | undefined> {
   /* Simulated (lib/simulated.ts): the account is production's. */
   if (simulated()) return simulatedId();
-  const { pageId, pageToken } = await pageOf();
+  const { base, endpoint, token } = await inbox(ctx);
   const message = "text" in content ? { text: content.text } : { attachment: { type: "image", payload: { url: content.imageUrl } } };
-  const res = await fetch(`${graphBase()}/${pageId}/messages?access_token=${encodeURIComponent(pageToken)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
+  const res = await fetch(`${base}/${endpoint}/messages`, {
+    method: "POST", redirect: "error",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
     body: JSON.stringify({
       recipient: { id: igsid },
       message,
@@ -280,7 +297,7 @@ export async function sendInstagram(igsid: string, content: { text: string } | {
   });
   const body = (await res.json().catch(() => ({}))) as { message_id?: string; error?: { message?: string; code?: number } };
   if (!res.ok) {
-    const why = body.error?.message ?? res.statusText;
+    const why = body.error?.message?.replaceAll(token, "[redigido]") ?? res.statusText;
     throw new ConvexError(
       body.error?.code === 10 || /outside of allowed window/i.test(why)
         ? "O Instagram recusou: a janela para responder a esta pessoa fechou."
@@ -294,8 +311,8 @@ export async function sendInstagram(igsid: string, content: { text: string } | {
    link expires, so the file is copied into Convex storage. */
 async function profileOf(ctx: ActionCtx, igsid: string): Promise<{ name?: string; username?: string; avatar?: Id<"_storage"> }> {
   try {
-    const { pageToken } = await pageOf();
-    const p = (await graphGet(`/${igsid}`, { fields: "name,username,profile_pic" }, pageToken)) as { name?: string; username?: string; profile_pic?: string };
+    const { token, base } = await inbox(ctx);
+    const p = (await graphGet(`/${encodeURIComponent(igsid)}`, { fields: "name,username,profile_pic" }, token, base)) as { name?: string; username?: string; profile_pic?: string };
     let avatar: Id<"_storage"> | undefined;
     if (p.profile_pic) {
       const img = await fetch(p.profile_pic, { signal: AbortSignal.timeout(20_000) });
@@ -316,7 +333,7 @@ export const onEvent = internalAction({
   args: { eventId: v.id("integrationEvents") },
   handler: async (ctx, { eventId }) => {
     const event = await ctx.runQuery(internal.integrations.eventBody, { eventId });
-    if (!event?.raw || event.status !== "received") return;
+    if (!event?.raw || event.status !== "received" || event.vendor !== "instagram") return;
     let items;
     try {
       items = readInstagramEvent(JSON.parse(event.raw), process.env.INSTAGRAM_ACCOUNT_ID ?? "");
@@ -348,7 +365,22 @@ export const onEvent = internalAction({
       });
       if (r.duplicate) continue;
       await storeAttachments(ctx, r.messageId, item.mid, item.attachments.map((a) => a.url));
+      // Only live incoming DMs. The separate job can fail without blocking the Meta webhook.
+      if (!item.echo && mirrorKey("source"))
+        await ctx.scheduler.runAfter(0, internal.instagramMirror.deliver, { messageId: r.messageId });
     }
+    await ctx.runMutation(internal.instagram.finishEvent, { eventId });
+  },
+});
+
+/* Message content has already moved to the inbox. Keep only the event audit metadata. */
+export const finishEvent = internalMutation({
+  args: { eventId: v.id("integrationEvents") },
+  handler: async (ctx, { eventId }) => {
+    const e = await ctx.db.get(eventId);
+    if (e?.vendor === "instagram") await ctx.db.patch(eventId, {
+      raw: undefined, ...(e.status === "received" ? { status: "ignored" as const } : {}),
+    });
   },
 });
 
@@ -377,26 +409,32 @@ async function storeAttachments(ctx: ActionCtx, messageId: Id<"conversationMessa
 export const importConversations = internalAction({
   args: { conversations: v.optional(v.number()), messages: v.optional(v.number()) },
   handler: async (ctx, a) => {
-    const { accountId } = credentials();
-    const { pageId, pageToken } = await pageOf();
+    const { base, endpoint, token, accountId, unified } = await inbox(ctx);
+    if (unified) {
+      const owner = await graphGet("/" + accountId, { fields: "id,username" }, token, base) as { id?: string; username?: string };
+      if (owner?.id !== accountId || !owner.username || owner.username.toLowerCase() !== process.env.INSTAGRAM_EXPECTED_USERNAME)
+        throw new Error("Instagram account mismatch");
+    }
+    if (base === directGraph) await verifyInstagramIdentity(token, accountId);
     const list = (await graphGet(
-      `/${pageId}/conversations`,
+      `/${endpoint}/conversations`,
       { platform: "instagram", fields: "id,participants,updated_time", limit: String(Math.min(a.conversations ?? 10, 50)) },
-      pageToken,
+      token, base,
     )) as { data?: { id: string; participants?: { data?: { id: string; username?: string }[] } }[] };
     let threads = 0;
     let added = 0;
     let filled = 0;
     for (const conv of list.data ?? []) {
+      if (!conv.participants?.data?.some(p => p.id === accountId)) continue;
       const other = conv.participants?.data?.find((p) => p.id !== accountId);
       if (!other) continue;
       const page = (await graphGet(
-        `/${conv.id}/messages`,
+        `/${encodeURIComponent(conv.id)}/messages`,
         {
           fields: "id,created_time,from,message,is_unsupported,story,shares,attachments{mime_type,image_data,video_data,file_url,generic_template}",
           limit: String(Math.min(a.messages ?? 25, 100)),
         },
-        pageToken,
+        token, base,
       )) as { data?: GraphMessage[] };
       const messages = (page.data ?? []).slice().reverse();
       if (!messages.length) continue;
@@ -509,7 +547,12 @@ export const applyUpdate = internalMutation({
         .query("conversationMessages")
         .withIndex("by_external", (q) => q.eq("externalId", item.mid))
         .first();
-      if (m) await ctx.db.patch(m._id, { text: "Mensagem apagada pela pessoa.", media: undefined });
+      if (!m || m.channel !== "instagram" || m.withdrawn) return null;
+      const thread = await ctx.db.get(m.conversationId);
+      if (thread?.channel !== "instagram" || thread.handle !== item.igsid) return null;
+      await withdrawInstagramMessage(ctx, m, thread);
+      if (m.direction === "in" && mirrorKey("source"))
+        await ctx.scheduler.runAfter(0, internal.instagramMirror.deliver, { messageId: m._id });
       return null;
     }
     if (item.kind === "read") {

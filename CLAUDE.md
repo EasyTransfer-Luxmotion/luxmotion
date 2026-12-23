@@ -355,6 +355,15 @@ ainda não, porque falta confirmar a API do CloudTalk.
   No painel da Meta, subscrever `messages`, `messaging_seen` e `message_echoes`.
   Responde-se até 24 h depois da última mensagem da pessoa; até 7 dias como
   `HUMAN_AGENT`; depois disso é recusado.
+  - **Login próprio do Instagram** (`instagramLogin.ts`, `lib/instagramOAuth.ts`,
+    `lib/instagramUnified.ts`, desde 2026-12-23): com
+    `INSTAGRAM_PROVIDER=INSTAGRAM_AUTO`, as mensagens usam a autorização dada em
+    `/instagram/connect` (cifrada em `instagramCredentials`) e, até haver uma
+    válida, a Página. O feed do site continua no `INSTAGRAM_ACCESS_TOKEN`.
+  - **Espelho para development** (`instagramMirror.ts`): com
+    `INSTAGRAM_DEV_MIRROR_SECRET`, cada mensagem recebida em produção é copiada
+    para development, num só sentido. São mensagens de clientes a sério; tirar
+    a variável em produção pára a cópia.
 - **Email**: com `RESEND_INBOUND_DOMAIN`, o que sai de um fio leva
   `reply_to: r+<id da conversa>@domínio`, e a resposta volta como
   `email.received` (`emailInbound.ts`) sem a parte citada. Sem a variável, as

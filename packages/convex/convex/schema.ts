@@ -55,6 +55,16 @@ export const vQuoteDetails = v.object({
 });
 
 export default defineSchema({
+  // Development only. Keep aliases for repeated deliveries and tombstones for late retries.
+  instagramMirrorReceipts: defineTable({
+    source: v.string(), messageId: v.optional(v.id("conversationMessages")),
+  }).index("by_source", ["source"]),
+
+  // Encrypted credentials. Unified grants carry a configuration ID and a verified zero expiry.
+  instagramCredentials: defineTable({
+    accountId: v.string(), seedId: v.string(), iv: v.bytes(), ciphertext: v.bytes(), expiresAt: v.number(), configId: v.optional(v.string()),
+  }).index("by_account", ["accountId"]),
+
   orders: defineTable({
     orderNumber: v.optional(v.string()),
     // For round trips: link to related order (outbound <-> return)
@@ -2822,6 +2832,7 @@ export default defineSchema({
 
   conversationMessages: defineTable({
     conversationId: v.id("conversations"),
+    withdrawn: v.optional(v.boolean()),
     channel: vConversationChannel,
     direction: v.union(v.literal("in"), v.literal("out")),
     kind: v.union(

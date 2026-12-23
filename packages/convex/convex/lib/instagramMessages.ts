@@ -17,7 +17,7 @@ export type IgItem =
       at: number;
     }
   | { kind: "read"; igsid: string; mid: string | null; at: number }
-  | { kind: "deleted"; mid: string };
+  | { kind: "deleted"; mid: string; igsid: string };
 
 const str = (x: unknown) => (typeof x === "string" && x.trim() ? x : null);
 
@@ -26,18 +26,20 @@ export function readInstagramEvent(body: unknown, accountId: string): IgItem[] {
   if (root.object !== "instagram" || !Array.isArray(root.entry)) return [];
   const out: IgItem[] = [];
   for (const entry of root.entry as Record<string, unknown>[]) {
+    if (!accountId || (entry?.id && entry.id !== accountId)) continue;
     for (const m of (Array.isArray(entry?.messaging) ? entry.messaging : []) as Record<string, any>[]) {
       const sender = str(m?.sender?.id);
       const recipient = str(m?.recipient?.id);
       const at = typeof m?.timestamp === "number" ? m.timestamp : Date.now();
       /* The other side: the sender, unless the account itself sent it. */
+      if (sender !== accountId && recipient !== accountId) continue;
       const igsid = sender === accountId ? recipient : sender;
       if (!igsid) continue;
       if (m.message) {
         const mid = str(m.message.mid);
         if (!mid) continue;
         if (m.message.is_deleted) {
-          out.push({ kind: "deleted", mid });
+          out.push({ kind: "deleted", mid, igsid });
           continue;
         }
         const attachments = (Array.isArray(m.message.attachments) ? m.message.attachments : [])

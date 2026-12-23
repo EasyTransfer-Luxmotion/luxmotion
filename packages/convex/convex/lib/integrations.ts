@@ -233,9 +233,9 @@ export const VENDORS: readonly IntegrationVendor[] = [
     purpose: "Feed do site e mensagens diretas, pela mesma app da Meta.",
     where: ["Homepage: a secção do Instagram, com o perfil e as publicações", "Conversas: as mensagens diretas, para ler e responder"],
     notes: [
-      "O token é o de um utilizador de sistema da app «EasyTransfer x Impact» (começa por EAA) e não expira; precisa de instagram_manage_messages para as mensagens.",
+      "O feed usa o token do utilizador de sistema da EasyTransfer. As Conversas usam uma autorização própria do Instagram. A ligação pela Página continua disponível.",
       "O feed atualiza uma vez por dia (05:00 UTC). Sem ligação, o site mostra as imagens de reserva.",
-      "As mensagens precisam do App Secret e do webhook do Instagram subscrito no painel da Meta (messages, messaging_seen, message_echoes), com o verify token daqui.",
+      "Confirme a subscrição de messages na app e na conta profissional. No Unified Login, confirme as permissões de perfil e mensagens da conta profissional.",
     ],
     env: [
       { name: "INSTAGRAM_ACCESS_TOKEN", label: "Token (EAA…)" },

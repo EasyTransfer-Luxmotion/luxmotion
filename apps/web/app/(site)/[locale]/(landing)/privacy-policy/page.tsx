@@ -91,6 +91,8 @@ export default async function PrivacyPolicyPage({
       title: t("section8Title"),
       body: (
         <div className="flex flex-col">
+          <p>{t("instagramUse")}</p>
+          <p id="instagram" className="scroll-mt-24">{t("instagramDeletion")}</p>
           <p>{t("section8Body")}</p>
           <PolicyBulletList>
             <PolicyBullet>

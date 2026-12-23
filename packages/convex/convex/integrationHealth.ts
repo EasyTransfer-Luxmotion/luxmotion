@@ -1,3 +1,4 @@
+import { activeLogin } from "./lib/instagramLogin";
 import { v } from "convex/values";
 import { aerodataboxRequest } from "./lib/aerodatabox";
 import { ApolloError, apiProfile } from "./lib/apollo";
@@ -188,21 +189,44 @@ const CHECKS: Partial<Record<VendorKey, (ctx: ActionCtx) => Promise<CheckResult>
   },
 
   /* The feed's account, and whether the token may also answer messages. */
-  async instagram() {
+  async instagram(ctx) {
     const feed = await checkInstagramFeed();
     if (!feed.ok) return feed;
+    const mode = await activeLogin(ctx);
+    if (mode) {
+      if (!env("META_APP_SECRET") || (mode === "instagram" && !env("INSTAGRAM_DIRECT_APP_SECRET")) || !env("INSTAGRAM_WEBHOOK_VERIFY_TOKEN"))
+        return { ok: false, detail: `${feed.detail} Configuração do webhook de Instagram Login incompleta.` };
+      const login = await ctx.runAction(internal.instagramLogin.check, {});
+      if (login.unified) return { ok: true, detail: `${feed.detail} Unified Login @${login.username}. Token sem expiração e subscrição de mensagens ativa.` };
+      return { ok: login.subscribed, detail: `${feed.detail} Instagram Login @${login.username}. ${login.subscribed
+        ? "Subscrição de mensagens ativa. Receção do público por confirmar."
+        : "A Meta não confirmou a subscrição de mensagens desta aplicação."}` };
+    }
     const token = env("INSTAGRAM_ACCESS_TOKEN");
     const version = env("INSTAGRAM_GRAPH_VERSION") || "v21.0";
     const r = await call(
       `https://graph.facebook.com/${version}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(token)}`,
     );
-    const scopes = r.ok ? (((await r.json().catch(() => null)) as { data?: { scopes?: string[] } } | null)?.data?.scopes ?? []) : [];
+    const info = r.ok ? ((await r.json().catch(() => null)) as { data?: { scopes?: string[]; app_id?: string; is_valid?: boolean } } | null)?.data : null;
+    if (!info?.scopes || info.is_valid === false) return { ok: true, detail: `${feed.detail} Não foi possível confirmar as permissões das mensagens.` };
+    const scopes = info.scopes;
     if (!scopes.includes("instagram_manage_messages")) return { ok: true, detail: `${feed.detail} As mensagens não: o token não tem instagram_manage_messages.` };
     /* Said «faltam o App Secret e o verify token» with only one of them missing. */
-    const missing = [!env("META_APP_SECRET") && "o App Secret", !env("INSTAGRAM_WEBHOOK_VERIFY_TOKEN") && "o verify token"].filter(Boolean);
+    const missing = [!env("META_APP_SECRET") && "o App Secret", !env("INSTAGRAM_WEBHOOK_VERIFY_TOKEN") && "o verify token",
+      ...["instagram_basic", "pages_manage_metadata", "pages_show_list", "pages_read_engagement"].filter(scope => !scopes.includes(scope))].filter(Boolean);
     if (missing.length)
-      return { ok: true, detail: `${feed.detail} Para as mensagens ${missing.length === 1 ? "falta" : "faltam"} ${missing.join(" e ")}.` };
-    return { ok: true, detail: `${feed.detail} Mensagens: o token pode responder.` };
+      return { ok: true, detail: `${feed.detail} Para as mensagens ${missing.length === 1 ? "falta" : "faltam"} ${missing.join(", ")}.` };
+    const account = env("INSTAGRAM_ACCOUNT_ID");
+    if (!info.app_id || !/^\d+$/.test(account)) return { ok: true, detail: `${feed.detail} Subscrição de mensagens por confirmar.` };
+    const subscription = await call(`https://graph.facebook.com/${version}/${account}/subscribed_apps`, {
+      headers: { Authorization: `Bearer ${token}` }, redirect: "error",
+    });
+    const result = subscription.ok ? await subscription.json().catch(() => null) as { data?: { app_id?: string; id?: string; subscribed_fields?: string[] }[] } | null : null;
+    if (!Array.isArray(result?.data)) return { ok: true, detail: `${feed.detail} A Meta não confirmou a subscrição de mensagens.` };
+    const active = result.data.some(a => (a.app_id ?? a.id) === info.app_id && a.subscribed_fields?.includes("messages"));
+    return { ok: true, detail: `${feed.detail} ${active
+      ? "Subscrição de mensagens ativa. Receção do público por confirmar."
+      : "Subscrição de mensagens desta aplicação por confirmar na conta de Instagram."}` };
   },
 
   /* The balance is read-only and every key may read it; the key's prefix
