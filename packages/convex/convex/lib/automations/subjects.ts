@@ -72,6 +72,8 @@ export type Booking = {
   partnerEmails: string[];
   /* The partner's margin on this leg. */
   commission: number;
+  /* The leg in the drivers' app: the first car's trip. */
+  live: { link: string | null; etaMinutes: number | null; car: string } | null;
 };
 
 export async function loadBooking(ctx: Reader, legId: Id<"orders">): Promise<Booking | null> {
@@ -95,7 +97,29 @@ export async function loadBooking(ctx: Reader, legId: Id<"orders">): Promise<Boo
     else partnerEmails.push(...(await ownerEmails(ctx, partnership._id)));
   }
   const commission = partnership ? await commissionOf(ctx, leg, outbound, isReturn) : 0;
-  return { leg, outbound, isReturn, other, partnership, product, portal, partnerEmails, commission, when: momentOf(leg, product) };
+  const live = await liveOf(ctx, leg);
+  return { leg, outbound, isReturn, other, partnership, product, portal, partnerEmails, commission, live, when: momentOf(leg, product) };
+}
+
+/* HOST_URL is the site's address in this deployment. Without it there is no
+   link, and the message that needs one is skipped: a link to another
+   environment's site would open «viagem não encontrada». */
+async function liveOf(ctx: Reader, leg: Doc<"orders">): Promise<Booking["live"]> {
+  const trips = await ctx.db
+    .query("driverTrips")
+    .withIndex("by_order", (q) => q.eq("orderId", leg._id).eq("car", 0))
+    .order("desc")
+    .take(20);
+  const t = trips.find((x) => x.state !== "released");
+  if (!t) return null;
+  const base = process.env.HOST_URL?.trim().replace(/\/+$/, "");
+  const driver = await ctx.db.get(t.driverId);
+  const car = driver ? (await ctx.db.get(driver.contactId))?.motorista?.viaturas[0] : undefined;
+  return {
+    link: base ? `${base}/{lang}/viagem/${t.token}` : null,
+    etaMinutes: t.eta?.to === "pickup" ? t.eta.minutes : null,
+    car: car ? [[car.marca, car.modelo, car.cor].filter(Boolean).join(" ").trim(), car.matricula].filter(Boolean).join(" · ") : "",
+  };
 }
 
 /* The active owners of the partner whose page this is. */
@@ -256,6 +280,9 @@ export function bookingValues(b: Booking, recipient: Recipient, lang: Language, 
     link_pagamento: b.portal?.payLink ?? "",
     reservado_por: b.portal?.by ?? "",
     comissao: b.commission > 0 ? formatMoney(b.commission, lang) : "",
+    link_viagem: b.live?.link?.replace("{lang}", lang) ?? "",
+    chegada: b.live?.etaMinutes != null ? `${b.live.etaMinutes} min` : "",
+    viatura: b.live?.car ?? "",
     ...productValues(b, lang),
   };
 }

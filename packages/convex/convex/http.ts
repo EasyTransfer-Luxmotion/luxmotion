@@ -1,3 +1,4 @@
+import { receive as receiveLocation } from "./driverTracking";
 import { receiveMirror } from "./instagramMirror";
 import { mirrorPath } from "./lib/instagramMirror";
 import { connectInstagram } from "./lib/instagramOAuth";
@@ -12,6 +13,8 @@ import { eventTypeOf, externalIdOf, sameString, verifyWebhook } from "./lib/webh
 
 const http = httpRouter();
 http.route({ path: mirrorPath, method: "POST", handler: receiveMirror });
+/* The drivers' phones, from the background (driverTracking.ts). */
+http.route({ path: "/drivers/location", method: "POST", handler: receiveLocation });
 
 for (const path of ["/instagram/connect", "/instagram/callback", "/instagram/result", "/instagram/unified/connect", "/instagram/unified/callback"] as const) {
   http.route({ path, method: "GET", handler: httpAction(connectInstagram) });
@@ -238,7 +241,11 @@ http.route({
       const usedMethod = paymentStatus === "completed"
         ? (paymentIntentId ? await getUsedMethod(paymentIntentId) : "stripe")
         : undefined;
-      if (kind === "tour" || orderNumber.startsWith("TB")) {
+      if (kind === "extra") {
+        /* Seats, waiting or a tip of a trip (driverGuest.ts): never the
+           booking's own payment. An unpaid page changes nothing. */
+        if (paymentStatus === "completed") await ctx.runMutation(internal.driverMoney.extraPaid, { ref: orderNumber, method: usedMethod, amount: amountEur });
+      } else if (kind === "tour" || orderNumber.startsWith("TB")) {
         await ctx.runAction(internal.tourBookings.completeTourBookingPayment, {
           bookingNumber: orderNumber,
           paymentStatus,

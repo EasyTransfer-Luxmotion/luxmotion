@@ -1,5 +1,6 @@
 export interface StripeCheckoutInput {
-  kind: "transfer" | "tour";
+  /* "extra": seats, waiting or a tip of a trip already driven (driverGuest.ts). */
+  kind: "transfer" | "tour" | "extra";
   method?: "ccard" | "mbway" | "mb";
   orderNumber: string;
   orderId: string;

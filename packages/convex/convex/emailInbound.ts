@@ -4,6 +4,8 @@ import type { Id } from "./_generated/dataModel";
 import { internalAction } from "./_generated/server";
 import { internalMutation } from "./functions";
 import { addToCardDay, bellFor, handleOf, previewOf, recordMessage } from "./lib/conversations";
+import { paraDia } from "./lib/orderLabels";
+import { parseOtaMail } from "./lib/otaMail";
 import { stripQuoted } from "./lib/quotedText";
 
 /*
@@ -26,6 +28,13 @@ type Received = {
   text?: string;
   html?: string;
   created_at?: string;
+  message_id?: string;
+  cc?: string[];
+  bcc?: string[];
+  /* Who the message was delivered for: of a mailbox rule's forward, `to` is
+     still the hotel's own address. */
+  received_for?: string[];
+  headers?: Record<string, unknown>;
 };
 
 async function resend<T>(path: string): Promise<T | null> {
@@ -56,6 +65,17 @@ export function threadTokenOf(to: string[] | undefined): string | null {
     if (m) return m[1]!;
   }
   return null;
+}
+
+/* The partner's token in b+<token>@domain (portalInbox.ts), wherever the
+   delivery left it: typed as the recipient, or only in what the forwarding
+   mailbox wrote. The body is never looked at. */
+export function partnerTokenOf(email: Pick<Received, "to" | "cc" | "bcc" | "received_for" | "headers">): string | null {
+  const domain = process.env.RESEND_INBOUND_DOMAIN?.trim().toLowerCase();
+  if (!domain) return null;
+  const h = Object.entries(email.headers ?? {}).filter(([k]) => /^(?:delivered-to|x-forwarded-to|x-original-to|envelope-to|received|to|cc)$/i.test(k));
+  const where = JSON.stringify([email.to, email.cc, email.bcc, email.received_for, h]).toLowerCase().slice(0, 50_000);
+  return new RegExp(`(?:^|[^a-z0-9._%+-])b\\+([0-9a-f]{32})@${domain.replace(/\./g, "\\.")}(?![a-z0-9.-]*[a-z0-9])`).exec(where)?.[1] ?? null;
 }
 
 function htmlToText(html: string): string {
@@ -98,6 +118,16 @@ export const onEvent = internalAction({
       return;
     }
     const from = addressOf(email.from);
+    /* A reservation a partner forwards: a draft in its portal, and never a
+       conversation of ours. */
+    const partnerToken = partnerTokenOf(email);
+    if (partnerToken) {
+      const at = email.created_at ? Date.parse(email.created_at) || Date.now() : Date.now();
+      const mail = parseOtaMail({ subject: email.subject, from: email.from, text: email.text, html: email.html, receivedDay: paraDia(at) });
+      const taken = await ctx.runMutation(internal.portalInbox.receive, { token: partnerToken, messageId: (email.message_id || emailId).slice(0, 400), from: (email.from ?? "").slice(0, 200), at, mail });
+      await ctx.runMutation(internal.integrations.markEventStatus, { eventId, status: taken === "refused" ? "ignored" : "linked", error: taken === "refused" ? "Endereço de reservas de um parceiro que já não existe, ou emails a mais." : undefined });
+      return;
+    }
     const text = stripQuoted(email.text ?? htmlToText(email.html ?? ""));
     const r = await ctx.runMutation(internal.emailInbound.ingest, {
       eventId,

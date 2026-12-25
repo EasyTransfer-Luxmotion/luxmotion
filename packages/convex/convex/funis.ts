@@ -14,7 +14,7 @@ import { aplicarEtapaNaOrigem } from "./lib/funilEstado";
 import { ativarCarteira } from "./contactos";
 import { normalizarTelefone } from "./lib/contactos";
 import { euros, type TabelaLead } from "./lib/leadSummary";
-import { arquivarNoDrive, exigirDocumentosValidados, zona } from "./candidaturas";
+import { arquivarNoDrive, exigirDocumentosValidados, evaluationLine, zona } from "./candidaturas";
 import { tipoDaEncomenda, tipoDoPedido } from "./lib/tipoServico";
 import { categoriasDe, estadoDaDocumentacao, type Documentacao, type Tabela } from "./lib/avaliacao";
 import { halves, progressOf } from "./lib/installments";
@@ -686,7 +686,7 @@ export const mover = mutation({
         negocioId: id,
         tipo: destino.tipo === "aberta" ? "etapa" : destino.tipo,
         por: quem(acesso),
-        texto: `${origem?.nome ?? "?"} → ${destino.nome}${destino.tipo === "perdido" ? ` · ${motivoLimpo}` : ""}`,
+        texto: `${origem?.nome ?? "?"} → ${destino.nome}${destino.tipo === "perdido" ? ` · ${motivoLimpo}` : ""}${funil.chave === "candidaturas" && destino.tipo !== "aberta" && n.origemId ? await evaluationLine(ctx, n.origem as Tabela, n.origemId) : ""}`,
         em: agora,
       });
     }

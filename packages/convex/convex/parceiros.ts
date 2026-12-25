@@ -42,7 +42,7 @@ const RESERVADOS = new Set([
   "partner-guide", "partners", "privacy-policy", "refund", "schools",
   "terms-and-conditions", "tours", "ultra-luxury-tours", "wedding", "wedding-planner",
   "wedding-whitelabel", "whitelabel", "checkout", "payment", "preview-site",
-  "checkout-preview", "partnership-preview", "admin", "api",
+  "checkout-preview", "partnership-preview", "viagem", "widget", "admin", "api",
 ]);
 
 function erroDoSlug(slug: string): string | null {

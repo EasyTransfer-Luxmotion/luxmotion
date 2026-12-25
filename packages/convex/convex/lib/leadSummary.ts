@@ -376,6 +376,11 @@ export function mapearPartnerLead(d: Doc<"partnerLeads">): LeadSummary {
       ["Volume estimado", d.estimatedMonthlyVolume],
       ["Cidade", d.city],
       ["Como nos conheceu", d.howDidYouHear],
+      /* Only from /registar in the portal. The tax number stays out, as in
+         the applications: it goes to the organisation when it is approved. */
+      ["Site", d.website],
+      ["Mensagem", d.message],
+      ["Pedido feito em", d.source === "portal" ? "Portal de parceiros" : undefined],
       ["Recebido", formatarData(d.createdAt)],
     ]),
   };

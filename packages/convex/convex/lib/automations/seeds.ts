@@ -721,6 +721,72 @@ Met vriendelijke groet,`,
       en: { subject: "Thank you for confirming", body: "Hello {nome},\n\nThank you for confirming! Everything is booked in and we will take care of every detail. Before the day we will be in touch to sort out anything left.\n\nKind regards,\n{remetente}" },
     },
   },
+  /* The trip itself, step by step, from the drivers' app. */
+  {
+    key: "tripEnRoute",
+    name: "Motorista a caminho (WhatsApp)",
+    channel: "whatsapp",
+    audience: "external",
+    texts: {
+      pt: { body: `Olá {nome} 👋 O seu motorista, {motorista}, já vai a caminho.\n\nRecolha: {recolha}, {hora}\nViatura: {viatura}\n\nVeja o carro no mapa em direto: {link_viagem}` },
+      en: { body: `Hi {nome} 👋 Your driver, {motorista}, is on the way.\n\nPickup: {recolha}, {hora}\nCar: {viatura}\n\nFollow the car live on the map: {link_viagem}` },
+      es: { body: `Hola {nome} 👋 Su conductor, {motorista}, ya está en camino.\n\nRecogida: {recolha}, {hora}\nVehículo: {viatura}\n\nSiga el coche en directo en el mapa: {link_viagem}` },
+      fr: { body: `Bonjour {nome} 👋 Votre chauffeur, {motorista}, est en route.\n\nPrise en charge : {recolha}, {hora}\nVéhicule : {viatura}\n\nSuivez la voiture en direct sur la carte : {link_viagem}` },
+      de: { body: `Hallo {nome} 👋 Ihr Fahrer, {motorista}, ist unterwegs.\n\nAbholung: {recolha}, {hora}\nFahrzeug: {viatura}\n\nVerfolgen Sie das Auto live auf der Karte: {link_viagem}` },
+      nl: { body: `Hallo {nome} 👋 Uw chauffeur, {motorista}, is onderweg.\n\nOphalen: {recolha}, {hora}\nAuto: {viatura}\n\nVolg de auto live op de kaart: {link_viagem}` },
+    },
+  },
+  {
+    key: "tripArriving",
+    name: "Motorista quase a chegar (WhatsApp)",
+    channel: "whatsapp",
+    audience: "external",
+    texts: {
+      pt: { body: `{motorista} chega dentro de {chegada} a {recolha}. Viatura: {viatura}\n\nMapa em direto: {link_viagem}` },
+      en: { body: `{motorista} will be at {recolha} in {chegada}. Car: {viatura}\n\nLive map: {link_viagem}` },
+      es: { body: `{motorista} llegará a {recolha} en {chegada}. Vehículo: {viatura}\n\nMapa en directo: {link_viagem}` },
+      fr: { body: `{motorista} arrive dans {chegada} à {recolha}. Véhicule : {viatura}\n\nCarte en direct : {link_viagem}` },
+      de: { body: `{motorista} ist in {chegada} bei {recolha}. Fahrzeug: {viatura}\n\nLive-Karte: {link_viagem}` },
+      nl: { body: `{motorista} is over {chegada} bij {recolha}. Auto: {viatura}\n\nLive kaart: {link_viagem}` },
+    },
+  },
+  {
+    key: "tripArrived",
+    name: "Motorista na recolha (WhatsApp)",
+    channel: "whatsapp",
+    audience: "external",
+    texts: {
+      pt: { body: `{motorista} já está à sua espera em {recolha}. Viatura: {viatura}\n\nFalar com o motorista: {link_viagem}` },
+      en: { body: `{motorista} is waiting for you at {recolha}. Car: {viatura}\n\nMessage your driver: {link_viagem}` },
+      es: { body: `{motorista} ya le espera en {recolha}. Vehículo: {viatura}\n\nHablar con el conductor: {link_viagem}` },
+      fr: { body: `{motorista} vous attend à {recolha}. Véhicule : {viatura}\n\nÉcrire au chauffeur : {link_viagem}` },
+      de: { body: `{motorista} wartet bei {recolha} auf Sie. Fahrzeug: {viatura}\n\nDem Fahrer schreiben: {link_viagem}` },
+      nl: { body: `{motorista} wacht op u bij {recolha}. Auto: {viatura}\n\nStuur de chauffeur een bericht: {link_viagem}` },
+    },
+  },
+  {
+    key: "tripRating",
+    name: "Avaliar o motorista (WhatsApp)",
+    channel: "whatsapp",
+    audience: "external",
+    texts: {
+      pt: { body: `Olá {nome}, obrigado por viajar connosco. Como correu com {motorista}? Demora 10 segundos: {link_viagem}` },
+      en: { body: `Hi {nome}, thank you for travelling with us. How was your ride with {motorista}? It takes 10 seconds: {link_viagem}` },
+      es: { body: `Hola {nome}, gracias por viajar con nosotros. ¿Qué tal con {motorista}? Son 10 segundos: {link_viagem}` },
+      fr: { body: `Bonjour {nome}, merci d'avoir voyagé avec nous. Comment s'est passé le trajet avec {motorista} ? Cela prend 10 secondes : {link_viagem}` },
+      de: { body: `Hallo {nome}, danke, dass Sie mit uns gefahren sind. Wie war die Fahrt mit {motorista}? Es dauert 10 Sekunden: {link_viagem}` },
+      nl: { body: `Hallo {nome}, bedankt dat u met ons hebt gereisd. Hoe was de rit met {motorista}? Het duurt 10 seconden: {link_viagem}` },
+    },
+  },
+  {
+    key: "partnerArriving",
+    name: "Aviso ao hotel: carro quase a chegar (email)",
+    channel: "email",
+    audience: "internal",
+    texts: {
+      pt: { subject: "Carro a {chegada}: {cliente}", body: `Olá,\n\nO carro de {cliente} chega a {recolha} dentro de {chegada}.\n\nMotorista: {motorista}\nViatura: {viatura}\nReserva: {numero_reserva}\n\nMapa em direto: {link_viagem}` },
+    },
+  },
 ];
 
 export const SEED_AUTOMATIONS: SeedAutomation[] = [
@@ -751,4 +817,9 @@ export const SEED_AUTOMATIONS: SeedAutomation[] = [
   { seedKey: "tourReview", name: "Pedido de avaliação depois do tour ou evento", event: "booking.pickup", recipient: "client", channel: "whatsapp", template: "tourReview", timing: { amount: 1, unit: "days", direction: "after", at: "11:00" }, filters: { legs: "last", services: ["tour", "event", "experience"] }, respectQuietHours: true },
   { seedKey: "quoteFollowUp", name: "Orçamento sem resposta há 3 dias", event: "card.stageEntered", recipient: "client", channel: "email", template: "quoteFollowUp", timing: { amount: 3, unit: "days", direction: "after", at: "10:00" }, filters: { funnel: "medida", stages: ["aguardar"] }, respectQuietHours: false },
   { seedKey: "quoteAccepted", name: "Orçamento aceite", event: "card.stageEntered", recipient: "client", channel: "email", template: "quoteAccepted", timing: now, filters: { funnel: "medida", stages: ["confirmada"] }, respectQuietHours: false },
+  { seedKey: "tripEnRoute", name: "Motorista a caminho, com o mapa em direto", event: "trip.enRoute", recipient: "passenger", channel: "whatsapp", template: "tripEnRoute", timing: now, filters: { services: ["transfer"] }, respectQuietHours: false },
+  { seedKey: "tripArriving", name: "Motorista quase a chegar", event: "trip.arriving", recipient: "passenger", channel: "whatsapp", template: "tripArriving", timing: now, filters: { services: ["transfer"] }, respectQuietHours: false },
+  { seedKey: "tripArrived", name: "Motorista na recolha", event: "trip.arrived", recipient: "passenger", channel: "whatsapp", template: "tripArrived", timing: now, filters: { services: ["transfer"] }, respectQuietHours: false },
+  { seedKey: "tripRating", name: "Avaliar o motorista no fim da viagem", event: "trip.completed", recipient: "passenger", channel: "whatsapp", template: "tripRating", timing: { amount: 30, unit: "minutes", direction: "after" }, filters: { services: ["transfer"] }, respectQuietHours: true },
+  { seedKey: "partnerArriving", name: "Aviso ao hotel: carro quase a chegar", event: "trip.arriving", recipient: "partner", channel: "email", template: "partnerArriving", timing: now, filters: { source: "partner", services: ["transfer"] }, respectQuietHours: false },
 ];

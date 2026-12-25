@@ -110,6 +110,25 @@ export async function drivingRoute(from: Place, to: Place, via?: Place): Promise
   return { km: Math.round(r.distanceMeters / 100) / 10, minutes: Math.round(parseInt(String(r.duration ?? "0"), 10) / 60) };
 }
 
+/* How long from where the car is, with the traffic now. Null without a key
+   or an answer: whoever asks falls back to the straight line, and says so. */
+export async function liveEta(from: { lat: number; lng: number }, to: { lat: number; lng: number }): Promise<{ km: number; minutes: number } | null> {
+  if (!process.env.GOOGLE_MAPS_API_KEY?.trim()) return null;
+  const point = (p: { lat: number; lng: number }) => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
+  try {
+    const body = await google("https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      fieldMask: "routes.distanceMeters,routes.duration",
+      body: JSON.stringify({ origin: point(from), destination: point(to), travelMode: "DRIVE", routingPreference: "TRAFFIC_AWARE" }),
+    });
+    const r = body.routes?.[0];
+    if (!r?.duration) return null;
+    return { km: Math.round((r.distanceMeters ?? 0) / 100) / 10, minutes: Math.max(1, Math.round(parseInt(String(r.duration), 10) / 60)) };
+  } catch {
+    return null;
+  }
+}
+
 /* A place's coordinates from its name ("Cascais"), for the weather. */
 export async function geocode(text: string): Promise<{ label: string; lat: number; lng: number } | null> {
   const q = new URLSearchParams({ address: text, region: "pt", language: "pt", key: key() });

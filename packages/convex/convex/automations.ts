@@ -13,7 +13,7 @@ import { notificar } from "./lib/notificar";
 import { inboundAddress } from "./conversations";
 import { RESEND_DEFAULT_FROM, sendEmail } from "./lib/resend";
 import { bookingCard, DEFAULT_SETTINGS, emitEvent, readSettings } from "./lib/automations/engine";
-import { ALL_BOOKING_VARIABLES, ALL_PERSON_VARIABLES, EVENT_GROUPS, eventDef, EVENTS, FORM_LABELS, isBookingEvent, READS_AS_CUSTOMER, recipientLabel, SERVICE_LABELS } from "./lib/automations/events";
+import { ALL_BOOKING_VARIABLES, ALL_PERSON_VARIABLES, EVENT_GROUPS, eventDef, EVENTS, FORM_LABELS, isBookingEvent, isTripEvent, READS_AS_CUSTOMER, recipientLabel, SERVICE_LABELS } from "./lib/automations/events";
 import { countsOf, onRunChange } from "./lib/automations/counts";
 import { lisbonClock, lisbonToEpoch } from "./lib/automations/format";
 import { checkTemplate, emptyRequired, fill, missingFor, pickText, plainForEmail, sampleValues } from "./lib/automations/render";
@@ -97,6 +97,8 @@ const QUIET = (s: Settings, now: number): number | null => {
 function sentAfterTrip(run: Doc<"automationRuns">, a: Doc<"automations">): boolean {
   /* A stage says itself when it is: «Concluída» is after the trip. */
   if (run.event === "booking.cancelled" || run.event === "checkout.abandoned" || run.event === "booking.stageEntered") return true;
+  /* The driver's steps are of a trip that is happening. */
+  if (isTripEvent(run.event)) return true;
   return run.event === "booking.pickup" && a.timing.direction === "after" && a.timing.amount > 0;
 }
 
@@ -146,6 +148,11 @@ async function renderRun(ctx: QueryCtx | MutationCtx, run: Doc<"automationRuns">
     if (run.event === "booking.stageEntered") {
       const card = await bookingCard(ctx, outbound._id);
       if (!card || card.etapaId !== run.anchorStamp?.split("@")[0]) return { ok: false, status: "cancelled", reason: "A reserva já mudou de etapa." };
+    }
+    if (isTripEvent(run.event)) {
+      if (!b.live) return { ok: false, status: "cancelled", reason: "A viagem já não está com esse motorista." };
+      /* «Está a chegar» an hour later is false. */
+      if (run.event !== "trip.completed" && a.timing.amount === 0 && now - run._creationTime > 20 * 60_000) return { ok: false, status: "skipped", reason: "A mensagem já não fazia sentido quando ia sair." };
     }
     if (run.recipient === "driver" && !leg.motorista?.trim()) return { ok: false, status: "skipped", reason: "A reserva ainda não tem motorista." };
     language = await bookingLanguage(ctx, b, run.recipient);

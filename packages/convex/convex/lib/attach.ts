@@ -119,6 +119,6 @@ export async function hrefOf(ctx: QueryCtx | MutationCtx, r: { negocioId: Id<"ne
 
 /* A webhook that isn't about anything the back-office keeps (a CloudTalk
    tag change, a Calendly event-type edit), or that couldn't be read. */
-export async function markEvent(ctx: MutationCtx, eventId: Id<"integrationEvents">, status: "ignored" | "failed", error?: string) {
+export async function markEvent(ctx: MutationCtx, eventId: Id<"integrationEvents">, status: "ignored" | "failed" | "linked", error?: string) {
   await ctx.db.patch(eventId, { status, error: error?.slice(0, 500) });
 }

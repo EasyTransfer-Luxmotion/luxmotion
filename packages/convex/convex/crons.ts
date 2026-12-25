@@ -88,4 +88,24 @@ crons.daily(
 // activity webhooks). Does nothing when no sequence has anyone of ours.
 crons.interval("poll apollo sequences", { minutes: 15 }, internal.apollo.pollSequences, {});
 
+// The drivers' platform. The alerts (who is late, who has not left, who lost
+// signal) and the flights of the next pickups; both do nothing when no
+// driver with the app has a trip in the next hours.
+crons.interval("drivers watch", { minutes: 5 }, internal.driverTracking.watch, {});
+crons.interval("drivers flights", { minutes: 10 }, internal.driverTracking.refreshFlights, {});
+// 02:40 UTC: trips nobody closed, tracks older than 90 days, before
+// tripCompletion runs at 03:30.
+crons.daily("drivers nightly", { hourUTC: 2, minuteUTC: 40 }, internal.driverTracking.nightly, {});
+// 08:00 UTC: papers about to expire.
+crons.daily("drivers documents", { hourUTC: 8, minuteUTC: 0 }, internal.driverAdmin.expiryReminders, {});
+// Driver applications left half-way: a reminder a day later and another three
+// days after it. Every hour, so nobody is written to at the same odd time.
+crons.interval("driver application reminders", { hours: 1 }, internal.driverApplications.remind, {});
+// Monday, 05:30 UTC: last week's services become payouts to make.
+crons.weekly("drivers payouts", { dayOfWeek: "monday", hourUTC: 5, minuteUTC: 30 }, internal.driverMoney.closeWeek, {});
+
+// 02:20 UTC: the reservation emails of the partners. The past ones leave the
+// list to review; those older than 180 days are deleted.
+crons.daily("partner reservation emails", { hourUTC: 2, minuteUTC: 20 }, internal.portalInbox.nightly, {});
+
 export default crons;

@@ -415,3 +415,59 @@ describe("importing the drivers' spreadsheet", () => {
     expect(await t.withIdentity(admin).query(api.funis.motoristas, {})).toContain("Afonso Barreiros");
   });
 });
+
+/* Parcerias → Motoristas had no way to add one, and the header's «+» made a
+   website profile that never shows there (reported 2026-12-25). */
+describe("adding a driver by hand in Parcerias", () => {
+  const drivers = (as: ReturnType<typeof t.withIdentity>) => as.query(api.contactos.lista, { tipo: "contactos", relacao: "carteira", ordem: "recentes", pagina: 0, porPagina: 10 });
+
+  test("in the list, the suggestions and the board at once, with the documents noted as missing", async () => {
+    await t.mutation(internal.funis.criarFunisIniciais, {});
+    const as = t.withIdentity(admin);
+    const r = await as.mutation(api.candidaturas.addDriver, { name: "rui  COSTA", phone: "912 345 678", zone: "lisboa", category: "van", vehiclePlate: "aa-11-bb", notes: "Só noites" });
+
+    const list = await drivers(as);
+    expect(list!.linhas.map((l) => [l.id, l.nome])).toEqual([[r.contactId, "Rui Costa"]]);
+    expect(await as.query(api.funis.motoristas, {})).toEqual(["Rui Costa"]);
+    expect(await as.query(api.funis.telefoneDoMotorista, { nome: "Rui Costa" })).toBe("+351912345678");
+    const app = await t.run((ctx) => ctx.db.get(r.id));
+    expect(app).toMatchObject({ status: "approved", origem: "manual", vehicleCategory: "van", vehiclePlate: "AA-11-BB", operatingZone: "Lisboa", email: "" });
+    expect(app!.internalNotes).toBe(`Só noites\nAdicionado à mão por ${ADMIN}, sem a validação dos documentos.`);
+    const cards = await t.run((ctx) => ctx.db.query("negocios").collect());
+    expect(cards.map((c) => c.etapaId)).toEqual(["ativo"]);
+  });
+
+  test("a client who is also a driver keeps one contact", async () => {
+    await t.mutation(internal.funis.criarFunisIniciais, {});
+    const as = t.withIdentity(admin);
+    const client = await as.mutation(api.contactos.guardarContacto, { nome: "Ana Reis", email: "ana@example.test", telefone: "", funcao: "", etiquetas: [], relacao: "clientes" });
+    const r = await as.mutation(api.candidaturas.addDriver, { name: "Ana Reis", phone: "913000000", email: "Ana@example.test" });
+    expect(r.contactId).toBe(client);
+    expect(await t.run((ctx) => ctx.db.query("contactos").collect())).toHaveLength(1);
+  });
+
+  test("refused, and nothing written: no phone, already there, still waiting, a fleet's driver", async () => {
+    await t.mutation(internal.funis.criarFunisIniciais, {});
+    const as = t.withIdentity(admin);
+    const add = (a: Partial<{ name: string; phone: string; email: string; category: string }>) => as.mutation(api.candidaturas.addDriver, { name: "Rui Costa", phone: "912345678", ...a });
+    await expect(add({ phone: "" })).rejects.toThrow(/telefone/);
+    await expect(add({ name: "  " })).rejects.toThrow(/nome/);
+    await expect(add({ category: "nave" })).rejects.toThrow(/categoria/);
+    await add({});
+    await expect(add({ phone: "+351 912 345 678" })).rejects.toThrow(/já está na lista/);
+
+    await t.mutation(api.driverApplications.submit, { ...motorista, fullName: "Eva Sousa", email: "eva@example.test", representativeEmail: "eva@example.test", phone: "914000000", whatsapp: "914000000" });
+    await expect(add({ name: "Eva Sousa", phone: "914000000" })).rejects.toThrow(/por aprovar/);
+
+    await t.run(async (ctx) => {
+      const org = await ctx.db.insert("organizacoes", { nome: "Frota Lda", nomeNormalizado: "frota", etiquetas: [], criadoEm: 1, atualizadoEm: 1 } as never);
+      await ctx.db.insert("contactos", { nome: "Zé Frota", telefone: "+351915000000", organizacaoId: org, etiquetas: [], criadoEm: 1, atualizadoEm: 1 } as never);
+    });
+    await expect(add({ name: "Zé", phone: "915000000" })).rejects.toThrow(/Frota Lda/);
+    expect(await t.run((ctx) => ctx.db.query("driverApplications").collect())).toHaveLength(2);
+  });
+
+  test("only for who may edit partners and applications", async () => {
+    await expect(t.mutation(api.candidaturas.addDriver, { name: "Rui", phone: "912345678" })).rejects.toThrow(/sessão/);
+  });
+});

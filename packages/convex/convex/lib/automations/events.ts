@@ -58,6 +58,15 @@ export const AWAITING_PAYMENT_VARIABLES: VariableDef[] = [
   { key: "reservado_por", label: "Quem reservou no portal", sample: "Ana Silva" },
 ];
 
+/* A trip in the hands of a driver with the app: the live page and the
+   arrival estimate. */
+export const TRIP_VARIABLES: VariableDef[] = [
+  ...BOOKING_VARIABLES,
+  { key: "link_viagem", label: "Página da viagem em direto (mapa, motorista, avaliação)", sample: "https://www.easytransferportugal.com/pt/viagem/3f9a…", required: true },
+  { key: "chegada", label: "Quanto falta para o carro chegar", sample: "8 min" },
+  { key: "viatura", label: "Viatura do motorista, com a matrícula", sample: "Mercedes Classe V preto · AA-00-BB" },
+];
+
 /* A partner's commission payout. */
 export const PAYOUT_VARIABLES: VariableDef[] = [
   { key: "nome", label: "Primeiro nome de quem recebe", sample: "Ana" },
@@ -92,7 +101,7 @@ export const PERSON_VARIABLES: VariableDef[] = [
 /* Every variable a template of each kind can use, for the editor's list
    and the example values: the portal's and the payout's too. */
 const uniqueByKey = (xs: VariableDef[]) => xs.filter((x, i) => xs.findIndex((y) => y.key === x.key) === i);
-export const ALL_BOOKING_VARIABLES = uniqueByKey([...BOOKING_VARIABLES, ...AWAITING_PAYMENT_VARIABLES]);
+export const ALL_BOOKING_VARIABLES = uniqueByKey([...BOOKING_VARIABLES, ...AWAITING_PAYMENT_VARIABLES, ...TRIP_VARIABLES]);
 export const ALL_PERSON_VARIABLES = uniqueByKey([...PERSON_VARIABLES, ...PAYOUT_VARIABLES]);
 
 export const EVENT_GROUPS = ["Viagem", "Pedidos", "Parcerias", "Candidaturas", "Funis"] as const;
@@ -179,6 +188,42 @@ export const EVENTS: EventDef[] = [
     recipientLabels: { client: "Hóspede (quem paga)", partner: "Parceiro (quem reservou)" },
     allowsBefore: true,
     variables: AWAITING_PAYMENT_VARIABLES,
+  },
+  {
+    key: "trip.enRoute",
+    label: "Motorista a caminho",
+    group: "Viagem",
+    help: "Quando o motorista carrega em «Vou a caminho» na aplicação. Para mandar ao cliente a página com o carro no mapa.",
+    recipients: BOOKING_RECIPIENTS,
+    allowsBefore: false,
+    variables: TRIP_VARIABLES,
+  },
+  {
+    key: "trip.arriving",
+    label: "Motorista quase a chegar",
+    group: "Viagem",
+    help: "Uma vez por viagem, quando a localização do carro o põe a poucos minutos da recolha (os minutos estão nas definições dos motoristas). Para o cliente descer ou o hotel preparar a saída.",
+    recipients: BOOKING_RECIPIENTS,
+    allowsBefore: false,
+    variables: TRIP_VARIABLES,
+  },
+  {
+    key: "trip.arrived",
+    label: "Motorista na recolha",
+    group: "Viagem",
+    help: "Quando o motorista marca que chegou.",
+    recipients: BOOKING_RECIPIENTS,
+    allowsBefore: false,
+    variables: TRIP_VARIABLES,
+  },
+  {
+    key: "trip.completed",
+    label: "Viagem concluída",
+    group: "Viagem",
+    help: "Quando o motorista conclui a viagem na aplicação. Para pedir a avaliação do motorista, na página da viagem.",
+    recipients: BOOKING_RECIPIENTS,
+    allowsBefore: false,
+    variables: TRIP_VARIABLES,
   },
   {
     key: "request.received",
@@ -288,6 +333,8 @@ export function eventDef(key: AutomationEvent): EventDef {
   return EVENTS.find((e) => e.key === key)!;
 }
 
+export const isTripEvent = (e: AutomationEvent) => e.startsWith("trip.");
+
 export const isBookingEvent = (e: AutomationEvent) =>
   e === "booking.paid" ||
   e === "booking.pickup" ||
@@ -295,4 +342,5 @@ export const isBookingEvent = (e: AutomationEvent) =>
   e === "booking.stageEntered" ||
   e === "booking.cancelled" ||
   e === "checkout.abandoned" ||
-  e === "booking.awaitingPayment";
+  e === "booking.awaitingPayment" ||
+  isTripEvent(e);

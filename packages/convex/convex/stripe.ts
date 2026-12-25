@@ -34,7 +34,7 @@ function secretKey(): string {
  */
 export const createCheckoutSession = internalAction({
   args: {
-    kind: v.union(v.literal("transfer"), v.literal("tour")),
+    kind: v.union(v.literal("transfer"), v.literal("tour"), v.literal("extra")),
     // Optional: when omitted, the Stripe page shows all online methods and the customer picks.
     method: v.optional(v.union(v.literal("ccard"), v.literal("mbway"), v.literal("mb"))),
     orderNumber: v.string(),

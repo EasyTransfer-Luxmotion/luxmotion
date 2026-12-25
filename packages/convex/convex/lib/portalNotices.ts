@@ -31,7 +31,7 @@ const euros = (n: number) => `${n.toFixed(2).replace(".", ",")} €`;
 export async function writeNotice(
   ctx: MutationCtx,
   organizacaoId: Id<"organizacoes">,
-  n: { key: string; kind: Kind; title: string; detail?: string; orderId?: Id<"orders"> },
+  n: { key: string; kind: Kind; title: string; detail?: string; orderId?: Id<"orders">; screen?: "emails" },
   /* News that can happen again (the first driver comes back, a reopened
      booking is cancelled again): the old line gives way to the new one. */
   again = false,
