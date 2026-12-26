@@ -100,38 +100,6 @@ http.route({
   }),
 });
 
-// Rota para testar webhook (desenvolvimento)
-http.route({
-  path: "/payments/test",
-  method: "POST",
-  handler: httpAction(async (ctx, request) => {
-    const body = await request.json();
-    const { orderId } = body;
-
-    if (!orderId) {
-      return new Response(JSON.stringify({ error: "orderId required" }), {
-        status: 400,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
-      // Simular webhook de pagamento bem-sucedido
-      const result = await ctx.runMutation(internal.payments.updatePaymentStatus, {
-        orderId: orderId,
-        paymentStatus: "completed",
-        amount: undefined,
-      });
-      if (result?.orderId) {
-        await ctx.runAction(internal.newBookings.announce, { orderId: result.orderId });
-      }
-
-    return new Response(JSON.stringify({ success: true }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  }),
-});
-
 // Rota para buscar informações de voo (equivalente ao /flights/select do backend Java)
 http.route({
   path: "/flights/select",
