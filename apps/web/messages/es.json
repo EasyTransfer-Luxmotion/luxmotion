@@ -7608,5 +7608,32 @@
     "topTours": "Tours destacados desde",
     "experiences": "Experiencias en",
     "luxuryTours": "Tours de lujo desde"
+  },
+  "bookingEmbed": {
+    "title": "Reserve su traslado",
+    "pageTitle": "Reserva de traslados",
+    "from": "Recogida",
+    "to": "Destino",
+    "placeholder": "Aeropuerto, hotel o dirección",
+    "date": "Fecha",
+    "time": "Hora",
+    "people": "Pasajeros",
+    "fewer": "Un pasajero menos",
+    "more": "Un pasajero más",
+    "submit": "Ver coches y precios",
+    "newTab": "Se abre en una pestaña nueva",
+    "searching": "Buscando",
+    "none": "No se ha encontrado ningún lugar. Pruebe con el nombre del hotel o de la calle.",
+    "errors": {
+      "from": "Elija la recogida de la lista.",
+      "to": "Elija el destino de la lista.",
+      "same": "El destino es igual que la recogida.",
+      "when": "Elija la fecha y la hora.",
+      "soon": "Necesitamos al menos {hours} h de antelación. Elija una hora posterior.",
+      "place": "No hemos podido leer ese lugar. Elíjalo de nuevo."
+    },
+    "mapsDown": "La búsqueda de direcciones no está disponible ahora.",
+    "bookOnPage": "Reservar en nuestra página",
+    "unavailable": "Ahora no es posible reservar desde aquí."
   }
 }

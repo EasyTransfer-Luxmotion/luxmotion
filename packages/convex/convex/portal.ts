@@ -12,6 +12,7 @@ import { normalizarTelefone } from "./lib/contactos";
 import { isValidNif, normalizeNif } from "./lib/invoicing";
 import { notificar } from "./lib/notificar";
 import { recordPartnerEvent } from "./lib/partnerChanges";
+import { PARTNER_SOURCES, type PartnerSource } from "./lib/partnerTables";
 import { readPartnerAccess, requirePartner } from "./lib/partnerAccess";
 import { createInvite, inviteLink, portfolioListOf } from "./lib/partnerInvites";
 import { directionOf, driverOf, flightOf, guestOf, missingOf, ownTrip, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
@@ -31,7 +32,7 @@ const MONTH = /^\d{4}-\d{2}$/;
 
 /* Lisbon midnight of a day (AAAA-MM-DD), in ms: the sales months are
    Lisbon months, like the back-office (parceiros.detalhe). */
-function lisbonStart(day: string): number {
+export function lisbonStart(day: string): number {
   const utc = Date.parse(`${day}T00:00:00Z`);
   const h = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Lisbon", hour: "2-digit", hourCycle: "h23" }).format(new Date(utc)));
   return utc - h * 3_600_000;
@@ -149,7 +150,7 @@ export const callerPartner = internalQuery({
 
 /* ─── Início ───────────────────────────────────────────────────────── */
 
-async function tripRows(ctx: QueryCtx, page: Doc<"partnerships">, ids: string[]) {
+export async function tripRows(ctx: QueryCtx, page: Doc<"partnerships">, ids: string[]) {
   const docs = (await Promise.all(ids.map((id) => ctx.db.get(id as Id<"orders">)))).filter((o): o is Doc<"orders"> => o !== null);
   const rows = [];
   for (const o of docs) {
@@ -734,20 +735,29 @@ export const cancelUnpaid = mutation({
 
 /* ─── Página e links ───────────────────────────────────────────────── */
 
-/* Paid bookings by where they came from: the page's links, its QR code,
-   or the portal. The last 30 days and since the start. */
+/* Paid bookings by where they came from: each link of the kit, the QR
+   code, the widget or the portal. The last 30 days and since the start. */
 export const sources = query({
-  args: {},
-  handler: async (ctx) => {
+  /* Without `detail`, the three rows the portals published before
+     2026-12-25 draw: the new links count there as «link». */
+  args: { detail: v.optional(v.boolean()) },
+  handler: async (ctx, { detail }) => {
     const p = await requirePartner(ctx);
     if (!p.page) return null;
-    const keys = ["link", "qr", "portal"] as const;
     const since = Date.now() - 30 * 86_400_000;
+    const n = PARTNER_SOURCES.length;
     const counts = await facts.countBatch(ctx, [
-      ...keys.map((k) => ({ namespace: ["partnerSource", p.page!._id, k], bounds: { lower: { key: since, inclusive: true } } })),
-      ...keys.map((k) => ({ namespace: ["partnerSource", p.page!._id, k], bounds: {} })),
+      ...PARTNER_SOURCES.map((k) => ({ namespace: ["partnerSource", p.page!._id, k], bounds: { lower: { key: since, inclusive: true } } })),
+      ...PARTNER_SOURCES.map((k) => ({ namespace: ["partnerSource", p.page!._id, k], bounds: {} })),
     ]);
-    return keys.map((k, i) => ({ source: k, last30: counts[i]!, all: counts[i + keys.length]! }));
+    const rows = PARTNER_SOURCES.map((source, i) => ({ source, last30: counts[i]!, all: counts[i + n]! }));
+    if (detail) return rows;
+    const sum = (keep: (s: PartnerSource) => boolean) => rows.filter((r) => keep(r.source)).reduce((t, r) => ({ last30: t.last30 + r.last30, all: t.all + r.all }), { last30: 0, all: 0 });
+    return [
+      { source: "link" as PartnerSource, ...sum((s) => s !== "qr" && s !== "portal") },
+      { source: "qr" as PartnerSource, ...sum((s) => s === "qr") },
+      { source: "portal" as PartnerSource, ...sum((s) => s === "portal") },
+    ];
   },
 });
 

@@ -104,7 +104,8 @@ export default async function RootLayout({
      dicionário completo. */
   const publicMessages = Object.fromEntries(
     Object.entries(messages as Record<string, unknown>).filter(
-      ([key]) => !key.toLowerCase().startsWith("admin"),
+      /* The partners' widget has a root of its own. */
+      ([key]) => !key.toLowerCase().startsWith("admin") && key !== "bookingEmbed",
     ),
   );
   const timeZone = await getTimeZone();

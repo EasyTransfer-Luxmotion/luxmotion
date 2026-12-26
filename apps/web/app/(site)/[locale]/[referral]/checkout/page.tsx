@@ -7,6 +7,7 @@ import { fetchQuery } from "convex/nextjs";
 import { api } from "@workspace/convex/api";
 import { notFound, permanentRedirect } from "next/navigation";
 import { CaptureReferral } from "@/components/referral/capture-referral";
+import { WidgetPrefill } from "@/components/booking-embed/widget-prefill";
 import { decodeReferralSlug } from "@/lib/partnership-slug";
 
 export default async function Page({
@@ -42,6 +43,7 @@ export default async function Page({
     return (
       <>
         <CaptureReferral slug={referral} />
+        <WidgetPrefill checkout="luxmotion" />
         <LuxMotionCheckout logoUrl={partnership.logoUrl} partnershipSlug={partnership.slug} />
       </>
     )
@@ -50,6 +52,7 @@ export default async function Page({
   return (
     <DynamicThemeProvider theme={partnership.theme}>
       <CaptureReferral slug={referral} />
+      <WidgetPrefill checkout="transfer" />
       <TransferThemedCheckout partnershipSlug={referral} />
     </DynamicThemeProvider>
   )

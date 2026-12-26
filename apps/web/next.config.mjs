@@ -2,6 +2,14 @@ import createNextIntlPlugin from "next-intl/plugin"
 
 const withNextIntl = createNextIntlPlugin("./i18n/request.ts")
 
+/* Who may show the site inside a frame. The previews are framed by the
+   back-office (features/parceiros/editor-parceria.tsx in the dashboard);
+   the booking widget is made to be framed by any partner's site; everything
+   else by nobody but ourselves, or a page over the checkout could steal
+   clicks. */
+const PREVIEWS = "partnership-preview|checkout-preview|preview-site"
+const BACK_OFFICE = "'self' https://*.easytransferportugal.com https://*.up.railway.app http://localhost:* http://127.0.0.1:*"
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   transpilePackages: ["@workspace/ui"],
@@ -17,6 +25,30 @@ const nextConfig = {
         permanent: true,
       },
     ];
+  },
+  async headers() {
+    return [
+      {
+        source: `/((?!widget/|(?:${PREVIEWS})(?:/|$)).*)`,
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+        ],
+      },
+      {
+        source: `/:preview(${PREVIEWS})`,
+        headers: [{ key: "Content-Security-Policy", value: `frame-ancestors ${BACK_OFFICE}` }],
+      },
+      {
+        source: "/widget/:slug",
+        headers: [{ key: "X-Robots-Tag", value: "noindex" }],
+      },
+      {
+        /* On other people's pages: a new version must reach them within the hour. */
+        source: "/widget.js",
+        headers: [{ key: "Cache-Control", value: "public, max-age=3600" }],
+      },
+    ]
   },
   images: {
     // Com CDN (Railway), o loader manda o <Image> buscar ao Bunny. Sem ela

@@ -7592,5 +7592,32 @@
     "topTours": "Circuits phares au départ de",
     "experiences": "Expériences à",
     "luxuryTours": "Circuits de luxe au départ de"
+  },
+  "bookingEmbed": {
+    "title": "Réservez votre transfert",
+    "pageTitle": "Réservation de transferts",
+    "from": "Départ",
+    "to": "Destination",
+    "placeholder": "Aéroport, hôtel ou adresse",
+    "date": "Date",
+    "time": "Heure",
+    "people": "Passagers",
+    "fewer": "Un passager de moins",
+    "more": "Un passager de plus",
+    "submit": "Voir les voitures et les prix",
+    "newTab": "S’ouvre dans un nouvel onglet",
+    "searching": "Recherche en cours",
+    "none": "Aucun lieu trouvé. Essayez le nom de l’hôtel ou de la rue.",
+    "errors": {
+      "from": "Choisissez le lieu de départ dans la liste.",
+      "to": "Choisissez la destination dans la liste.",
+      "same": "La destination est identique au départ.",
+      "when": "Choisissez la date et l’heure.",
+      "soon": "Il nous faut au moins {hours} h de préavis. Choisissez une heure plus tardive.",
+      "place": "Impossible de lire ce lieu. Choisissez-le à nouveau."
+    },
+    "mapsDown": "La recherche d’adresses est indisponible pour le moment.",
+    "bookOnPage": "Réserver sur notre page",
+    "unavailable": "La réservation n’est pas disponible ici pour le moment."
   }
 }

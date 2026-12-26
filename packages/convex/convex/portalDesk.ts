@@ -528,7 +528,7 @@ export const notices = query({
     const seen = p.user.noticesSeenAt ?? 0;
     return {
       unread: rows.filter((n) => n.at > seen).length,
-      rows: rows.map((n) => ({ id: n._id as string, kind: n.kind, title: n.title, detail: n.detail ?? null, orderId: (n.orderId as string | undefined) ?? null, at: n.at, unread: n.at > seen })),
+      rows: rows.map((n) => ({ id: n._id as string, kind: n.kind, title: n.title, detail: n.detail ?? null, orderId: (n.orderId as string | undefined) ?? null, screen: n.screen ?? null, at: n.at, unread: n.at > seen })),
     };
   },
 });

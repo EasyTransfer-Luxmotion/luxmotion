@@ -1,7 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import { ApplicationProgress } from "@/components/applications/shared"
+import { ApplicationProgress, useTopOnStep } from "@/components/applications/shared"
 import {
   PartnerApplicationProvider,
   usePartnerApplication,
@@ -35,6 +35,7 @@ const STEP_LABEL_KEY: Record<number, string> = {
 function ApplicationView() {
   const t = useTranslations("partnerApplication.steps")
   const { state } = usePartnerApplication()
+  useTopOnStep(state.step)
 
   if (state.step === 0) {
     return (

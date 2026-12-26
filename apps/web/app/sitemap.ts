@@ -128,6 +128,8 @@ const reservedPartnershipSlugs = new Set([
   "whitelabel",
   "wedding-whitelabel",
   "checkout",
+  "viagem",
+  "widget",
   "admin",
   "payment",
   "preview-site",

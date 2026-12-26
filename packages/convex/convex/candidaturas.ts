@@ -7,7 +7,7 @@ import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
 import { acertarCartaoDaOrigem } from "./lib/funilEstado";
 import { safeStorageDelete } from "./lib/storage";
 import { enfileirarLead } from "./lib/leadQueue";
-import { normalizarTelefone } from "./lib/contactos";
+import { normalizarEmail, normalizarTelefone } from "./lib/contactos";
 import { avisarPedido } from "./lib/avisoPedido";
 import { docusignConfigured } from "./lib/docusign";
 import { driveLinked } from "./lib/googleDrive";
@@ -561,6 +561,135 @@ const tidyPlace = (s: string | null) => (s?.trim() ? s.trim().charAt(0).toLocale
 /* English from 1 to 5, in the form's three levels. */
 const englishLevel = (n: number) => (n >= 4 ? "fluent" : n >= 3 ? "intermediate" : "survival") as "fluent" | "intermediate" | "survival";
 
+/* An approved driver with only what the team knows: the form's other
+   required fields stay empty. Its card goes to the approved stage of
+   Candidaturas, as approving it on the board would leave it. */
+async function insertApprovedDriver(
+  ctx: MutationCtx,
+  d: Pick<Doc<"driverApplications">, "queuePosition" | "internalNotes" | "operatingZone" | "fullName" | "phone" | "languages" | "referral" | "vehicleCategory"> &
+    Partial<Pick<Doc<"driverApplications">, "email" | "vehicleModel" | "vehiclePlate" | "vehicleYear" | "vehiclePassengerCapacity">>,
+  by: string,
+) {
+  const now = Date.now();
+  const id = await ctx.db.insert("driverApplications", {
+    status: "approved",
+    reviewedAt: now,
+    createdAt: now,
+    termsAccepted: false,
+    origem: "manual",
+    email: "",
+    vehicleBrand: "",
+    vehicleModel: "",
+    vehiclePlate: "",
+    vehicleColor: "",
+    vehicleYear: "",
+    vehicleOwnership: "",
+    vehiclePassengerCapacity: "",
+    vehicleLuggageCapacity: "",
+    vehicleTvdeLicensed: "",
+    vehicleInteriorPhotoIds: [],
+    vehicleExteriorPhotoIds: [],
+    childSeatBaby: 0,
+    childSeatChild: 0,
+    childSeatBooster: 0,
+    surfboardRack: false,
+    amenities: [],
+    billingAccountHolder: "",
+    billingInvoiceName: "",
+    billingSwiftBic: "",
+    billingIban: "",
+    billingNif: "",
+    billingTaxOffice: "",
+    billingAddress: "",
+    availabilityDays: [],
+    availabilityShifts: [],
+    ...d,
+    representativeEmail: d.email ?? "",
+    whatsapp: d.phone,
+  });
+  await enfileirarLead(ctx, "driverApplications", id);
+  await acertarCartaoDaOrigem(ctx, "driverApplications", id, "approved", by);
+  return id;
+}
+
+/*
+ * Parcerias → Motoristas → «Novo motorista»: someone the operation already
+ * works with, one at a time. Approved on the spot, like importDrivers, so
+ * the driver is in that list and in a booking's suggestions; the documents
+ * and the contract are asked for later, and the note says so. It needs both
+ * modules, because it skips the check approving on the board makes.
+ * Returns the contact, whose page the dashboard opens.
+ */
+export const addDriver = mutation({
+  args: {
+    name: v.string(),
+    phone: v.string(),
+    email: v.optional(v.string()),
+    zone: v.optional(v.string()),
+    category: v.optional(v.string()),
+    vehicleModel: v.optional(v.string()),
+    vehiclePlate: v.optional(v.string()),
+    notes: v.optional(v.string()),
+  },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias");
+    const who = await exigirAdmin(ctx, "candidaturas");
+    const name = tidyName(a.name);
+    if (!name) throw new ConvexError("Diga o nome do motorista.");
+    const phone = normalizarTelefone(a.phone);
+    if (!phone) throw new ConvexError("Indique o telefone do motorista: é por ele que recebe os serviços.");
+    const email = normalizarEmail(a.email);
+    if (a.email?.trim() && !email) throw new ConvexError("Esse email não está completo.");
+    if (a.category && !(a.category in CATEGORIAS)) throw new ConvexError("Essa categoria não existe.");
+
+    /* The same person found by either: ligarContacto would join this driver
+       to that record, over an application still waiting or a fleet's driver
+       (who never shows in this list). */
+    const matches = [
+      await ctx.db.query("contactos").withIndex("by_telefone", (q) => q.eq("telefone", phone)).first(),
+      email ? await ctx.db.query("contactos").withIndex("by_email", (q) => q.eq("email", email)).first() : null,
+    ];
+    for (const c of matches) {
+      if (!c) continue;
+      if (c.organizacaoId) {
+        const org = await ctx.db.get(c.organizacaoId);
+        throw new ConvexError(`${c.nome} já está nos contactos, na empresa ${org?.nome ?? "a que pertence"}. Os motoristas de uma empresa veem-se na ficha dela.`);
+      }
+      const state = c.motorista?.candidatura.estado;
+      if (state === "approved") throw new ConvexError(`${c.nome} já está na lista de motoristas, com este contacto.`);
+      if (state) {
+        throw new ConvexError(
+          state === "rejected"
+            ? `${c.nome} tem uma candidatura recusada com este contacto. Reabra-a em Inbound → Candidaturas.`
+            : `${c.nome} já tem uma candidatura por aprovar. Aprove-a em Inbound → Candidaturas.`,
+        );
+      }
+    }
+
+    const last = await ctx.db.query("driverApplications").order("desc").first();
+    const id = await insertApprovedDriver(
+      ctx,
+      {
+        queuePosition: (last?.queuePosition ?? 0) + 1,
+        internalNotes: [a.notes?.trim(), `Adicionado à mão por ${who.email ?? "?"}, sem a validação dos documentos.`].filter(Boolean).join("\n"),
+        operatingZone: tidyPlace(a.zone ?? null),
+        fullName: name,
+        email: email ?? "",
+        phone,
+        languages: [],
+        referral: "",
+        vehicleCategory: a.category ?? "",
+        vehicleModel: a.vehicleModel?.trim() ?? "",
+        vehiclePlate: a.vehiclePlate?.trim().toUpperCase() ?? "",
+      },
+      who.email ?? "",
+    );
+    /* The trigger that follows the application has already written it. */
+    const contact = await ctx.db.query("contactos").withIndex("by_telefone", (q) => q.eq("telefone", phone)).first();
+    return { id, contactId: contact?._id ?? null };
+  },
+});
+
 /*
  * Drivers the operation already works with, from its spreadsheet: approved
  * applications registered by hand, so they are in Parcerias, in a
@@ -605,61 +734,30 @@ export const importDrivers = internalMutation({
         continue;
       }
       const category = d.category?.trim().toLowerCase() ?? "";
-      const now = Date.now();
-      const id = await ctx.db.insert("driverApplications", {
-        status: "approved",
-        reviewedAt: now,
-        queuePosition: ++position,
-        createdAt: now,
-        termsAccepted: false,
-        origem: "manual",
-        internalNotes: [
-          d.notes?.trim(),
-          d.zone?.trim() ? `Zona: ${tidyPlace(d.zone)}` : null,
-          d.english !== null ? `Inglês: ${d.english}/5` : null,
-          `Importado de ${source} (linha ${d.line}).`,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        operatingZone: tidyPlace(d.zone),
-        fullName: name,
-        email: "",
-        representativeEmail: "",
-        phone,
-        whatsapp: phone,
-        languages: d.english !== null ? [{ code: "en", level: englishLevel(d.english) }] : [],
-        referral: "importação",
-        vehicleCategory: IMPORTED_CATEGORY[category] ?? category,
-        vehicleBrand: "",
-        vehicleModel: d.model?.trim() ?? "",
-        vehiclePlate: "",
-        vehicleColor: "",
-        vehicleYear: d.year !== null ? String(d.year) : "",
-        vehicleOwnership: "",
-        vehiclePassengerCapacity: d.passengers !== null ? String(d.passengers) : "",
-        vehicleLuggageCapacity: "",
-        vehicleTvdeLicensed: "",
-        vehicleInteriorPhotoIds: [],
-        vehicleExteriorPhotoIds: [],
-        childSeatBaby: 0,
-        childSeatChild: 0,
-        childSeatBooster: 0,
-        surfboardRack: false,
-        amenities: [],
-        billingAccountHolder: "",
-        billingInvoiceName: "",
-        billingSwiftBic: "",
-        billingIban: "",
-        billingNif: "",
-        billingTaxOffice: "",
-        billingAddress: "",
-        availabilityDays: [],
-        availabilityShifts: [],
-      });
-      /* Its card in Candidaturas, in the approved stage, as approving it
-         on the board would leave it. */
-      await enfileirarLead(ctx, "driverApplications", id);
-      await acertarCartaoDaOrigem(ctx, "driverApplications", id, "approved", "importação");
+      const id = await insertApprovedDriver(
+        ctx,
+        {
+          queuePosition: ++position,
+          internalNotes: [
+            d.notes?.trim(),
+            d.zone?.trim() ? `Zona: ${tidyPlace(d.zone)}` : null,
+            d.english !== null ? `Inglês: ${d.english}/5` : null,
+            `Importado de ${source} (linha ${d.line}).`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          operatingZone: tidyPlace(d.zone),
+          fullName: name,
+          phone,
+          languages: d.english !== null ? [{ code: "en", level: englishLevel(d.english) }] : [],
+          referral: "importação",
+          vehicleCategory: IMPORTED_CATEGORY[category] ?? category,
+          vehicleModel: d.model?.trim() ?? "",
+          vehicleYear: d.year !== null ? String(d.year) : "",
+          vehiclePassengerCapacity: d.passengers !== null ? String(d.passengers) : "",
+        },
+        "importação",
+      );
       known.set(phone, (await ctx.db.get(id))!);
       created.push(name);
     }

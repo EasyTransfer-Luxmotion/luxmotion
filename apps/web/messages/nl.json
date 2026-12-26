@@ -7592,5 +7592,32 @@
     "topTours": "Toptours vanuit",
     "experiences": "Ervaringen in",
     "luxuryTours": "Luxetours vanuit"
+  },
+  "bookingEmbed": {
+    "title": "Boek uw transfer",
+    "pageTitle": "Transfer boeken",
+    "from": "Ophalen",
+    "to": "Bestemming",
+    "placeholder": "Luchthaven, hotel of adres",
+    "date": "Datum",
+    "time": "Tijd",
+    "people": "Personen",
+    "fewer": "Eén persoon minder",
+    "more": "Eén persoon meer",
+    "submit": "Auto’s en prijzen bekijken",
+    "newTab": "Opent in een nieuw tabblad",
+    "searching": "Zoeken",
+    "none": "Geen plaats gevonden. Probeer de naam van het hotel of de straat.",
+    "errors": {
+      "from": "Kies de ophaalplek uit de lijst.",
+      "to": "Kies de bestemming uit de lijst.",
+      "same": "De bestemming is gelijk aan de ophaalplek.",
+      "when": "Kies de datum en tijd.",
+      "soon": "We hebben minstens {hours} uur van tevoren nodig. Kies een later tijdstip.",
+      "place": "Die plaats kon niet worden geladen. Kies hem opnieuw."
+    },
+    "mapsDown": "Adressen zoeken lukt op dit moment niet.",
+    "bookOnPage": "Boek op onze pagina",
+    "unavailable": "Boeken is hier op dit moment niet mogelijk."
   }
 }

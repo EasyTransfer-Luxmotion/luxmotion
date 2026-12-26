@@ -1,0 +1,47 @@
+/* The widget's two looks. «auto» follows the visitor's system. The colours
+   sit on the box and not on the root: a frame whose root says «dark» on a
+   light page loses its transparent background. */
+.et-embed {
+  --e-bg: #ffffff;
+  --e-field: #ffffff;
+  --e-text: #0b1a2e;
+  --e-soft: #4a5a6e;
+  --e-line: #cfd7e0;
+  --e-hover: #f1f4f8;
+  --e-gold: #9c752b;
+  --e-button: #0b1a2e;
+  --e-button-hover: #16304f;
+  --e-button-text: #ffffff;
+  --e-error: #a4262c;
+  color-scheme: light;
+}
+.et-embed[data-theme="dark"] {
+  --e-bg: #0b1a2e;
+  --e-field: #13263f;
+  --e-text: #edf0f5;
+  --e-soft: #b9c3d1;
+  --e-line: #3a4f6b;
+  --e-hover: #1c3350;
+  --e-gold: #e8c581;
+  --e-button: #d9b66b;
+  --e-button-hover: #e8c581;
+  --e-button-text: #05080f;
+  --e-error: #ffb4ab;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  .et-embed[data-theme="auto"] {
+    --e-bg: #0b1a2e;
+    --e-field: #13263f;
+    --e-text: #edf0f5;
+    --e-soft: #b9c3d1;
+    --e-line: #3a4f6b;
+    --e-hover: #1c3350;
+    --e-gold: #e8c581;
+    --e-button: #d9b66b;
+    --e-button-hover: #e8c581;
+    --e-button-text: #05080f;
+    --e-error: #ffb4ab;
+    color-scheme: dark;
+  }
+}

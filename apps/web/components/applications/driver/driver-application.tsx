@@ -1,7 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import { ApplicationProgress } from "@/components/applications/shared"
+import { ApplicationProgress, useTopOnStep } from "@/components/applications/shared"
 import {
   DriverApplicationProvider,
   useDriverApplication,
@@ -36,6 +36,8 @@ const STEP_LABEL_KEY: Record<number, string> = {
 function ApplicationView() {
   const t = useTranslations("driverApplication.steps")
   const { state } = useDriverApplication()
+
+  useTopOnStep(state.step)
 
   if (state.terms.submitted) {
     return (

@@ -9,6 +9,7 @@ import { FUNIS, segmentoDaOrigem, tituloDaOrigem, type ChaveFunil } from "./lib/
 import { local } from "./inicio";
 import { facts } from "./lib/orderFacts";
 import { mergedPage } from "./lib/orderList";
+import { welcomeSignup } from "./lib/partnerSignup";
 import { contactSortKey, rotuloDaOrigem, type ContactSort } from "./lib/contactFacts";
 
 /*
@@ -753,6 +754,9 @@ export const guardarCarteira = mutation({
         proximoAcompanhamento: a.proximoAcompanhamento,
         partnershipId: partnershipId ?? undefined,
         acesso: limpo(a.acesso),
+        /* Set by the first invitation to the portal: without it here, saving
+           this form emptied the partner's balance (lib/partnerWallet.ts). */
+        commissionFrom: o.carteira?.commissionFrom,
       },
       estadoCarteira: a.estado,
       atualizadoEm: Date.now(),
@@ -778,7 +782,11 @@ export async function ativarCarteira(ctx: MutationCtx, n: Doc<"negocios">) {
     }
   }
   const o = await ctx.db.get(organizacaoId);
-  if (!o || o.carteira) return;
+  if (!o) return;
+  if (o.carteira) {
+    await welcomeSignup(ctx, n, o._id, true);
+    return;
+  }
   /* O segmento do cartão: escolhido à mão, ou o da origem (o tipo de
      parceiro da lead, a candidatura). */
   let tipoParceiro: string | undefined;
@@ -797,6 +805,7 @@ export async function ativarCarteira(ctx: MutationCtx, n: Doc<"negocios">) {
     .take(20);
   const assinado = assinaturas.find((a) => a.tipo === "acordo" && a.estado === "assinado")?.assinadoEm;
   await ctx.db.patch(o._id, { carteira: { estado: "ativacao", aceiteEm: assinado ?? agora }, estadoCarteira: "ativacao", segmento, atualizadoEm: agora });
+  await welcomeSignup(ctx, n, o._id, false);
 }
 
 /* ─── Migração ────────────────────────────────────────────────────────── */

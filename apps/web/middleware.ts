@@ -11,7 +11,10 @@ const DASHBOARD_URL = process.env.DASHBOARD_URL?.replace(/\/+$/, '') || null;
 /* As rotas que ficaram fora do segmento de idioma: mantêm os endereços antigos
    porque são o destino de retorno dos gateways de pagamento, ou são internas.
    O middleware do next-intl não lhes toca. */
-const SEM_IDIOMA = /^\/(?:checkout|payment|preview-site|partnership-preview|checkout-preview|api)(?=\/|$)/;
+const SEM_IDIOMA = /^\/(?:checkout|payment|preview-site|partnership-preview|checkout-preview|widget|api)(?=\/|$)/;
+
+/* The booking widget partners put on their own sites. */
+const WIDGET = /^\/widget\//;
 
 const intlMiddleware = createIntlMiddleware(routing);
 
@@ -57,6 +60,14 @@ export default function middleware(req: NextRequest) {
     }
     const query = params.toString();
     return NextResponse.redirect(`${DASHBOARD_URL}${destino}${query ? `?${query}` : ''}`, 308);
+  }
+
+  /* A layout does not get the query, and the language of the widget comes in
+     it: this is how <html lang> knows. */
+  if (WIDGET.test(pathname)) {
+    const headers = new Headers(req.headers);
+    headers.set('x-widget-lang', req.nextUrl.searchParams.get('lang') ?? '');
+    return marcar(NextResponse.next({ request: { headers } }));
   }
 
   /* O /sitemap.xml e o /robots.txt entram aqui pela regra dos ficheiros: são

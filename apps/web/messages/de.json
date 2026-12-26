@@ -7689,5 +7689,32 @@
     "topTours": "Top-Touren ab",
     "experiences": "Erlebnisse in",
     "luxuryTours": "Luxustouren ab"
+  },
+  "bookingEmbed": {
+    "title": "Transfer buchen",
+    "pageTitle": "Transferbuchung",
+    "from": "Abholung",
+    "to": "Ziel",
+    "placeholder": "Flughafen, Hotel oder Adresse",
+    "date": "Datum",
+    "time": "Uhrzeit",
+    "people": "Personen",
+    "fewer": "Eine Person weniger",
+    "more": "Eine Person mehr",
+    "submit": "Autos und Preise ansehen",
+    "newTab": "Öffnet in einem neuen Tab",
+    "searching": "Suche läuft",
+    "none": "Kein Ort gefunden. Versuchen Sie es mit dem Namen des Hotels oder der Straße.",
+    "errors": {
+      "from": "Wählen Sie den Abholort aus der Liste.",
+      "to": "Wählen Sie das Ziel aus der Liste.",
+      "same": "Ziel und Abholort sind gleich.",
+      "when": "Wählen Sie Datum und Uhrzeit.",
+      "soon": "Wir brauchen mindestens {hours} Std. Vorlauf. Wählen Sie eine spätere Uhrzeit.",
+      "place": "Dieser Ort konnte nicht geladen werden. Wählen Sie ihn noch einmal."
+    },
+    "mapsDown": "Die Adresssuche ist gerade nicht verfügbar.",
+    "bookOnPage": "Auf unserer Seite buchen",
+    "unavailable": "Buchungen sind hier zurzeit nicht möglich."
   }
 }

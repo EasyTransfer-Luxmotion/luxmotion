@@ -8,6 +8,9 @@ import { chargedAmount } from "./chargedAmount";
 import { TIPO_DA_TABELA, estadoDe, grupoDe, resumo, type Qualquer } from "./requests";
 import { commissionOf } from "./partnerCommission";
 import { carsOf } from "./serviceCars";
+import { applyPartnerPart, partnerPartOf } from "./partnerActivity";
+import type { PartnerKind, PartnerPart, PartnerSource } from "./partnerTables";
+import { eAeroporto } from "./aeroportos";
 
 /*
  * Order facts: what each order counts for, kept up to date on every write.
@@ -205,17 +208,35 @@ export async function partnerLegOf(ctx: Reader, o: Doc<"orders">): Promise<{ pag
   return portal || outbound.paymentStatus === "completed" ? { page: outbound.partnershipId, group: "cancelled" } : null;
 }
 
-/* Where a partner's paid booking came from (portal → Página e links):
-   made in the portal, from the QR code (its link carries utm_source=qr,
-   which the site keeps in adSource), or any other way to its page. One per
-   booking: the outbound leg. */
-export type PartnerSource = "portal" | "qr" | "link";
+/* The marks the kit's links carry (utm_source, with utm_medium=partner), as
+   the site keeps them in adSource. Anything else that led to the page is
+   «link». */
+const UTM_SOURCE: Record<string, PartnerSource> = { qr: "qr", site: "site", signature: "signature", reception: "reception", widget: "widget" };
+
+/* Where a booking of a partner's page came from (portal → Página e links,
+   Atividade): made in the portal, or by one of the links of the kit. */
+async function sourceOfOutbound(ctx: Reader, outbound: Doc<"orders">): Promise<PartnerSource> {
+  if (await isPortalBooking(ctx, outbound._id)) return "portal";
+  return UTM_SOURCE[outbound.adSource?.utmSource?.trim().toLowerCase() ?? ""] ?? "link";
+}
+
+/* The paid ones, one per booking: the outbound leg. */
 export async function partnerSourceOf(ctx: Reader, o: Doc<"orders">): Promise<{ page: Id<"partnerships">; source: PartnerSource } | null> {
   if (!SERVICE.has(o.status) || !o.partnershipId) return null;
   const { outbound } = await legOf(ctx, o);
   if (outbound._id !== o._id) return null;
-  if (await isPortalBooking(ctx, o._id)) return { page: o.partnershipId, source: "portal" };
-  return { page: o.partnershipId, source: o.adSource?.utmSource?.toLowerCase() === "qr" ? "qr" : "link" };
+  return { page: o.partnershipId, source: await sourceOfOutbound(ctx, o) };
+}
+
+/* What a leg was, and where it came from: for its partner's numbers and to
+   filter the export (portalActivity.ts). */
+export const partnerKindOf = (o: Doc<"orders">): PartnerKind => (isTour(o) ? "tour" : eAeroporto(o.departure) ? "arrival" : eAeroporto(o.arrival) ? "departure" : "other");
+export async function partnerPart(ctx: Reader, o: Doc<"orders">): Promise<PartnerPart | undefined> {
+  const leg = await partnerLegOf(ctx, o);
+  /* Unpaid: not a sale yet, nor a sale lost. */
+  if (!leg || leg.group === "unpaid" || !/^\d{4}-\d{2}-\d{2}/.test(o.departureDate)) return undefined;
+  const { isReturn, outbound } = await legOf(ctx, o);
+  return await partnerPartOf(ctx, o, { page: leg.page, cancelled: leg.group === "cancelled", isReturn, outbound, source: await sourceOfOutbound(ctx, outbound), kind: partnerKindOf(o) });
 }
 
 /* Made by a partner in the portal (portalBooking.save), not on its page. */
@@ -279,16 +300,21 @@ export async function syncOrderFacts(ctx: Writer, id: Id<"orders">): Promise<voi
   /* The day and month numbers (lib/orderStats.ts), same difference rule. */
   const stats = await applyStats(ctx, (state?.stats ?? []) as StoredContribution[], o ? await statsOf(ctx, o) : []);
 
+  /* The partner's day (lib/partnerActivity.ts), same difference rule. */
+  const partner = o ? await partnerPart(ctx, o) : undefined;
+  const partnerMoved = await applyPartnerPart(ctx, state?.partner, partner);
+
   if (!o) {
     if (state) await ctx.db.delete(state._id);
   } else if (!state) {
-    await ctx.db.insert("orderFactState", { orderId: id, entries: next, facets, stats });
+    await ctx.db.insert("orderFactState", { orderId: id, entries: next, facets, stats, partner });
   } else if (
+    partnerMoved ||
     JSON.stringify(state.entries) !== JSON.stringify(next) ||
     JSON.stringify(state.facets ?? []) !== JSON.stringify(facets) ||
     JSON.stringify(state.stats ?? []) !== JSON.stringify(stats)
   ) {
-    await ctx.db.patch(state._id, { entries: next, facets, stats });
+    await ctx.db.patch(state._id, { entries: next, facets, stats, partner });
   }
 }
 

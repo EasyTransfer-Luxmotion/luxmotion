@@ -6,6 +6,7 @@ import { Input } from "@workspace/ui/components/input"
 import { cn } from "@workspace/ui/lib/utils"
 import { useGoogleMaps } from "@/components/providers/google-maps-provider"
 import { useGoogleAutocomplete } from "@/hooks/use-google-autocomplete"
+import { rotularSitio } from "@/lib/place-label"
 import { LocationDropdown } from "@/components/landing/booking/location-dropdown"
 import type { LocationSuggestion } from "@/components/landing/booking/types"
 import { Popover, PopoverContent, PopoverAnchor } from "@workspace/ui/components/popover"
@@ -35,26 +36,6 @@ interface GooglePlacesInputProps {
   /** Force the suggestions dropdown light (false) or dark (true), overriding the per-variant default. */
   dropdownDark?: boolean
   dropdownLuxmotion?: boolean
-}
-
-/**
- * O texto que fica guardado como morada de recolha ou de destino.
- *
- * Guardava-se só o `formatted_address`, que é a morada postal e mais nada: o
- * aeroporto de Lisboa ficava "Alameda das Comunidades Portuguesas, 1700-111
- * Lisboa, Portugal". O nome do sítio — que é o que a pessoa escolheu na lista e
- * o que o motorista precisa de ler — desaparecia, e com ele a única pista de
- * que a recolha era num aeroporto.
- *
- * Numa morada de rua o `name` do Google é o princípio da própria morada ("Rua
- * das Flores 12"), por isso só se junta quando acrescenta alguma coisa.
- */
-function rotularSitio(nome: string | undefined, morada: string): string {
-  const n = nome?.trim()
-  if (!n) return morada
-  if (!morada) return n
-  if (morada.toLowerCase().startsWith(n.toLowerCase())) return morada
-  return `${n}, ${morada}`
 }
 
 export function GooglePlacesInput({

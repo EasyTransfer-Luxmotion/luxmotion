@@ -88,4 +88,8 @@ crons.daily(
 // activity webhooks). Does nothing when no sequence has anyone of ours.
 crons.interval("poll apollo sequences", { minutes: 15 }, internal.apollo.pollSequences, {});
 
+// 02:20 UTC: the reservation emails of the partners. The past ones leave the
+// list to review; those older than 180 days are deleted.
+crons.daily("partner reservation emails", { hourUTC: 2, minuteUTC: 20 }, internal.portalInbox.nightly, {});
+
 export default crons;

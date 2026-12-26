@@ -7774,5 +7774,32 @@
     "topTours": "Top tours from",
     "experiences": "Experiences in",
     "luxuryTours": "Luxury tours from"
+  },
+  "bookingEmbed": {
+    "title": "Book your transfer",
+    "pageTitle": "Transfer booking",
+    "from": "Pickup",
+    "to": "Destination",
+    "placeholder": "Airport, hotel or address",
+    "date": "Date",
+    "time": "Time",
+    "people": "Passengers",
+    "fewer": "One passenger less",
+    "more": "One passenger more",
+    "submit": "See cars and prices",
+    "newTab": "Opens in a new tab",
+    "searching": "Searching",
+    "none": "No places found. Try the name of the hotel or the street.",
+    "errors": {
+      "from": "Choose the pickup from the list.",
+      "to": "Choose the destination from the list.",
+      "same": "The destination is the same as the pickup.",
+      "when": "Choose the date and time.",
+      "soon": "We need at least {hours} h notice. Choose a later time.",
+      "place": "We couldn’t read that place. Choose it again."
+    },
+    "mapsDown": "The address search isn’t available right now.",
+    "bookOnPage": "Book on our page",
+    "unavailable": "Booking isn’t available here at the moment."
   }
 }

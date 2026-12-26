@@ -186,7 +186,7 @@ export const attachEvent = internalMutation({
 
 /* What each vendor's reader concluded about an event it doesn't keep. */
 export const markEventStatus = internalMutation({
-  args: { eventId: v.id("integrationEvents"), status: v.union(v.literal("ignored"), v.literal("failed")), error: v.optional(v.string()) },
+  args: { eventId: v.id("integrationEvents"), status: v.union(v.literal("ignored"), v.literal("failed"), v.literal("linked")), error: v.optional(v.string()) },
   handler: async (ctx, { eventId, status, error }) => markEvent(ctx, eventId, status, error),
 });
 

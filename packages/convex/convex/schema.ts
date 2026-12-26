@@ -4,6 +4,7 @@ import { vPricingSnapshot } from "./lib/pricingSnapshot";
 import { catalogTranslationsValidator } from "./lib/catalogTranslations";
 import { vPerna } from "./lib/vPerna";
 import { vPerfilMotorista } from "./lib/perfilMotorista";
+import { partnerTables, vPartnerPart } from "./lib/partnerTables";
 import {
   vAudience,
   vChannel,
@@ -55,6 +56,8 @@ export const vQuoteDetails = v.object({
 });
 
 export default defineSchema({
+  /* The partner portal's activity, reservation emails and first steps. */
+  ...partnerTables,
   // Development only. Keep aliases for repeated deliveries and tombstones for late retries.
   instagramMirrorReceipts: defineTable({
     source: v.string(), messageId: v.optional(v.id("conversationMessages")),
@@ -426,6 +429,8 @@ export default defineSchema({
     facets: v.optional(v.array(v.string())),
     /* What the order added to orderStats (lib/orderStats.ts). */
     stats: v.optional(v.array(v.object({ id: v.string(), d: v.record(v.string(), v.number()), h: v.optional(v.string()), c: v.optional(v.string()) }))),
+    /* What the order added to its partner's day (lib/partnerActivity.ts). */
+    partner: v.optional(vPartnerPart),
   }).index("by_order", ["orderId"]),
 
   /* The numbers of Finanças and Definições per day (g "d") and per month
@@ -1537,9 +1542,25 @@ export default defineSchema({
       v.literal("archived"),
     ),
     createdAt: v.number(),
+    /* Registered in the partner portal (/registar, partnerSignup.ts); the
+       others come from the site's form. */
+    source: v.optional(v.literal("portal")),
+    website: v.optional(v.string()),
+    taxNumber: v.optional(v.string()),
+    message: v.optional(v.string()),
+    /* The name as organizacoes files it: who already asked. */
+    companyKey: v.optional(v.string()),
+    /* The page where the applicant follows the request: 32 hex. */
+    statusToken: v.optional(v.string()),
+    statusSentAt: v.optional(v.number()),
+    consentAt: v.optional(v.number()),
   })
     .index("by_created", ["createdAt"])
-    .index("by_status", ["status"]),
+    .index("by_status", ["status"])
+    .index("by_email", ["email"])
+    .index("by_company_key", ["companyKey"])
+    .index("by_source", ["source", "createdAt"])
+    .index("by_status_token", ["statusToken"]),
 
   weddingQuoteSubmissions: defineTable({
     fullName: v.string(),
@@ -2417,6 +2438,8 @@ export default defineSchema({
     detail: v.optional(v.string()),
     /* The leg to open in Reservas; without it, Comissões. */
     orderId: v.optional(v.id("orders")),
+    /* Another screen instead: the reservation emails. */
+    screen: v.optional(v.literal("emails")),
     at: v.number(),
   })
     .index("by_organizacao", ["organizacaoId", "at"])

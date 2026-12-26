@@ -7773,5 +7773,32 @@
     "topTours": "Tours em destaque de",
     "experiences": "Experiências em",
     "luxuryTours": "Tours de luxo de"
+  },
+  "bookingEmbed": {
+    "title": "Reserve o seu transfer",
+    "pageTitle": "Reserva de transfers",
+    "from": "Recolha",
+    "to": "Destino",
+    "placeholder": "Aeroporto, hotel ou morada",
+    "date": "Data",
+    "time": "Hora",
+    "people": "Passageiros",
+    "fewer": "Menos um passageiro",
+    "more": "Mais um passageiro",
+    "submit": "Ver carros e preços",
+    "newTab": "Abre num novo separador",
+    "searching": "A procurar",
+    "none": "Nenhum local encontrado. Experimente o nome do hotel ou da rua.",
+    "errors": {
+      "from": "Escolha a recolha na lista.",
+      "to": "Escolha o destino na lista.",
+      "same": "O destino é igual à recolha.",
+      "when": "Escolha a data e a hora.",
+      "soon": "Precisamos de pelo menos {hours} h de antecedência. Escolha uma hora mais tarde.",
+      "place": "Não conseguimos ler esse local. Escolha-o outra vez."
+    },
+    "mapsDown": "A pesquisa de moradas não está disponível de momento.",
+    "bookOnPage": "Reservar na nossa página",
+    "unavailable": "As reservas não estão disponíveis aqui de momento."
   }
 }
