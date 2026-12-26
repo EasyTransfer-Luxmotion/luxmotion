@@ -86,7 +86,9 @@ export async function planInvoice(ctx: Reader, rootId: Id<"orders">): Promise<In
   if (root.paymentStatus !== "completed") throw new Error("A reserva não está paga.");
   if (root.status === "cancelled") throw new Error("A reserva foi cancelada.");
   const ret = root.relatedOrderId ? await ctx.db.get(root.relatedOrderId) : null;
-  const legs = ret && ret._creationTime > root._creationTime ? [root, ret] : [root];
+  /* A return cancelled before the payment was never charged. */
+  const charged = ret && !(ret.status === "cancelled" && ret.paymentStatus !== "completed");
+  const legs = ret && charged && ret._creationTime > root._creationTime ? [root, ret] : [root];
   const total = Math.round(legs.reduce((t, o) => t + (o.totalAmount ?? 0), 0) * 100) / 100;
 
   const reference = root.orderNumber ?? root._id;
@@ -198,6 +200,9 @@ export async function queueInvoice(
 /* From the orders trigger: the payment came in on this order. */
 export async function onOrderPaid(ctx: MutationCtx, before: Doc<"orders"> | null, after: Doc<"orders"> | null) {
   if (!after || after.paymentStatus !== "completed" || before?.paymentStatus === "completed") return;
+  /* Paid after being cancelled (payments.ts): it is to be given back, or the
+     booking opened again and invoiced by hand. */
+  if (after.status === "cancelled") return;
   const provider = await activeProvider(ctx);
   if (!provider) return;
   if (!(await isInvoiceRoot(ctx, after))) return;

@@ -9,6 +9,9 @@ export interface StripeCheckoutInput {
   language?: string;
   successUrl: string;
   cancelUrl: string;
+  /* When the payment page stops working (epoch seconds; Stripe takes from
+     30 minutes to 24 hours from now). Without it, 24 hours. */
+  expiresAt?: number;
 }
 
 const LEGACY_METHODS = { ccard: "card", mbway: "mb_way", mb: "multibanco" } as const;
@@ -32,6 +35,7 @@ export function stripeCheckoutParams(args: StripeCheckoutInput): URLSearchParams
   p.set("payment_intent_data[metadata][orderNumber]", args.orderNumber);
   p.set("payment_intent_data[metadata][kind]", args.kind);
   p.set("locale", args.language === "pt" ? "pt" : "en");
+  if (args.expiresAt) p.set("expires_at", String(Math.floor(args.expiresAt)));
   if (args.email) p.set("customer_email", args.email);
   // Preserve compatibility for internal callers that intentionally request one method.
   if (args.method) p.set("payment_method_types[0]", LEGACY_METHODS[args.method]);

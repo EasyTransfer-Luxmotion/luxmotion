@@ -727,6 +727,16 @@ imagem de topo, o SEO e os dados da empresa; o titular convida colegas.
 - **Responder a um pedido** faz-se na ficha da reserva do dashboard
   (`partners.requestsOf` e `answerRequest`): vai para o sino e para a reserva
   do parceiro. Responder não muda a reserva.
+- **Pagamentos fora de horas** (`payments.ts`, `lib/stripeSessions.ts`, desde
+  2026-12-26): um `failed` do Stripe só conta numa reserva ainda por pagar.
+  Dinheiro que entra numa reserva cancelada, já paga ou depois da recolha
+  fica registado e vai para o sino e para o histórico da reserva; a
+  cancelada continua cancelada, sem fatura nem experiências. Cancelar ou
+  confirmar à mão fecha no Stripe a página que estivesse aberta. O link do
+  hóspede deixa de aceitar pagamento 1 h antes da recolha (`payUntilOf`).
+  Os tours (`tourBookings.updatePaymentStatus`) seguem as mesmas regras, com
+  os avisos de `lib/latePayments.ts`: um pagamento depois de uma tentativa
+  falhada conta, e uma saída vendida entretanto avisa a equipa.
 - **Referência** (`portalBookings.reference`, «Quarto 214»): é do parceiro,
   nunca aparece ao hóspede.
 - **O link do hóspede serve também depois de pagar**: `/pagar/<token>` mostra

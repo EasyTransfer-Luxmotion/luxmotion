@@ -68,6 +68,25 @@ const pay = async (orderId: Id<"orders">) => {
 const invoicesOf = (orderId: Id<"orders">) => t.run((ctx) => ctx.db.query("invoices").withIndex("by_order", (q) => q.eq("orderId", orderId)).collect());
 
 describe("the invoice of a payment", () => {
+  test("paid after being cancelled: none by itself", async () => {
+    const id = await newOrder({ n: "ET1", total: 60, status: "cancelled" });
+    await pay(id);
+    await settle();
+    expect((await t.run((ctx) => ctx.db.get(id)))!).toMatchObject({ status: "cancelled", paymentStatus: "completed" });
+    expect(await invoicesOf(id)).toHaveLength(0);
+  });
+
+  test("a return cancelled before the payment is not invoiced", async () => {
+    const ida = await newOrder({ n: "ET1", total: 60, isRoundTrip: true });
+    const volta = await newOrder({ n: "ET2", total: 50, isRoundTrip: true, relatedOrderId: ida, status: "cancelled" });
+    await t.run((ctx) => ctx.db.patch(ida, { relatedOrderId: volta }));
+    await pay(ida);
+    await settle();
+    const [invoice] = await invoicesOf(ida);
+    expect(invoice).toMatchObject({ status: "issued", total: 60 });
+    expect((await t.run((ctx) => ctx.db.get(volta)))!.paymentStatus).toBe("pending");
+  });
+
   test("a round trip with an experience: one invoice, 6% for the transfer and 23% for the experience, totalling what was paid", async () => {
     const ida = await newOrder({
       n: "ET1",

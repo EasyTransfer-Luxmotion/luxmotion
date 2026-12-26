@@ -15,7 +15,7 @@ import { recordPartnerEvent } from "./lib/partnerChanges";
 import { PARTNER_SOURCES, type PartnerSource } from "./lib/partnerTables";
 import { readPartnerAccess, requirePartner } from "./lib/partnerAccess";
 import { createInvite, inviteLink, portfolioListOf } from "./lib/partnerInvites";
-import { directionOf, driverOf, flightOf, guestOf, missingOf, ownTrip, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
+import { directionOf, driverOf, flightOf, guestOf, missingOf, ownTrip, payUntilOf, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
 
 /*
  * Partner portal (partners.easytransferportugal.com, 2026-12-18): what a
@@ -372,6 +372,8 @@ export const trip = query({
       createdAt: o._creationTime,
       bookedBy: portal?.userName ?? null,
       payToken: portal && outbound.status === "pending" ? portal.token : null,
+      /* When that link stops taking the payment. */
+      payUntil: portal && outbound.status === "pending" ? await payUntilOf(ctx, outbound) : null,
       /* The guest's page also after paying: it shows the trip, the flight
          and the driver (portalBooking.payInfo). */
       guestToken: portal && outbound.status !== "cancelled" ? portal.token : null,

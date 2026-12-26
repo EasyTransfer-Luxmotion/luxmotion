@@ -211,6 +211,9 @@ http.route({
           bookingNumber: orderNumber,
           paymentStatus,
           paymentMethod: usedMethod,
+          requestId: paymentIntentId,
+          sessionId: typeof session.id === "string" ? session.id : undefined,
+          amount: amountEur,
         });
       } else {
         const result = await ctx.runMutation(internal.payments.updatePaymentStatus, {

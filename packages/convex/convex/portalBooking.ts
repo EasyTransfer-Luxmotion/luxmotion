@@ -15,7 +15,7 @@ import { loadPricing } from "./lib/quote";
 import { siteSettingsDefaults } from "./siteSettings";
 import { quotedCars } from "./vehicles";
 import { cleanFlightNumber } from "./flights";
-import { directionOf, driverOf, flightOf, wayOf } from "./lib/portalTrips";
+import { DAY_MS, directionOf, driverOf, flightOf, payUntilOf, wayOf } from "./lib/portalTrips";
 import { fillFlight } from "./portalDesk";
 
 /*
@@ -762,7 +762,9 @@ export const recent = query({
 
 async function totalOf(ctx: QueryCtx, o: Doc<"orders">) {
   const back = o.relatedOrderId ? await ctx.db.get(o.relatedOrderId) : null;
-  return money((o.totalAmount ?? 0) + (back?.totalAmount ?? 0));
+  /* A return cancelled before anyone paid is not asked for. */
+  const dropped = back?.status === "cancelled" && back.paymentStatus !== "completed";
+  return money((o.totalAmount ?? 0) + (dropped ? 0 : (back?.totalAmount ?? 0)));
 }
 
 const stateOf = (o: Doc<"orders">): "paid" | "waiting" | "cancelled" =>
@@ -824,6 +826,10 @@ export const payInfo = query({
       flight: o.flightNumber ?? null,
       total: await totalOf(ctx, o),
       state,
+      /* From then on the link no longer takes the payment (payStart says no). */
+      payUntil: state === "waiting" ? await payUntilOf(ctx, o) : null,
+      /* Cancelled with money in: the page sends the guest to us. */
+      paidCancelled: state === "cancelled" && o.paymentStatus === "completed",
       language: o.language ?? "en",
       legs: await Promise.all([o, ...(back ? [back] : [])].map((l) => guestLeg(ctx, l, state === "paid", Date.now()))),
     };
@@ -894,9 +900,26 @@ export const payTarget = internalQuery({
       email: o.customerEmail,
       language: o.language ?? "en",
       state: stateOf(o),
+      payUntil: await payUntilOf(ctx, o),
+      /* Changes when the booking is cancelled and opened again (stripe.ts). */
+      attempt: (
+        await ctx.db
+          .query("registoReservas")
+          .withIndex("by_reserva", (q) => q.eq("reservaId", o._id))
+          .take(50)
+      ).length,
     };
   },
 });
+
+/* When the Stripe page closes: with the link, but never less than the 30
+   minutes Stripe asks for (rounded, so that a double click still gets the
+   same page). More than a day away, Stripe's own 24 hours. */
+function sessionEnd(payUntil: number | null, now: number): number | undefined {
+  if (payUntil === null || payUntil > now + DAY_MS - 60_000) return undefined;
+  const step = 5 * 60_000;
+  return Math.max(payUntil, Math.ceil((now + 31 * 60_000) / step) * step) / 1000;
+}
 
 /* Where Stripe sends the guest back: the portal's own address
    (PARTNERS_BASE_URL), or a local one while developing. Never anything
@@ -928,6 +951,7 @@ export const payStart = action({
     if (!t) throw new ConvexError("Este link de pagamento não existe.");
     if (t.state === "paid") throw new ConvexError("Esta reserva já está paga. Obrigado!");
     if (t.state === "cancelled") throw new ConvexError("Esta reserva foi cancelada.");
+    if (t.payUntil !== null && Date.now() >= t.payUntil) throw new ConvexError("O pagamento por este link já fechou: a recolha é daqui a pouco ou já passou. Fale connosco por telefone ou WhatsApp.");
     if (acceptTerms === false) throw new ConvexError("Para pagar, aceite os termos e condições.");
     if (acceptTerms) await ctx.runMutation(internal.portalBooking.recordTerms, { token });
     const base = returnBase(origin);
@@ -941,6 +965,8 @@ export const payStart = action({
       language: t.language,
       successUrl: `${base}/pagar/${token}?pago=1`,
       cancelUrl: `${base}/pagar/${token}`,
+      expiresAt: sessionEnd(t.payUntil, Date.now()),
+      attempt: t.attempt || undefined,
     });
     await ctx.runMutation(internal.orders.updatePaymentReferences, {
       orderId: t.orderId,
@@ -948,6 +974,13 @@ export const payStart = action({
       paymentReference: undefined,
       paymentRequestId: session.paymentIntentId ?? session.sessionId,
     });
+    /* Cancelled while Stripe was answering: the trigger that closes the page
+       ran before the page was known. */
+    const now = await ctx.runQuery(internal.portalBooking.payTarget, { token });
+    if (now?.state !== "waiting") {
+      await ctx.runAction(internal.stripe.expireSession, { sessionId: session.sessionId });
+      throw new ConvexError(now?.state === "paid" ? "Esta reserva já está paga. Obrigado!" : "Esta reserva foi cancelada.");
+    }
     return { url: session.checkoutUrl };
   },
 });

@@ -7,7 +7,9 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { resolveReferral } from "./lib/referral";
 import { gorjeta, precoDaReserva } from "./lib/precoTours";
-import { emLisboa } from "./lib/saidas";
+import { emLisboa, lotacao } from "./lib/saidas";
+import { warnPayment } from "./lib/latePayments";
+import { lisbonToEpoch } from "./lib/automations/format";
 
 function generateBookingNumber(): string {
   const t = Date.now().toString().slice(-10);
@@ -487,6 +489,30 @@ export function buildOrderFromTourBooking(
   };
 }
 
+/* A payment that came too late for the tour itself. Stripe's page lives for
+   24 hours and the seats of a departure are held for 30 minutes. */
+async function warnLateTour(ctx: MutationCtx, booking: Doc<"tourBookings">, orderId: Id<"orders">) {
+  const requestId = booking.paymentRequestId;
+  if (!requestId?.startsWith("pi_")) return;
+  const order = (await ctx.db.get(orderId))!;
+  const amount = booking.totalAmount;
+  if (booking.status === "cancelled") {
+    await warnPayment(ctx, order, { why: "cancelada", requestId, amount });
+    return;
+  }
+  /* Without an hour to read, late is only the day after. */
+  const time = /^\d{2}:\d{2}/.exec(booking.selectedTime)?.[0] ?? "23:59";
+  const start = lisbonToEpoch(`${booking.selectedDate.slice(0, 10)} ${time}`);
+  if (start !== null && start < Date.now()) await warnPayment(ctx, order, { why: "tarde", requestId, amount });
+  for (const id of [booking.saidaIdaId, booking.saidaRegressoId]) {
+    const departure = id ? await ctx.db.get(id) : null;
+    if (departure && (await lotacao(ctx, departure)).vendidos > departure.lugares) {
+      await warnPayment(ctx, order, { why: "lugares", requestId, amount });
+      break;
+    }
+  }
+}
+
 /** Cria sempre uma order em `orders` quando um tour booking está pago (callback MBWay/cartão). Webhook é chamado diretamente pelo caller (action). */
 export const ensureOrderForPaidTourBooking = internalMutation({
   args: { bookingId: v.id("tourBookings") },
@@ -498,14 +524,19 @@ export const ensureOrderForPaidTourBooking = internalMutation({
       .query("orders")
       .withIndex("by_tour_booking", (q) => q.eq("tourBookingId", booking._id))
       .unique();
-    if (existing) return { orderId: existing._id };
+    /* A cancelled one is not announced as a new booking. */
+    if (existing) return existing.status === "cancelled" ? {} : { orderId: existing._id };
 
     const now = Date.now();
     const { departure, arrival } = await getDepartureArrivalFromBooking(ctx, booking);
     const paymentMethod = booking.paymentMethod ?? "unknown";
     const orderDoc = buildOrderFromTourBooking(booking, now, paymentMethod, departure, arrival);
-    const newOrderId = await ctx.db.insert("orders", orderDoc);
-    return { orderId: newOrderId };
+    /* Cancelled before the money came: an order all the same, cancelled, so
+       that the payment is seen and given back. */
+    const cancelled = booking.status === "cancelled";
+    const newOrderId = await ctx.db.insert("orders", { ...orderDoc, ...(cancelled && { status: "cancelled" as const }) });
+    await warnLateTour(ctx, booking, newOrderId);
+    return cancelled ? {} : { orderId: newOrderId };
   },
 });
 
@@ -664,18 +695,25 @@ export const startPaymentAction = action({
 /* checkPaymentStatus removido na migração para Stripe — sem polling de MB Way; o estado é
    confirmado pelo webhook do Stripe (que chama completeTourBookingPayment). */
 
+const vPaymentResult = {
+  bookingNumber: v.string(),
+  paymentMethod: v.optional(v.string()),
+  paymentStatus: v.union(
+    v.literal("pending"),
+    v.literal("processing"),
+    v.literal("completed"),
+    v.literal("failed")
+  ),
+  /* Which payment and which Stripe page this is about: the same event comes
+     more than once, and a customer may have opened two pages. */
+  requestId: v.optional(v.string()),
+  sessionId: v.optional(v.string()),
+  amount: v.optional(v.number()),
+};
+
 export const updatePaymentStatus = internalMutation({
-  args: {
-    bookingNumber: v.string(),
-    paymentMethod: v.optional(v.string()),
-    paymentStatus: v.union(
-      v.literal("pending"),
-      v.literal("processing"),
-      v.literal("completed"),
-      v.literal("failed")
-    ),
-  },
-  handler: async (ctx, args) => {
+  args: vPaymentResult,
+  handler: async (ctx, args): Promise<{ success: true; bookingId?: Id<"tourBookings"> }> => {
     const booking = await ctx.db
       .query("tourBookings")
       .withIndex("by_booking_number", (q) => q.eq("bookingNumber", args.bookingNumber))
@@ -683,50 +721,56 @@ export const updatePaymentStatus = internalMutation({
     if (!booking) {
       throw new Error(`Tour booking not found: ${args.bookingNumber}`);
     }
-    // Não sobrescrever "failed" com "completed" (ex.: callback tardio após utilizador rejeitar no MBWay)
-    if (args.paymentStatus === "completed" && booking.paymentStatus === "failed") {
+    const paid = booking.paymentStatus === "completed";
+    const ref = booking.paymentRequestId;
+
+    if (args.paymentStatus === "failed") {
+      /* Only a booking still waiting can fail, and only by the page it is
+         waiting on: an older one expiring says nothing about the new one. */
+      if (paid || (booking.status !== "draft" && booking.status !== "pending")) return { success: true };
+      if (args.sessionId && ref?.startsWith("cs_") && ref !== args.sessionId) return { success: true };
+    }
+
+    if (args.paymentStatus === "completed" && paid) {
+      /* The same event again: the booking goes back, so its order is made if
+         that failed the first time. Bookings paid before 2026-12-26 kept the
+         session instead of the payment. */
+      if (!args.requestId || args.requestId === ref || args.sessionId === ref) return { success: true, bookingId: booking._id };
+      const order = await ctx.db
+        .query("orders")
+        .withIndex("by_tour_booking", (q) => q.eq("tourBookingId", booking._id))
+        .unique();
+      if (order) await warnPayment(ctx, order, { why: order.status === "cancelled" ? "cancelada" : "repetido", requestId: args.requestId, amount: args.amount ?? 0 });
+      else console.error("[Tours] Second payment on a booking without an order:", booking.bookingNumber, args.requestId);
       return { success: true };
     }
-    const now = Date.now();
-    const updates: Record<string, unknown> = {
+
+    /* A payment that arrives after a failed one is taken: until 2026-12-26
+       it was ignored (a rule from the days of MB Way callbacks), and the
+       customer had paid with no booking. Stripe only says «paid» when the
+       money is there. */
+    const cancelled = booking.status === "cancelled";
+    await ctx.db.patch(booking._id, {
       paymentStatus: args.paymentStatus,
       ...(args.paymentMethod ? { paymentMethod: args.paymentMethod } : {}),
-      updatedAt: now,
-    };
-    if (args.paymentStatus === "completed") {
-      updates.status = "paid";
-    } else if (args.paymentStatus === "failed") {
-      updates.status = "pending";
-    }
-    await ctx.db.patch(booking._id, updates);
+      ...(args.requestId ? { paymentRequestId: args.requestId } : {}),
+      ...(args.paymentStatus === "completed" && !cancelled ? { status: booking.status === "completed" ? ("completed" as const) : ("paid" as const) } : {}),
+      ...(args.paymentStatus === "failed" ? { status: "pending" as const } : {}),
+      updatedAt: Date.now(),
+    });
 
-    // Webhook é chamado diretamente pelo caller (action completeTourBookingPayment), nunca agendado
-    if (args.paymentStatus === "completed") {
-      return { success: true, bookingId: booking._id };
-    }
-    return { success: true };
+    // The order and the notices follow in completeTourBookingPayment.
+    return args.paymentStatus === "completed" ? { success: true, bookingId: booking._id } : { success: true };
   },
 });
 
-/** Atualiza status de pagamento do tour e envia webhook diretamente (sem agendamento). Usado por HTTP/ifthenpay. */
+/* What Stripe says about a tour's payment (http.ts), and what follows it:
+   the order, the bell and the card. */
 export const completeTourBookingPayment = internalAction({
-  args: {
-    bookingNumber: v.string(),
-    paymentMethod: v.optional(v.string()),
-    paymentStatus: v.union(
-      v.literal("pending"),
-      v.literal("processing"),
-      v.literal("completed"),
-      v.literal("failed")
-    ),
-  },
+  args: vPaymentResult,
   handler: async (ctx, args) => {
-    const result = await ctx.runMutation(internal.tourBookings.updatePaymentStatus, {
-      bookingNumber: args.bookingNumber,
-      paymentStatus: args.paymentStatus,
-      paymentMethod: args.paymentMethod,
-    });
-    if (args.paymentStatus === "completed" && result?.bookingId) {
+    const result = await ctx.runMutation(internal.tourBookings.updatePaymentStatus, args);
+    if (args.paymentStatus === "completed" && result.bookingId) {
       const ensureResult = await ctx.runMutation(internal.tourBookings.ensureOrderForPaidTourBooking, {
         bookingId: result.bookingId,
       });

@@ -50,6 +50,22 @@ export async function portalRowOf(ctx: QueryCtx, outboundId: Id<"orders">) {
     .first();
 }
 
+/*
+ * Until when the guest can pay on the link: an hour before the pickup, so
+ * there is time to send a driver. Half the lead time of the bookings when
+ * that is shorter, or a booking made at the last minute was born with its
+ * link closed. Null when the pickup has no date to read.
+ */
+export async function payUntilOf(ctx: QueryCtx, o: Doc<"orders">): Promise<number | null> {
+  const at = lisbonToEpoch(o.departureDate);
+  if (at === null) return null;
+  const settings = await ctx.db
+    .query("siteSettings")
+    .withIndex("by_key", (q) => q.eq("key", "global"))
+    .first();
+  return at - Math.min(HOUR, ((settings?.minAdvanceBookingHours ?? 2) * HOUR) / 2);
+}
+
 /* The driver's phone only from the day before the pickup to six hours
    after it: the desk (or the guest) calls about a trip that is happening,
    and nobody builds a list of the drivers' numbers. */

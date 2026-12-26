@@ -45,6 +45,11 @@ export const createCheckoutSession = internalAction({
     language: v.optional(v.string()),
     successUrl: v.string(),
     cancelUrl: v.string(),
+    expiresAt: v.optional(v.number()),
+    /* A new number asks for a new session even when nothing else changed: a
+       booking cancelled and opened again would otherwise get back, from
+       Stripe's key, the page that was closed with it. */
+    attempt: v.optional(v.number()),
   },
   handler: async (
     _ctx,
@@ -60,7 +65,7 @@ export const createCheckoutSession = internalAction({
     const chave = async (corpo: string) => {
       const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(corpo));
       const hex = [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
-      return `checkout-${args.kind}-${args.orderNumber}-${hex.slice(0, 32)}`;
+      return `checkout-${args.kind}-${args.orderNumber}-${hex.slice(0, 32)}${args.attempt ? `-${args.attempt}` : ""}`;
     };
     const criar = async (corpo: URLSearchParams) =>
       fetch(`${STRIPE_API}/checkout/sessions`, {
@@ -100,6 +105,26 @@ export const createCheckoutSession = internalAction({
       sessionId: data.id,
       paymentIntentId: data.payment_intent ?? null,
     };
+  },
+});
+
+/* Closes a payment page nobody should pay on any more (lib/stripeSessions.ts).
+   One already paid or expired answers 400: nothing to do. Never throws: the
+   booking is already settled here, and money that still gets through is
+   handled by payments.updatePaymentStatus. */
+export const expireSession = internalAction({
+  args: { sessionId: v.string() },
+  handler: async (_ctx, { sessionId }): Promise<void> => {
+    if (!process.env.STRIPE_SECRET_KEY) return;
+    try {
+      const res = await fetch(`${STRIPE_API}/checkout/sessions/${encodeURIComponent(sessionId)}/expire`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${secretKey()}` },
+      });
+      if (!res.ok && res.status !== 400) console.error("[Stripe] Could not close the payment page:", sessionId, res.status);
+    } catch (e) {
+      console.error("[Stripe] Could not close the payment page:", sessionId, e);
+    }
   },
 });
 

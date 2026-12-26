@@ -1,8 +1,17 @@
 import { v } from "convex/values";
 import { internalMutation } from "./functions";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { getDepartureArrivalFromBooking, buildOrderFromTourBooking } from "./tourBookings";
 import { outstandingOf } from "./lib/installments";
+import { warnPayment } from "./lib/latePayments";
+import { lisbonToEpoch } from "./lib/automations/format";
+
+type Order = Doc<"orders">;
+
+/* Only a booking still waiting to be paid can have its payment fail. The
+   Stripe page of a booking since cancelled, or paid another way, expires
+   hours later: that used to bring it back as «por pagar». */
+const waiting = (o: Order) => (o.status === "draft" || o.status === "pending") && o.paymentStatus !== "completed";
 
 export const updatePaymentStatus = internalMutation({
   args: {
@@ -71,6 +80,24 @@ export const updatePaymentStatus = internalMutation({
       throw new Error(`Order not found: orderId=${args.orderId}, orderNumber=${args.orderNumber}, requestId=${args.requestId}`);
     }
 
+    if (args.paymentStatus === "failed" && !waiting(order)) return { success: true };
+
+    if (args.paymentStatus === "completed" && order.paymentStatus === "completed") {
+      /* The same event again (or one with no payment id): nothing new. The
+         order goes back so that what follows a payment, which refuses
+         repeats, still runs if it failed the first time. */
+      if (!args.requestId || args.requestId === order.paymentRequestId) {
+        return order.status === "cancelled" ? { success: true } : { success: true, orderId: order._id as Id<"orders"> };
+      }
+      /* Another payment, on a page opened before this one was paid. */
+      const amount = args.amount ?? 0;
+      if (await warnPayment(ctx, order, { why: "repetido", requestId: args.requestId, amount })) {
+        await ctx.db.insert("transactions", { amount, bookingId: order._id, paymentMethod: args.paymentMethod ?? "stripe", status: "completed", timestamp: Date.now() });
+      }
+      return { success: true };
+    }
+
+    const cancelled = order.status === "cancelled";
     const updates: any = {
       paymentStatus: args.paymentStatus,
       updatedAt: Date.now(),
@@ -90,7 +117,9 @@ export const updatePaymentStatus = internalMutation({
     if (args.paymentStatus === "completed") {
       /* The half paid after the wedding arrives on a booking already done:
          it stays concluded. */
-      updates.status = order.status === "completed" ? "completed" : "paid";
+      /* Cancelled stays cancelled: the driver was let go. The money is
+         recorded and the team told. */
+      updates.status = order.status === "completed" || cancelled ? order.status : "paid";
 
       /* In instalments, this payment is what was still missing. */
       const paidAt = args.paymentDateTime ? new Date(args.paymentDateTime).getTime() : Date.now();
@@ -111,11 +140,18 @@ export const updatePaymentStatus = internalMutation({
       // Se for round trip, também atualizar ordem relacionada
       const relatedOrderId = (order as any).relatedOrderId;
       if (relatedOrderId) {
-        const relatedOrder = await ctx.db.get(relatedOrderId);
-        if (relatedOrder) {
+        const relatedOrder: Order | null = await ctx.db.get(relatedOrderId as Id<"orders">);
+        /* A return cancelled before the payment is only in it when the page
+           was opened with the two legs. */
+        const both = (order.totalAmount ?? 0) + (relatedOrder?.totalAmount ?? 0);
+        const charged = relatedOrder?.status !== "cancelled" || (args.amount !== undefined && args.amount > both - 0.01);
+        if (relatedOrder && charged) {
+          if (relatedOrder.status === "cancelled" && !cancelled) {
+            await warnPayment(ctx, relatedOrder, { why: "cancelada", requestId: args.requestId, amount: relatedOrder.totalAmount ?? 0 });
+          }
           await ctx.db.patch(relatedOrderId, {
             paymentStatus: "completed",
-            status: "paid",
+            status: relatedOrder.status === "completed" || relatedOrder.status === "cancelled" ? relatedOrder.status : "paid",
             ...(args.paymentMethod ? { paymentMethod: args.paymentMethod } : {}),
             updatedAt: Date.now(),
           });
@@ -136,7 +172,8 @@ export const updatePaymentStatus = internalMutation({
 
       // Se for round trip, também atualizar ordem relacionada
       const relatedOrderId = (order as any).relatedOrderId;
-      if (relatedOrderId) {
+      const relatedOrder: Order | null = relatedOrderId ? await ctx.db.get(relatedOrderId as Id<"orders">) : null;
+      if (relatedOrder && waiting(relatedOrder)) {
         await ctx.db.patch(relatedOrderId, {
           paymentStatus: "failed",
           status: "pending",
@@ -146,6 +183,18 @@ export const updatePaymentStatus = internalMutation({
     }
 
     await ctx.db.patch(order._id, updates);
+
+    if (args.paymentStatus === "completed" && args.requestId) {
+      const amount = args.amount ?? order.totalAmount ?? 0;
+      if (cancelled) await warnPayment(ctx, order, { why: "cancelada", requestId: args.requestId, amount });
+      else {
+        const pickup = order.departureDate ? lisbonToEpoch(order.departureDate) : null;
+        if (pickup !== null && pickup < Date.now()) await warnPayment(ctx, order, { why: "tarde", requestId: args.requestId, amount });
+      }
+    }
+    /* Nothing follows a payment on a cancelled booking: no experiences, no
+       bell of a new booking, no card. */
+    if (cancelled) return { success: true };
 
     // Após confirmação de pagamento (transfer): criar orders para tours/experiências do upsell e enviar webhook
     if (args.paymentStatus === "completed") {

@@ -7,6 +7,7 @@ import { onRunChange } from "./automations/counts";
 import { onActivityForCalendar, onCardForCalendar, onOrderForCalendar } from "./calendarHooks";
 import { syncConversationFacts } from "./conversations";
 import { onContactForHistory, onOrgForHistory, onPageForHistory } from "./partnerChanges";
+import { onOrderForStripe, onTourForStripe } from "./stripeSessions";
 import { onOrderForNotices, onPayoutForNotices, onRequestForNotices } from "./portalNotices";
 import type { DataModel } from "../_generated/dataModel";
 import { LEAD_TABLES, requestSearchText, searchTextOf, syncLeadFacts, syncAddonFacts, syncNewsletterFacts, syncOrderFacts } from "./orderFacts";
@@ -40,6 +41,9 @@ triggers.register("orders", async (ctx, change) => {
   await onOrderChange(ctx, change.oldDoc, o);
   /* The booking's event in Google Calendar (calendarSync.ts). */
   await onOrderForCalendar(ctx, change.oldDoc, o);
+  /* Cancelled or paid another way: the open payment page is closed
+     (lib/stripeSessions.ts). */
+  await onOrderForStripe(ctx, change.oldDoc, o);
   /* The partner portal's bell (lib/portalNotices.ts). */
   await onOrderForNotices(ctx, change.oldDoc, o);
 });
@@ -96,6 +100,7 @@ for (const table of LEAD_TABLES) {
 
 triggers.register("tourBookings", async (ctx, change) => {
   await syncAddonFacts(ctx, change.oldDoc, change.newDoc);
+  await onTourForStripe(ctx, change.oldDoc, change.newDoc);
 });
 
 triggers.register("newsletterSubscriptions", async (ctx, change) => {
