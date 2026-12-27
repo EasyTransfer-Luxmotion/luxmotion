@@ -1,4 +1,4 @@
-import { BOOKING_VARIABLES, PERSON_VARIABLES, type VariableDef } from "./events";
+import { ALL_BOOKING_VARIABLES, ALL_PERSON_VARIABLES, type VariableDef } from "./events";
 import { LANGUAGES, type Channel, type Language, type Texts } from "./validators";
 
 /*
@@ -47,7 +47,7 @@ export function plainForEmail(text: string): string {
   return text.replace(/\*([^*\n]+)\*/g, "$1");
 }
 
-const ALL_KEYS = new Set([...BOOKING_VARIABLES, ...PERSON_VARIABLES].map((v) => v.key));
+const ALL_KEYS = new Set([...ALL_BOOKING_VARIABLES, ...ALL_PERSON_VARIABLES].map((v) => v.key));
 
 /* The checks of a template before it is saved. Field → message (pt-PT). */
 export function checkTemplate(t: { name: string; channel: Channel; audience: "external" | "internal"; texts: Texts }): Record<string, string> {

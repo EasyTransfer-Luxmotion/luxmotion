@@ -377,6 +377,18 @@ describe("the safeguards", () => {
     expect((await run(again))!.status).toBe("sent");
   });
 
+  test("all starter templates can be saved, including guest links and commission payouts", async () => {
+    const templates = await t.run((ctx) => ctx.db.query("messageTemplates").collect());
+    expect(templates.length).toBeGreaterThanOrEqual(27);
+    for (const { _id: id, name, channel, audience, texts } of templates) {
+      const result = await asAdmin().mutation(api.automations.saveTemplate, { id, name, channel, audience, texts });
+      expect(result).toBe(id);
+    }
+    await expect(asAdmin().mutation(api.automations.saveTemplate, {
+      name: "Teste", channel: "whatsapp", audience: "internal", texts: { pt: { body: "{campo_desconhecido}" } },
+    })).rejects.toThrow(/campo_desconhecido/);
+  });
+
   test("a template must not use what its event does not fill", async () => {
     const tpl = await asAdmin().mutation(api.automations.saveTemplate, {
       name: "Pedido",
