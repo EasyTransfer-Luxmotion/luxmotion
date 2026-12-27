@@ -21,6 +21,8 @@ let sent: { url: string; body: Record<string, unknown> }[];
 beforeEach(async () => {
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   vi.stubEnv("AUTOMATIONS_LIVE", "true");
+  vi.stubEnv("AUTOMATIONS_LIVE_FROM_MS", "");
+  vi.stubEnv("INTEGRATIONS_SIMULATED", "false");
   vi.stubEnv("RESEND_API_KEY", "re_test");
   vi.stubEnv("EVOLUTION_API_URL", "https://evolution.example.com");
   vi.stubEnv("EVOLUTION_API_KEY", "key");
@@ -273,6 +275,41 @@ describe("what changes after it is queued", () => {
 });
 
 describe("the safeguards", () => {
+  test("go-live delivers new confirmations and skips the old queue, even after a retry", async () => {
+    await turnOn("confirmationEmail");
+    vi.stubEnv("AUTOMATIONS_LIVE", "");
+    const old = await booking();
+    await pay(old);
+    const [queued] = await runsOf(old);
+    const start = Math.ceil(queued!._creationTime) + 1;
+    vi.spyOn(Date, "now").mockReturnValue(start + 100);
+    try {
+      vi.stubEnv("AUTOMATIONS_LIVE_FROM_MS", String(start));
+      vi.stubEnv("AUTOMATIONS_LIVE", "true");
+      await deliver(queued!._id);
+      await deliver(queued!._id);
+      expect((await run(queued!._id))?.status).toBe("skipped");
+      expect(sent).toHaveLength(0);
+      const fresh = await booking({ orderNumber: "ET101" });
+      await pay(fresh);
+      const [next] = await runsOf(fresh);
+      await deliver(next!._id);
+      await deliver(next!._id);
+      expect((await run(next!._id))?.status).toBe("sent");
+      expect(sent).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  test("a bad cutoff or simulated integration never enables real delivery", async () => {
+    for (const [cutoff, simulated] of [["invalid", "false"], ["1798300000", "false"], ["", "true"]]) {
+      vi.stubEnv("AUTOMATIONS_LIVE_FROM_MS", cutoff);
+      vi.stubEnv("INTEGRATIONS_SIMULATED", simulated);
+      expect((await asAdmin().query(api.automations.catalog, {})).live).toBe(false);
+    }
+  });
+
   test("outside production it goes to the test recipient, or not at all", async () => {
     vi.stubEnv("AUTOMATIONS_LIVE", "");
     await turnOn("confirmationEmail");

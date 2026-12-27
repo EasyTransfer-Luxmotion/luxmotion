@@ -1,44 +1,51 @@
 import { v, type ObjectType, ConvexError } from "convex/values";
-import { query, type MutationCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
+import { query, type QueryCtx, type MutationCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { generateSlug, calculateReadTime } from "./lib/utils";
 import { pagedArgs, paginate, applySearch, applySort } from "./lib/pagination";
 import { urlDaImagem, vImagem } from "./lib/imagens";
 import { exigirAdmin } from "./lib/admin";
 
+// A list used to include every rich-text body, exceeding the Next cache
+// limit. Keep the public card fields explicit so a new detail-only field
+// cannot silently enlarge every listing. getBySlug still returns the body.
+async function blogCard(ctx: QueryCtx, blog: Doc<"blogs">) {
+  const [heroImageUrl, authorAvatarUrl, translations] = await Promise.all([
+    urlDaImagem(ctx, blog.heroImageId),
+    urlDaImagem(ctx, blog.authorAvatarId),
+    ctx.db.query("blogTranslations").withIndex("by_blog", (q) => q.eq("blogId", blog._id)).collect(),
+  ]);
+  return {
+    _id: blog._id,
+    title: blog.title,
+    slug: blog.slug,
+    excerpt: blog.excerpt,
+    content: null,
+    heroImageUrl,
+    heroImageAlt: blog.heroImageAlt,
+    authorAvatarUrl,
+    author: blog.author,
+    category: blog.category,
+    originalLanguage: blog.originalLanguage,
+    availableLanguages: [blog.originalLanguage, ...translations.map((t) => t.locale)],
+    status: blog.status,
+    isFeatured: blog.isFeatured,
+    readTimeMinutes: blog.readTimeMinutes,
+    publishedAt: blog.publishedAt,
+    createdAt: blog.createdAt,
+    updatedAt: blog.updatedAt,
+  };
+}
+
+async function publishedCards(ctx: QueryCtx, includeServices: boolean) {
+  const blogs = await ctx.db.query("blogs").withIndex("by_status", (q) => q.eq("status", "published")).collect();
+  return Promise.all(blogs.filter((blog) => includeServices || !blog.isService).map((blog) => blogCard(ctx, blog)));
+}
+
 export const list = query({
   args: {},
-  handler: async (ctx) => {
-    /* Pública: só o que está publicado. O back-office tem as suas (catalogo*), e
-       esta devolvia rascunhos e arquivados a quem a chamasse. */
-    const blogs = await ctx.db.query("blogs").withIndex("by_status", (q) => q.eq("status", "published")).collect();
-
-    const blogsWithUrls = await Promise.all(
-      blogs.map(async (blog) => {
-        const heroImageUrl = blog.heroImageId
-          ? await urlDaImagem(ctx, blog.heroImageId)
-          : null;
-
-        const authorAvatarUrl = blog.authorAvatarId
-          ? await urlDaImagem(ctx, blog.authorAvatarId)
-          : null;
-
-        const translations = await ctx.db
-          .query("blogTranslations")
-          .withIndex("by_blog", (q) => q.eq("blogId", blog._id))
-          .collect();
-
-        return {
-          ...blog,
-          heroImageUrl,
-          authorAvatarUrl,
-          availableLanguages: [blog.originalLanguage, ...translations.map((t) => t.locale)],
-        };
-      })
-    );
-
-    return blogsWithUrls.sort((a, b) => b.createdAt - a.createdAt);
-  },
+  handler: async (ctx) => (await publishedCards(ctx, true)).sort((a, b) => b.createdAt - a.createdAt),
 });
 
 export const listPaged = query({
@@ -97,79 +104,15 @@ export const listPaged = query({
 
 export const listPublished = query({
   args: {},
-  handler: async (ctx) => {
-    const blogs = await ctx.db
-      .query("blogs")
-      .withIndex("by_status", (q) => q.eq("status", "published"))
-      .collect();
-
-    const nonServiceBlogs = blogs.filter((b) => !b.isService);
-
-    const blogsWithUrls = await Promise.all(
-      nonServiceBlogs.map(async (blog) => {
-        const heroImageUrl = blog.heroImageId
-          ? await urlDaImagem(ctx, blog.heroImageId)
-          : null;
-
-        const authorAvatarUrl = blog.authorAvatarId
-          ? await urlDaImagem(ctx, blog.authorAvatarId)
-          : null;
-
-        const translations = await ctx.db
-          .query("blogTranslations")
-          .withIndex("by_blog", (q) => q.eq("blogId", blog._id))
-          .collect();
-
-        return {
-          ...blog,
-          heroImageUrl,
-          authorAvatarUrl,
-          availableLanguages: [blog.originalLanguage, ...translations.map((t) => t.locale)],
-        };
-      })
-    );
-
-    return blogsWithUrls.sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
-  },
+  handler: async (ctx) => (await publishedCards(ctx, false)).sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0)),
 });
 
 export const listFeatured = query({
   args: {},
   handler: async (ctx) => {
-    const blogs = await ctx.db
-      .query("blogs")
-      .withIndex("by_featured", (q) => q.eq("isFeatured", true))
-      .collect();
-
-    const publishedFeatured = blogs
-      .filter((b) => b.status === "published" && !b.isService)
-      .slice(0, 3);
-
-    const blogsWithUrls = await Promise.all(
-      publishedFeatured.map(async (blog) => {
-        const heroImageUrl = blog.heroImageId
-          ? await urlDaImagem(ctx, blog.heroImageId)
-          : null;
-
-        const authorAvatarUrl = blog.authorAvatarId
-          ? await urlDaImagem(ctx, blog.authorAvatarId)
-          : null;
-
-        const translations = await ctx.db
-          .query("blogTranslations")
-          .withIndex("by_blog", (q) => q.eq("blogId", blog._id))
-          .collect();
-
-        return {
-          ...blog,
-          heroImageUrl,
-          authorAvatarUrl,
-          availableLanguages: [blog.originalLanguage, ...translations.map((t) => t.locale)],
-        };
-      })
-    );
-
-    return blogsWithUrls;
+    const blogs = await ctx.db.query("blogs").withIndex("by_featured", (q) => q.eq("isFeatured", true)).collect();
+    const featured = blogs.filter((b) => b.status === "published" && !b.isService).slice(0, 3);
+    return Promise.all(featured.map((blog) => blogCard(ctx, blog)));
   },
 });
 

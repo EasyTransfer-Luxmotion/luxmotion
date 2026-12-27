@@ -20,6 +20,9 @@ function loadModule(path) {
   const module = { exports: {} }
   const localRequire = (specifier) => {
     if (specifier === "./_generated/server") return { query: registration.queryGeneric, mutation: registration.mutationGeneric }
+    // These fixtures supply a plain DB. Trigger integrations run separately
+    // under convex-test, with the aggregate component registered.
+    if (specifier === "./functions") return { mutation: registration.mutationGeneric }
     if (!specifier.startsWith(".")) return convexRequire(specifier)
     const base = resolve(dirname(path), specifier)
     return loadModule(existsSync(base) ? base : `${base}.ts`)
@@ -28,6 +31,9 @@ function loadModule(path) {
   return module.exports
 }
 const api = loadModule(resolve(root, "packages/convex/convex/corporateExperiences.ts"))
+
+const admin = "corporate-test@example.test"
+process.env.ADMIN_EMAILS = admin
 
 const source = {
   _id: "experience1", _creationTime: 1,
@@ -47,9 +53,12 @@ function context(experiences = [source]) {
   const tables = {
     corporateExperiences: structuredClone(experiences),
     corporateExperienceTranslations: [],
+    colaboradores: [],
+    simulacoes: [],
   }
   const find = (id) => Object.values(tables).flat().find((row) => row._id === id)
   const ctx = {
+    auth: { async getUserIdentity() { return { email: admin, emailVerified: true } } },
     db: {
       query(table) {
         let selected = tables[table]
@@ -156,12 +165,12 @@ test("missing and blank fields fall back to the original language independently"
 test("translation writes validate language, source language, parent and title", async () => {
   const { ctx } = context()
   const args = { experienceId: source._id, locale: "en", titlePrefix: "Lisbon" }
-  await assert.rejects(run("upsertTranslation", ctx, { ...args, locale: "pt" }), /original language/)
-  await assert.rejects(run("upsertTranslation", ctx, { ...args, locale: "xx" }), /Unsupported/)
-  await assert.rejects(run("upsertTranslation", ctx, { ...args, experienceId: "missing" }), /not found/)
-  await assert.rejects(run("upsertTranslation", ctx, { ...args, titlePrefix: "  " }), /Title/)
+  await assert.rejects(run("upsertTranslation", ctx, { ...args, locale: "pt" }), /idioma em que o texto foi escrito/)
+  await assert.rejects(run("upsertTranslation", ctx, { ...args, locale: "xx" }), /idioma não é usado/)
+  await assert.rejects(run("upsertTranslation", ctx, { ...args, experienceId: "missing" }), /experiência já não existe/)
+  await assert.rejects(run("upsertTranslation", ctx, { ...args, titlePrefix: "  " }), /Escreva o título/)
   await run("upsertTranslation", ctx, args)
-  await assert.rejects(run("update", ctx, { id: source._id, originalLanguage: "en" }), /Remove the translation/)
+  await assert.rejects(run("update", ctx, { id: source._id, originalLanguage: "en" }), /Apague primeiro a tradução/)
 })
 
 test("new experiences can choose a different source language and default safely to Portuguese", async () => {

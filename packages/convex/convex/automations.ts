@@ -7,6 +7,7 @@ import { exigirAdmin, lerAcesso } from "./lib/admin";
 import { exigirAdminAccao } from "./lib/adminAccao";
 import { matchesSearch, pageArgs, pageOf } from "./lib/list";
 import { normalizarEmail, normalizarTelefone } from "./lib/contactos";
+import { simulated } from "./lib/simulated";
 import { brandOf, renderEmail } from "./lib/emailTemplates";
 import { digitsOf, evolution, evolutionConfigured, EvolutionError, failureMessage } from "./lib/evolution";
 import { notificar } from "./lib/notificar";
@@ -63,7 +64,15 @@ import {
  * must not write to the person whose email was used.
  */
 
-const live = () => process.env.AUTOMATIONS_LIVE === "true";
+// Enabling delivery must not release messages from a previous test period.
+// Invalid cutoffs fail closed, including dates expressed in seconds.
+function liveSince(): number | null {
+  if (process.env.AUTOMATIONS_LIVE !== "true" || simulated()) return null;
+  const raw = process.env.AUTOMATIONS_LIVE_FROM_MS?.trim();
+  if (!raw) return 0;
+  if (!/^\d{13}$/.test(raw) || Number(raw) > Date.now()) return null;
+  return Number(raw);
+}
 
 function testAddresses(channel: "email" | "whatsapp"): string[] {
   const raw = channel === "email" ? process.env.AUTOMATIONS_TEST_EMAIL : process.env.AUTOMATIONS_TEST_WHATSAPP;
@@ -207,6 +216,10 @@ export const prepare = internalMutation({
       return { kind: "done" } as const;
     };
     if (!a) return await stop("cancelled", "A automação foi apagada.");
+    const since = liveSince();
+    if (since !== null && run._creationTime < since) {
+      return await stop("skipped", "Este envio entrou na fila antes da ativação dos envios reais.");
+    }
     /* A resend asked by hand goes even if the rule was switched off since. */
     if (!manual && !a.active) return await stop("cancelled", "A automação foi desligada.");
     if (!manual && a.revision !== run.revision) return await stop("cancelled", "A automação mudou depois de este envio entrar na fila.");
@@ -247,10 +260,10 @@ export const prepare = internalMutation({
 
     let to = r.to;
     let redirectedTo: string | undefined;
-    if (!live()) {
+    if (since === null) {
       const test = testAddresses(run.channel);
       if (!test.length) {
-        await ctx.db.patch(runId, { status: "skipped", reason: "Fora de produção, e sem destinatário de teste (AUTOMATIONS_TEST_EMAIL / _WHATSAPP).", to: r.to.join(", "), language: r.language, subject: r.subject, text: r.text, attemptedAt: now });
+        await ctx.db.patch(runId, { status: "skipped", reason: "O envio real está desligado e não há destinatário de teste para este canal.", to: r.to.join(", "), language: r.language, subject: r.subject, text: r.text, attemptedAt: now });
         return { kind: "done" };
       }
       redirectedTo = test.join(", ");
@@ -367,7 +380,7 @@ export const catalog = query({
         .map((f) => ({ key: f.chave, label: FUNIS[f.chave as ChaveFunil].titulo, stages: f.etapas.map((e) => ({ id: e.id, label: e.nome })) })),
       languages: LANGUAGES,
       variables: { booking: ALL_BOOKING_VARIABLES, person: ALL_PERSON_VARIABLES },
-      live: live(),
+      live: liveSince() !== null,
       testEmail: testAddresses("email").join(", ") || null,
       testWhatsapp: testAddresses("whatsapp").join(", ") || null,
     };

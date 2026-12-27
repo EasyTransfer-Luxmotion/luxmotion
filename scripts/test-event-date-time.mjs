@@ -1,7 +1,18 @@
 // node --experimental-strip-types --test scripts/test-event-date-time.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clampDateTime, combineLocalDateTime, eventBookingEnd, eventSelectionTimestamp, localDateTimeFields, validEventSelection } from "../apps/web/lib/event-date-time.ts";
+import { registerHooks } from "node:module";
+
+// Node does not resolve Next's @/ alias. Keep the resolver local to this import.
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    return specifier === "@/lib/hora-lisboa"
+      ? next(new URL("../apps/web/lib/hora-lisboa.ts", import.meta.url).href, context)
+      : next(specifier, context);
+  },
+});
+const { clampDateTime, combineLocalDateTime, eventBookingEnd, eventSelectionTimestamp, localDateTimeFields, validEventSelection } = await import("../apps/web/lib/event-date-time.ts");
+hooks.deregister();
 
 test("opening and saving the event editor preserves Lisbon midnight, including DST boundaries", () => {
   const originalTZ = process.env.TZ;
@@ -44,22 +55,22 @@ test("private pickup requires a chosen date and valid hour", () => {
 });
 
 test("private pickup stays inside the event period, including the boundary times", () => {
-  const start = new Date(2026, 9, 16, 8).getTime();
-  const end = new Date(2026, 9, 25, 20).getTime();
+  const start = Date.parse("2026-10-16T08:00:00+01:00");
+  const end = Date.parse("2026-10-25T20:00:00Z");
   for (const [date, time, expected] of [[15,"12:00",false], [16,"07:55",false], [16,"08:00",true], [25,"20:00",true], [25,"20:05",false], [26,"10:00",false]]) {
     assert.equal(validEventSelection({ date: new Date(2026, 9, date), time }, start, end), expected);
   }
 });
 
 test("a single-day event remains bookable that day, without opening subsequent dates", () => {
-  const start = new Date(2026, 9, 16, 8).getTime();
-  assert.equal(eventBookingEnd(start), new Date(2026, 9, 16, 23, 59, 59, 999).getTime());
+  const start = Date.parse("2026-10-16T08:00:00+01:00");
+  assert.equal(eventBookingEnd(start), Date.parse("2026-10-16T23:59:59.999+01:00"));
   assert.equal(validEventSelection({ date: new Date(2026, 9, 16), time: "23:55" }, start), true);
   assert.equal(validEventSelection({ date: new Date(2026, 9, 17), time: "08:00" }, start), false);
 });
 
 test("the selected pickup hour overrides any previous midnight carried by the date", () => {
-  assert.equal(eventSelectionTimestamp({ date: new Date(2026, 9, 20), time: "14:35" }), new Date(2026, 9, 20, 14, 35).getTime());
+  assert.equal(eventSelectionTimestamp({ date: new Date(2026, 9, 20), time: "14:35" }), Date.parse("2026-10-20T14:35:00+01:00"));
 });
 
 test("calendar and clock selections clamp only at their date/time boundaries", () => {

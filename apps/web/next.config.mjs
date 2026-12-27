@@ -26,6 +26,27 @@ const nextConfig = {
       },
     ];
   },
+  async rewrites() {
+    // Serve the existing brand icon under browser-specific names. After
+    // public files and metadata routes, a missing root asset must not be
+    // interpreted as a locale by the statically rendered site layout.
+    return {
+      beforeFiles: [
+        "/favicon.ico",
+        "/favicon_02.png",
+        "/favicon.ico.png",
+        "/apple-touch-icon-:size(\\d+x\\d+).png",
+        "/apple-touch-icon-:size(\\d+x\\d+)-precomposed.png",
+        "/apple-touch-icon.png",
+        "/apple-touch-icon-precomposed.png",
+      ].map((source) => ({ source, destination: "/favicon.png" })),
+      afterFiles: [
+        { source: "/api", destination: "/missing-asset" },
+        { source: "/:file([^/]+\\.[^/]+)", destination: "/missing-asset" },
+      ],
+      fallback: [],
+    }
+  },
   async headers() {
     return [
       {
