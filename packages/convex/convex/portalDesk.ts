@@ -71,7 +71,7 @@ export type DeskRow = NonNullable<Awaited<ReturnType<typeof deskRow>>>;
 
 /* The ids of the partner's legs that count (not cancelled) in some days,
    soonest first. */
-async function legsBetween(ctx: QueryCtx, pageId: Id<"partnerships">, from: string, days: number, limit: number): Promise<string[]> {
+export async function legsBetween(ctx: QueryCtx, pageId: Id<"partnerships">, from: string, days: number, limit: number): Promise<string[]> {
   const pages = await Promise.all(
     (["paid", "unpaid", "done"] as const).map((g) => facts.paginate(ctx, { namespace: ["partnerLeg", pageId, g], order: "asc", pageSize: limit, bounds: dayBounds(from, days) })),
   );

@@ -15,6 +15,7 @@ import {
   CONTRATO,
   DOCUMENTOS,
   configAvaliacao,
+  withInterview,
   documentosPorValidar,
   estadoDaDocumentacao,
   pontuacao,
@@ -213,6 +214,16 @@ export const detalhe = query({
         };
       }),
     );
+    /* The same person already applied, or is already a driver: shown, never
+       merged (two people can share a company's phone). */
+    const eu = linhaDe(tipo, d);
+    const digits = (x: string | null) => (x ?? "").replace(/\D/g, "").slice(-9);
+    const samePerson = (await lerTodas(ctx))
+      .filter((x) => x.id !== (d._id as string))
+      .filter((x) => (eu.email && x.email.trim().toLowerCase() === eu.email.trim().toLowerCase()) || (digits(eu.telefone).length === 9 && digits(x.telefone) === digits(eu.telefone)))
+      .sort((a, b) => b.recebido - a.recebido)
+      .slice(0, 5)
+      .map((x) => ({ tipo: x.tipo, id: x.id, nome: x.empresa ?? x.nome, estado: x.estado, recebido: x.recebido }));
     const { _id, _creationTime, ...completo } = d;
     void _creationTime;
     const resto = veDocumentos
@@ -227,6 +238,7 @@ export const detalhe = query({
       doc: resto,
       arquivos,
       veDocumentos,
+      samePerson,
       zonas: tipo === "motoristas" ? [zona((d as Doc<"driverApplications">).operatingZone)] : (d as Doc<"partnerApplications">).operatingZones.map(zona),
     };
   },
@@ -342,6 +354,17 @@ async function estadoDoContrato(ctx: QueryCtx, tabela: Tabela, id: string, av: D
   };
 }
 
+/* What the decision was taken with, for the card's history: the score, and
+   how much of the evaluation it covers. */
+export async function evaluationLine(ctx: QueryCtx, tabela: Tabela, id: string): Promise<string> {
+  const cfg = withInterview(await configDaAvaliacao(ctx), tabela);
+  const av = await lerAvaliacao(ctx, tabela, id);
+  const nota = pontuacao(cfg, av?.notas ?? []);
+  if (nota === null) return " · sem avaliação registada";
+  const feitos = cfg.criterios.filter((c) => av?.notas.some((n) => n.chave === c.chave)).length;
+  return ` · pontuação ${String(nota).replace(".", ",")} (${feitos} de ${cfg.criterios.length} critérios)`;
+}
+
 /* An approved application's files are copied to Drive (documentos.ts):
    deleting the application later deletes them here. */
 export async function arquivarNoDrive(ctx: MutationCtx, negocioId: Id<"negocios">, por: string) {
@@ -359,7 +382,7 @@ export const avaliacao = query({
     const app = nid ? await ctx.db.get(nid) : null;
     if (!app) return null;
     const av = await lerAvaliacao(ctx, tabela, id);
-    const cfg = await configDaAvaliacao(ctx);
+    const cfg = withInterview(await configDaAvaliacao(ctx), tabela);
     const estados = new Map((av?.documentos ?? []).map((d) => [d.chave, d]));
     const nota = pontuacao(cfg, av?.notas ?? []);
     return {

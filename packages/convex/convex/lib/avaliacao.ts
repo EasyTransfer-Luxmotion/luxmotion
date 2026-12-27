@@ -89,6 +89,20 @@ export function configAvaliacao(stored: ConfigAvaliacao | null | undefined): Con
   return stored && stored.criterios.length ? stored : AVALIACAO_DEFAULTS;
 }
 
+/* The interview (Plano B, US-06.06): Portuguese, English and knowledge of
+   the area are judged apart, and only of drivers. Not in the settings: a
+   list saved there before would never get them. */
+export const INTERVIEW_CRITERIA: Criterio[] = [
+  { chave: "portugues", titulo: "Português (entrevista)", peso: 10 },
+  { chave: "ingles", titulo: "Inglês (entrevista)", peso: 15 },
+  { chave: "conhecimentoLocal", titulo: "Conhecimento da zona (entrevista)", peso: 10 },
+];
+export function withInterview(cfg: ConfigAvaliacao, tabela: Tabela): ConfigAvaliacao {
+  if (tabela !== "driverApplications") return cfg;
+  const has = new Set(cfg.criterios.map((c) => c.chave));
+  return { ...cfg, criterios: [...cfg.criterios, ...INTERVIEW_CRITERIA.filter((c) => !has.has(c.chave))] };
+}
+
 /* The weighted average of the criteria scored so far (0–100), to one
    decimal; null with nothing scored. Weights need not add up to 100. */
 export function pontuacao(cfg: ConfigAvaliacao, notas: { chave: string; nota: number }[]): number | null {

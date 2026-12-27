@@ -106,6 +106,13 @@ export const verify = mutation({
     }
 
     await ctx.db.delete(record._id);
+    /* The driver applications begun with this email may now be reminded
+       (driverApplications.remind): never an address nobody confirmed. */
+    const drafts = await ctx.db
+      .query("driverDrafts")
+      .withIndex("by_email", (q) => q.eq("email", normalized))
+      .take(20);
+    for (const d of drafts) if (!d.submittedAt) await ctx.db.patch(d._id, { emailVerifiedAt: Date.now() });
     return { ok: true };
   },
 });

@@ -41,6 +41,11 @@ export const vEvent = v.union(
      the link; and a partner's commission paid out. */
   v.literal("booking.awaitingPayment"),
   v.literal("payout.paid"),
+  /* The steps of a trip, from the driver's app (lib/driverSteps.ts). */
+  v.literal("trip.enRoute"),
+  v.literal("trip.arriving"),
+  v.literal("trip.arrived"),
+  v.literal("trip.completed"),
 );
 export type AutomationEvent = Infer<typeof vEvent>;
 

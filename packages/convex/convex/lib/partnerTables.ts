@@ -5,7 +5,7 @@ import { v, type Infer } from "convex/values";
  * The partner portal's own tables from the second round (2026-12-25): what
  * a partner's page did per day (Comissões → Atividade), the address that
  * takes the reservation emails it forwards, and the drafts made of them.
- * Spread into schema.ts.
+ * Spread into schema.ts, like lib/driverTables.ts.
  */
 
 /* Where a booking of the partner's page came from. The links of the kit

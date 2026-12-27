@@ -4,6 +4,7 @@ import { vPricingSnapshot } from "./lib/pricingSnapshot";
 import { catalogTranslationsValidator } from "./lib/catalogTranslations";
 import { vPerna } from "./lib/vPerna";
 import { vPerfilMotorista } from "./lib/perfilMotorista";
+import { driverTables, vApplicationSource } from "./lib/driverTables";
 import { partnerTables, vPartnerPart } from "./lib/partnerTables";
 import {
   vAudience,
@@ -56,6 +57,8 @@ export const vQuoteDetails = v.object({
 });
 
 export default defineSchema({
+  /* The drivers' app and panel. */
+  ...driverTables,
   /* The partner portal's activity, reservation emails and first steps. */
   ...partnerTables,
   // Development only. Keep aliases for repeated deliveries and tombstones for late retries.
@@ -1340,6 +1343,7 @@ export default defineSchema({
     /* Registered from the site (default) or by hand in the back-office. */
     origem: v.optional(v.union(v.literal("site"), v.literal("manual"))),
     internalNotes: v.optional(v.string()),
+    source: v.optional(vApplicationSource),
   })
     .index("by_created", ["createdAt"])
     .index("by_status", ["status"]),
@@ -3090,7 +3094,10 @@ export default defineSchema({
     .searchIndex("search_procura", { searchField: "procura" })
     .index("by_email", ["email"])
     .index("by_telefone", ["telefone"])
-    .index("by_organizacao", ["organizacaoId"]),
+    .index("by_organizacao", ["organizacaoId"])
+    /* The approved drivers (driverAdmin.drivers): without it the list read
+       every client. */
+    .index("by_driver_state", ["motorista.candidatura.estado"]),
 
   /* Pares que alguém viu na lista de possíveis duplicados e disse que não
      são o mesmo: não voltam a aparecer. */

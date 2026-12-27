@@ -9,6 +9,8 @@ import { syncConversationFacts } from "./conversations";
 import { onContactForHistory, onOrgForHistory, onPageForHistory } from "./partnerChanges";
 import { onOrderForStripe, onTourForStripe } from "./stripeSessions";
 import { onOrderForNotices, onPayoutForNotices, onRequestForNotices } from "./portalNotices";
+import { onContactForDrivers } from "./driverAccess";
+import { onOrderForDrivers } from "./driverTrips";
 import type { DataModel } from "../_generated/dataModel";
 import { LEAD_TABLES, requestSearchText, searchTextOf, syncLeadFacts, syncAddonFacts, syncNewsletterFacts, syncOrderFacts } from "./orderFacts";
 
@@ -46,6 +48,8 @@ triggers.register("orders", async (ctx, change) => {
   await onOrderForStripe(ctx, change.oldDoc, o);
   /* The partner portal's bell (lib/portalNotices.ts). */
   await onOrderForNotices(ctx, change.oldDoc, o);
+  /* The driver's trip in the app (lib/driverTrips.ts). */
+  await onOrderForDrivers(ctx, change.oldDoc, o);
 });
 triggers.register("partnerPayouts", async (ctx, change) => {
   await onPayoutForNotices(ctx, change.oldDoc, change.newDoc);
@@ -68,6 +72,7 @@ triggers.register("contactos", async (ctx, change) => {
   await onContactChange(ctx, change.oldDoc, change.newDoc);
   /* Parcerias → Alterações (lib/partnerChanges.ts). */
   await onContactForHistory(ctx, change.oldDoc, change.newDoc);
+  await onContactForDrivers(ctx, change.oldDoc, change.newDoc);
 });
 triggers.register("organizacoes", async (ctx, change) => {
   await onOrgChange(ctx, change.oldDoc, change.newDoc);
