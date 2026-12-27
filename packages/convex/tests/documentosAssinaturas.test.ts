@@ -83,8 +83,8 @@ function fakeVendors() {
     const raw = init?.body;
     calls.push({ method, url, body: typeof raw === "string" ? raw : undefined });
     if (url === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "g-token", expires_in: 3600 });
-    if (url === "https://account-d.docusign.com/oauth/token") return Response.json({ access_token: "d-token", expires_in: 3600 });
-    if (url === "https://account-d.docusign.com/oauth/userinfo") {
+    if (["https://account-d.docusign.com/oauth/token", "https://account.docusign.com/oauth/token"].includes(url)) return Response.json({ access_token: "d-token", expires_in: 3600 });
+    if (["https://account-d.docusign.com/oauth/userinfo", "https://account.docusign.com/oauth/userinfo"].includes(url)) {
       return Response.json({ accounts: [{ account_id: "acc-1", base_uri: "https://demo.docusign.net", is_default: true }] });
     }
     if (url.startsWith("https://www.googleapis.com/drive/v3/files?") && method === "POST") {
@@ -124,6 +124,7 @@ function fakeVendors() {
       envelopes.push(JSON.parse(String(raw)) as Record<string, unknown>);
       return Response.json({ envelopeId: `env-${envelopes.length}`, status: "sent" });
     }
+    if (url.endsWith("/views/recipient") && method === "POST") return Response.json({ url: "https://demo.docusign.net/view" });
     if (url.includes("/documents/combined?certificate=true")) return new Response("%PDF-1.7 assinado");
     if (/\/envelopes\/env-\d+$/.test(url) && method === "PUT") return Response.json({});
     throw new Error(`unexpected fetch: ${method} ${url}`);
@@ -429,5 +430,114 @@ describe("Applications and partners", () => {
     const ganho = (await t.run((ctx) => ctx.db.query("funis").collect())).find((f) => f.chave === "inbound")!.etapas.find((e) => e.tipo === "ganho")!;
     await as().mutation(api.funis.mover, { id: negocioId, etapaId: ganho.id });
     expect((await t.run((ctx) => ctx.db.get(organizacaoId)))!.carteira!.aceiteEm).toBe(signedAt);
+  });
+});
+
+describe("partner onboarding", () => {
+  const account = (email: string) => t.withIdentity({ ...ident, subject: email, tokenIdentifier: "test|" + email, email });
+  async function setup() {
+    const v = fakeVendors();
+    await withDocusign();
+    vi.stubEnv("PARTNER_SIGNING_REQUIRED", undefined);
+    vi.stubEnv("PARTNERS_BASE_URL", "https://partners.example.test");
+    vi.stubEnv("PARTNER_AGREEMENT_COPY_EMAIL", "afonso@example.test");
+    vi.stubEnv("PARTNER_AGREEMENT_BRAND_ID", "luxmotion-brand");
+    vi.stubEnv("DOCUSIGN_ENVIRONMENT", "production");
+    const id = await t.run((ctx) => ctx.db.insert("organizacoes", {
+      nome: "Quinta", nomeNormalizado: "quinta", etiquetas: [], estadoCarteira: "ativacao",
+      carteira: { estado: "ativacao", aceiteEm: 1 }, criadoEm: 1, atualizadoEm: 1,
+    }));
+    const invite = (email: string, role: "owner" | "member" = "owner") =>
+      as().mutation(api.partners.invitePortalUser, { id, email, role, name: "Rita Reis" });
+    const owner = account("rita@example.test");
+    const file = await t.run((ctx) => ctx.storage.store(new Blob(["%PDF-1.4 /partnerSign/"], { type: "application/pdf" })));
+    const args = { id, file, title: "Quinta.pdf" };
+    return { v, id, invite, owner, args };
+  }
+
+  test("only a verified, complete envelope unlocks the team and archives one copy", async () => {
+    const { v, id, invite, owner, args } = await setup();
+    await expect(invite("member@example.test", "member")).rejects.toThrow(/titular/);
+    const u = await invite("rita@example.test");
+    await invite("member@example.test", "member");
+    const colleague = account("member@example.test");
+    await colleague.mutation(api.portal.claimInvite, {});
+    expect(await owner.mutation(api.portal.claimInvite, {})).toEqual({ state: "agreement" });
+    await expect(owner.query(api.portal.wallet, {})).rejects.toThrow(/assinar/);
+    await expect(colleague.query(api.portal.company, {})).rejects.toThrow(/assinar/);
+    await expect(owner.action(api.portalAgreements.prepare, args)).rejects.toThrow();
+    await as().action(api.portalAgreements.prepare, args);
+    expect(await colleague.query(api.portalAgreements.mine, {})).toBeNull();
+    await expect(colleague.action(api.portalAgreements.start, { version: 1 })).rejects.toThrow(/titular/);
+    await expect(owner.action(api.portalAgreements.download, { version: 1, adminOrg: id })).rejects.toThrow();
+    expect(await owner.action(api.portalAgreements.start, { version: 1 })).toEqual({ url: "https://demo.docusign.net/view", clientId: "ik" });
+    await owner.action(api.portalAgreements.start, { version: 1 });
+    expect(v.envelopes).toHaveLength(1);
+    expect(v.envelopes[0]).toMatchObject({ brandId: "luxmotion-brand", emailSubject: "LuxMotion · Contrato de parceria", recipients: {
+      signers: [{ email: "rita@example.test", clientUserId: u.id, routingOrder: "1", tabs: { signHereTabs: [{ anchorString: "/partnerSign/" }] } }],
+      carbonCopies: [{ email: "afonso@example.test", routingOrder: "2" }],
+    } });
+    expect(JSON.parse(String(v.calls.find((c) => c.url.endsWith("/views/recipient"))?.body))).toMatchObject({
+      returnUrl: "https://partners.example.test/", clientUserId: u.id, email: "rita@example.test",
+      displayFormat: "focused", frameAncestors: ["https://partners.example.test", "https://apps.docusign.com"],
+      messageOrigins: ["https://apps.docusign.com"],
+    });
+    await postDocusign("recipient-completed", "env-1");
+    await postDocusign("envelope-completed", "env-1", {}, "wrong-key");
+    await postDocusign("envelope-completed", "unknown");
+    expect((await owner.query(api.portal.me, {})).state).toBe("agreement");
+    await postDocusign("envelope-completed", "env-1");
+    await postDocusign("envelope-completed", "env-1");
+    expect((await owner.query(api.portal.me, {})).state).toBe("ok");
+    expect((await colleague.query(api.portal.me, {})).state).toBe("ok");
+    expect((await as().query(api.portalAgreements.forAdmin, { id })).agreement).toMatchObject({ archived: true, status: "signed" });
+    const pdf = await owner.action(api.portalAgreements.download, { version: 1 });
+    expect(new TextDecoder().decode(pdf)).toContain("assinado");
+    expect(await as().action(api.portalAgreements.download, { version: 1, adminOrg: id })).toEqual(pdf);
+    await expect(colleague.action(api.portalAgreements.download, { version: 1 })).rejects.toThrow();
+    await expect(account("stranger@example.test").action(api.portalAgreements.download, { version: 1 })).rejects.toThrow();
+    expect(v.calls.filter((c) => c.url.includes("documents/combined"))).toHaveLength(1);
+    await as().mutation(api.partners.setPortalUserBlocked, { userId: u.id, blocked: true });
+    await expect(owner.action(api.portalAgreements.download, { version: 1 })).rejects.toThrow();
+  });
+
+  test("preparing before inviting, replacement, stale review, refusal and blocked signer", async () => {
+    const { invite, owner, args } = await setup();
+    await as().action(api.portalAgreements.prepare, args);
+    const u = await invite("rita@example.test");
+    await owner.mutation(api.portal.claimInvite, {});
+    await as().action(api.portalAgreements.prepare, args);
+    await expect(owner.action(api.portalAgreements.start, { version: 1 })).rejects.toThrow(/versão/);
+    await owner.action(api.portalAgreements.start, { version: 2 });
+    await expect(as().action(api.portalAgreements.prepare, args)).rejects.toThrow(/seguiu/);
+    await postDocusign("envelope-declined", "env-1");
+    await postDocusign("envelope-completed", "env-1");
+    expect((await owner.query(api.portalAgreements.mine, {}))?.status).toBe("declined");
+    await as().action(api.portalAgreements.prepare, args);
+    await owner.action(api.portalAgreements.start, { version: 3 });
+    await as().mutation(api.partners.setPortalUserBlocked, { userId: u.id, blocked: true });
+    await postDocusign("envelope-completed", "env-2");
+    expect((await as().query(api.portalAgreements.forAdmin, { id: args.id })).agreement?.status).toBe("declined");
+  });
+
+  test("demo credentials, missing copy address and invalid PDFs fail closed", async () => {
+    const { invite, owner, args, v } = await setup();
+    await invite("rita@example.test");
+    await owner.mutation(api.portal.claimInvite, {});
+    const file = await t.run((ctx) => ctx.storage.store(new Blob(["wrong"], { type: "application/pdf" })));
+    await expect(as().action(api.portalAgreements.prepare, { ...args, file })).rejects.toThrow(/PDF/);
+    await as().action(api.portalAgreements.prepare, args);
+    vi.stubEnv("DOCUSIGN_ENVIRONMENT", "demo");
+    await expect(owner.action(api.portalAgreements.start, { version: 1 })).rejects.toThrow(/configurada/);
+    vi.stubEnv("DOCUSIGN_ENVIRONMENT", "production");
+    vi.stubEnv("PARTNER_AGREEMENT_BRAND_ID", "");
+    await expect(owner.action(api.portalAgreements.start, { version: 1 })).rejects.toThrow(/configurada/);
+    vi.stubEnv("PARTNER_AGREEMENT_BRAND_ID", "luxmotion-brand");
+    vi.stubEnv("PARTNER_AGREEMENT_COPY_EMAIL", "");
+    await expect(owner.action(api.portalAgreements.start, { version: 1 })).rejects.toThrow(/configurada/);
+    vi.stubEnv("INTEGRATIONS_SIMULATED", "true");
+    expect(await owner.action(api.portalAgreements.start, { version: 1 })).toEqual({ url: null });
+    expect(v.envelopes).toHaveLength(0);
+    expect((await owner.query(api.portal.me, {})).state).toBe("agreement");
   });
 });

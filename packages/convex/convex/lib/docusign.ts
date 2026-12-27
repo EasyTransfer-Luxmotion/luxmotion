@@ -103,6 +103,7 @@ export async function sendEnvelope(a: {
   message: string;
   signer: { name: string; email: string };
   webhookUrl: string;
+  partner?: { clientUserId: string; copyEmail: string; brandId: string };
 }): Promise<{ envelopeId: string }> {
   /* Simulated (lib/simulated.ts): nobody gets a contract to sign. */
   if (simulated()) return { envelopeId: simulatedId() };
@@ -114,10 +115,20 @@ export async function sendEnvelope(a: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       status: "sent",
+      ...(a.partner && { brandId: a.partner.brandId }),
       emailSubject: a.subject.slice(0, 100),
       emailBlurb: a.message.slice(0, 10_000),
       documents: [{ documentId: "1", name: a.fileName.replace(/\.pdf$/i, "").slice(0, 100), fileExtension: "pdf", documentBase64: btoa(s) }],
-      recipients: { signers: [{ recipientId: "1", routingOrder: "1", name: a.signer.name.slice(0, 100), email: a.signer.email }] },
+      recipients: {
+        signers: [{
+          recipientId: "1", routingOrder: "1", name: a.signer.name.slice(0, 100), email: a.signer.email,
+          ...(a.partner && {
+            clientUserId: a.partner.clientUserId,
+            tabs: { signHereTabs: [{ anchorString: "/partnerSign/", anchorIgnoreIfNotPresent: "false", optional: "false" }] },
+          }),
+        }],
+        ...(a.partner && { carbonCopies: [{ recipientId: "2", routingOrder: "2", name: "Afonso", email: a.partner.copyEmail }] }),
+      },
       eventNotification: {
         url: a.webhookUrl,
         requireAcknowledgment: "true",
@@ -131,6 +142,26 @@ export async function sendEnvelope(a: {
   });
   const j = (await r.json()) as { envelopeId: string };
   return { envelopeId: j.envelopeId };
+}
+
+/* An embedded signing session is short-lived. Resuming the same envelope
+   always requests a fresh view for the original authenticated signer. */
+export async function recipientView(envelopeId: string, signer: { name: string; email: string; clientUserId: string }, returnUrl: string): Promise<string> {
+  const r = await call("/envelopes/" + encodeURIComponent(envelopeId) + "/views/recipient", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      returnUrl, authenticationMethod: "none", userName: signer.name.slice(0, 100), email: signer.email, clientUserId: signer.clientUserId,
+      displayFormat: "focused",
+      // Only our configured portal can host the embedded ceremony.
+      frameAncestors: [new URL(returnUrl).origin, "https://apps.docusign.com"],
+      messageOrigins: ["https://apps.docusign.com"],
+    }),
+  });
+  const result = (await r.json()) as { url: string };
+  const url = new URL(result.url);
+  if (url.protocol !== "https:" || !/\.docusign\.(net|com)$/.test(url.hostname)) throw new Error("Invalid signing URL");
+  return url.href;
 }
 
 /* The signed PDF with DocuSign's certificate of completion at the end:

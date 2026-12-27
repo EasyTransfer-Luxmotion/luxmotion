@@ -24,6 +24,8 @@ const ident = (email: string, opts: { verified?: boolean; account?: string } = {
 
 let t: ReturnType<typeof makeTest>;
 beforeEach(() => {
+  // The legacy portal fixtures model organisations onboarded before signing.
+  vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   vi.stubEnv("PARTNERS_BASE_URL", "https://dev.partners.example.test");
   t = makeTest();
@@ -412,5 +414,28 @@ describe("changes show in the dashboard, marked as the portal's", () => {
     await expect(as.mutation(api.portal.savePage, { version: p2.version, logo: "kg2abc_someone_elses_storage_id", hero: null, seoTitle: "", seoDescription: "", contactEmail: "" })).rejects.toThrow(/inválida/);
     const rows = await t.run((ctx) => ctx.db.query("partnerChanges").collect());
     expect(rows.find((r) => r.kind === "pagina")).toMatchObject({ source: "portal", targetId: a.pageId });
+  });
+});
+
+describe("rollout of the partner agreement", () => {
+  test("new teams wait, adding a colleague to an established team does not lock it out", async () => {
+    const existing = await partner("Hotel existente");
+    const holder = await signedIn(existing.orgId, "first@example.test");
+    vi.stubEnv("PARTNER_SIGNING_REQUIRED", "true");
+    await invite(existing.orgId, "colleague@example.test", "member");
+    expect((await holder.query(api.portal.me, {})).state).toBe("ok");
+    expect(await holder.query(api.portalAgreements.mine, {})).toBeNull();
+
+    const wedding = await partner("Quinta");
+    const { link } = await invite(wedding.orgId, "wedding@example.test");
+    const token = link!.split("/").at(-1)!;
+    expect(await t.query(api.portal.inviteInfo, { token })).toMatchObject({ needsSignature: true });
+    const owner = t.withIdentity(ident("wedding@example.test"));
+    await owner.mutation(api.portal.claimInvite, {});
+    vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
+    expect((await owner.query(api.portal.me, {})).state).toBe("agreement");
+    expect((await t.withIdentity(ident(ADMIN)).query(api.partners.portalOf, { id: wedding.orgId })).awaitingSignature).toBe(true);
+    await expect(owner.query(api.portal.overview, { month })).rejects.toThrow(/assinar/);
+    await expect(holder.query(api.portalAgreements.forAdmin, { id: wedding.orgId })).rejects.toThrow();
   });
 });

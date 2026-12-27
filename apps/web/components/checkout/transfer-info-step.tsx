@@ -312,7 +312,7 @@ export function TransferInfoStep({ onContinue }: TransferInfoStepProps) {
   const t = useTranslations("transfer")
   const convex = useConvex()
   const tCommon = useTranslations("common")
-  const { state, updateTransfer, setOrder, setStep, setUpgradeMode, setShowTransferForm } = useCheckout()
+  const { state, wedding, updateTransfer, setOrder, setStep, setUpgradeMode, setShowTransferForm } = useCheckout()
   const extraPrices = useExtraPrices()
   // O DateTimePicker "new-widget" força tema escuro; passar o tema real do
   // checkout para o texto da data não ficar branco em light mode.
@@ -703,7 +703,9 @@ export function TransferInfoStep({ onContinue }: TransferInfoStepProps) {
           isRoundTrip: false,
           returnDate: undefined,
           // Main-site checkout: attribute to the referring partner via cookie.
-          partnershipSlug: readReferralCookie() || undefined,
+          partnershipSlug: wedding?.slug || readReferralCookie() || undefined,
+          partnerCheckout: wedding ? true : undefined,
+          weddingToken: wedding?.token,
           /* A origem vai junto mas fica gravada à parte do parceiro: uma é
              campanha de anúncios, o outro é uma relação comercial nossa. */
           adSource: readAdSourceCookie() ?? undefined,

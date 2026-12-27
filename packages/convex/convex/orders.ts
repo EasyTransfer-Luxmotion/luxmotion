@@ -7,6 +7,8 @@ import { internalMutation, mutation } from "./functions";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { pagedArgs, paginate, applySearch, applySort } from "./lib/pagination";
+import { clean, isGuestName } from "./lib/guestList";
+import { resolveWeddingInvite, weddingLink } from "./lib/portalWeddings";
 import { resolveReferral } from "./lib/referral";
 import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
 import { exigirAdminAccao } from "./lib/adminAccao";
@@ -71,6 +73,7 @@ export const init = mutation({
     returnDate: v.optional(v.string()),
     /** Slug da parceria no URL (ex: "vila-gale"). Se omitido = site principal "Easy Transfer". */
     partnershipSlug: v.optional(v.string()),
+    weddingToken: v.optional(v.string()),
     /* True on the partner's own checkout page; false/absent when the slug
        came from the referral cookie on the main site. */
     partnerCheckout: v.optional(v.boolean()),
@@ -96,7 +99,12 @@ export const init = mutation({
 
     // Attribute the order to an affiliate/partnership by its URL slug. Falls back
     // to the main site label when there's no slug or the slug matches nothing.
-    const ref = await resolveReferral(ctx, args.partnershipSlug);
+    // Only the validated invitation decides the venue and the wedding.
+    const invite = args.weddingToken === undefined ? null : await resolveWeddingInvite(ctx, args.weddingToken);
+    if (args.weddingToken !== undefined && (!invite || (args.partnershipSlug && args.partnershipSlug !== invite.page.slug))) {
+      throw new ConvexError("Convite indisponível. Peça o link atualizado aos noivos.");
+    }
+    const ref = invite ? { partnershipId: invite.page._id, partnershipName: invite.page.name } : await resolveReferral(ctx, args.partnershipSlug);
     const partnershipName: string = ref.partnershipName ?? "Easy Transfer";
     const partnershipId = ref.partnershipId;
 
@@ -104,14 +112,14 @@ export const init = mutation({
     const outboundOrderNumber = `ET${now}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
     
     console.log("[Orders] Creating order(s) - isRoundTrip:", isRoundTrip, "partnershipName:", partnershipName);
-    console.log("[Orders] Args:", JSON.stringify(args, null, 2));
+
     
     // Criar ordem de ida (outbound)
     const outboundOrderId = await ctx.db.insert("orders", {
       orderNumber: outboundOrderNumber,
       partnershipName,
       partnershipId,
-      ...(partnershipId && args.partnerCheckout ? { precoDeParceiro: true } : {}),
+      ...(partnershipId && (args.partnerCheckout || invite) ? { precoDeParceiro: true } : {}),
       departure: {
         location: args.departure.location,
         placeId: args.departure.placeId ?? undefined,
@@ -158,7 +166,7 @@ export const init = mutation({
         relatedOrderId: outboundOrderId, // Link to outbound order
         partnershipName,
         partnershipId,
-        ...(partnershipId && args.partnerCheckout ? { precoDeParceiro: true } : {}),
+        ...(partnershipId && (args.partnerCheckout || invite) ? { precoDeParceiro: true } : {}),
         departure: {
           location: args.arrival.location, // Swapped: return starts from arrival
           placeId: args.arrival.placeId ?? undefined,
@@ -190,6 +198,16 @@ export const init = mutation({
       });
     }
 
+    if (invite) {
+      await ctx.db.insert("portalWeddingTrips", {
+        orderId: outboundOrderId,
+        weddingId: invite.wedding._id,
+        partnershipId: invite.page._id,
+        viaGuestLink: true,
+        venuePlaceId: invite.link.venue.placeId,
+        updatedAt: now,
+      });
+    }
     const outboundOrder = await ctx.db.get(outboundOrderId);
     
     if (!outboundOrder) {
@@ -550,22 +568,21 @@ export const registContactInformation = mutation({
     passengerEmail: v.optional(v.string()),
     passengerWhatsapp: v.optional(v.string()),
     passengerRelationship: v.optional(v.string()),
+    weddingGroup: v.optional(v.object({token:v.string(), names:v.array(v.string())})),
   },
   handler: async (ctx, args) => {
-    console.log("[Orders] registContactInformation - Saving:", {
-      orderId: args.orderId,
-      name: args.name,
-      email: args.email,
-      phoneNumber: args.phoneNumber,
-      nif: args.nif,
-      bookedForAnotherPerson: args.bookedForAnotherPerson,
-      passengerName: args.passengerName,
-      passengerEmail: args.passengerEmail,
-      passengerWhatsapp: args.passengerWhatsapp,
-      passengerRelationship: args.passengerRelationship,
-    });
-
-    exigirAlteravel(await ctx.db.get(args.orderId));
+    const editable = exigirAlteravel(await ctx.db.get(args.orderId));
+    if (args.weddingGroup) {
+      const invite = await resolveWeddingInvite(ctx,args.weddingGroup.token);
+      const link = await weddingLink(ctx,args.orderId);
+      if (!invite || !link?.viaGuestLink || link.weddingId !== invite.wedding._id ||
+         link.partnershipId !== invite.page._id || editable.partnershipId !== invite.page._id)
+        throw new ConvexError("Esta reserva não pertence ao convite.");
+      const companions = args.weddingGroup.names.map(clean);
+      if (companions.length > editable.passengers - 1 || companions.some(n=>n && !isGuestName(n)))
+        throw new ConvexError("Confirme os nomes dos acompanhantes e o número de lugares.");
+      await ctx.db.patch(link._id, { companions });
+    }
 
     const contacto = {
       customerName: args.name,
@@ -587,13 +604,6 @@ export const registContactInformation = mutation({
     if (ida?.relatedOrderId) await ctx.db.patch(ida.relatedOrderId, contacto);
 
     const order = await ctx.db.get(args.orderId);
-    console.log("[Orders] registContactInformation - Saved order:", {
-      _id: order?._id,
-      customerName: (order as any)?.customerName,
-      customerEmail: (order as any)?.customerEmail,
-      customerPhone: (order as any)?.customerPhone,
-    });
-    
     return { order };
   },
 });

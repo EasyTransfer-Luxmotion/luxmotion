@@ -247,7 +247,7 @@ export const SEGMENTOS: Record<ChaveFunil, string[]> = {
 function segmentoDoTipo(tipo: string): string {
   const t = tipo.toLowerCase();
   if (/hotel|resort/.test(t)) return "Hotelaria";
-  if (/quinta|estate|evento|event|venue/.test(t)) return "Weddings";
+  if (/quinta|estate|evento|event|venue|casamento|wedding/.test(t)) return "Weddings";
   if (/ag[eê]nc|agency|operador|operator/.test(t)) return "Agências e operadores";
   if (/restaura/.test(t)) return "Restauração";
   return "Outro";

@@ -7,7 +7,7 @@ const withNextIntl = createNextIntlPlugin("./i18n/request.ts")
    the booking widget is made to be framed by any partner's site; everything
    else by nobody but ourselves, or a page over the checkout could steal
    clicks. */
-const PREVIEWS = "partnership-preview|checkout-preview|preview-site"
+const PREVIEWS = "partnership-preview|checkout-preview|preview-site|wedding-preview"
 const BACK_OFFICE = "'self' https://*.easytransferportugal.com https://*.up.railway.app http://localhost:* http://127.0.0.1:*"
 
 /** @type {import('next').NextConfig} */

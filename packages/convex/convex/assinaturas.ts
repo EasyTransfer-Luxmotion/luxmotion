@@ -11,6 +11,7 @@ import { hrefOf, markEvent } from "./lib/attach";
 import { normalizarEmail } from "./lib/contactos";
 import { docusignConfigured, DocusignError, failureMessage, RANK, readDocusignEvent, sendEnvelope, signedDocument, voidEnvelope, type EstadoAssinatura } from "./lib/docusign";
 import { downloadFile, DriveError, openDrive, uploadFile } from "./lib/googleDrive";
+import { recordPartnerEvent } from "./lib/partnerChanges";
 import { notificar } from "./lib/notificar";
 
 /*
@@ -277,6 +278,28 @@ export const onEvent = internalMutation({
     }
     if (!ev) return await markEvent(ctx, eventId, "ignored");
     const { envelopeId, estado, motivo } = ev;
+    const agreement = await ctx.db.query("partnerAgreements").withIndex("by_envelope", (q) => q.eq("envelopeId", envelopeId)).unique();
+    if (agreement) {
+      if (event.vendor !== "docusign") return await markEvent(ctx, eventId, "ignored");
+      await ctx.db.patch(eventId, { status: "linked" });
+      if (agreement.status !== "sent") return;
+      const org = await ctx.db.get(agreement.organizacaoId);
+      const owner = agreement.signer && await ctx.db.get(agreement.signer);
+      const valid = org && owner?.organizacaoId === org._id && owner.role === "owner" && owner.status === "active";
+      if (estado === "recusado" || estado === "anulado" || !valid) {
+        await ctx.db.patch(agreement._id, { status: "declined", updatedAt: Date.now() });
+        return;
+      }
+      // A recipient finishing is insufficient. Only the complete envelope,
+      // including the routed copy, constitutes this organisation's agreement.
+      if (JSON.parse(event.raw).event !== "envelope-completed") return;
+      const now = Date.now();
+      await ctx.db.patch(agreement._id, { status: "signed", signedAt: now, updatedAt: now });
+      await dateAgreement(ctx, org._id);
+      await recordPartnerEvent(ctx, org, "acesso", [{ field: "agreement", label: "Contrato de adesão", after: "Assinado por " + owner.name }]);
+      await ctx.scheduler.runAfter(0, internal.portalAgreements.archive, { id: agreement._id, envelopeId, attempt: 0 });
+      return;
+    }
     const row = await ctx.db
       .query("assinaturas")
       .withIndex("by_envelope", (q) => q.eq("envelopeId", envelopeId))

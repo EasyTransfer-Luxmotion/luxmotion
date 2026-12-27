@@ -1,5 +1,6 @@
 "use client"
 
+import { scopedCheckoutKey, type WeddingSession } from "@/lib/wedding-checkout"
 import { useLocale } from "next-intl"
 import { localizeVehicle, localizeSelection, type CatalogTranslation } from "@/lib/catalog-translations"
 
@@ -106,6 +107,7 @@ export interface ExperienceSelection {
 }
 
 export interface PassengerState {
+  companions?: string[]
   isMainPassenger: boolean
   name: string
   email: string
@@ -274,6 +276,7 @@ function isPageReload(): boolean {
 }
 
 interface CheckoutContextValue {
+  wedding?: WeddingSession
   isHydrated: boolean
   state: CheckoutState
   setStep: (step: number) => void
@@ -296,9 +299,9 @@ interface CheckoutContextValue {
 const CheckoutContext = createContext<CheckoutContextValue | null>(null)
 
 function serializeState(state: CheckoutState): string {
-  return JSON.stringify(state, (key, value) => {
-    if (value instanceof Date) {
-      return { __type: "Date", value: value.toISOString() }
+  return JSON.stringify(state, function (key, value) {
+    if (this[key] instanceof Date && Number.isFinite(this[key].getTime())) {
+      return { __type: "Date", value: this[key].toISOString() }
     }
     return value
   })
@@ -313,7 +316,9 @@ function deserializeState(json: string): CheckoutState {
   })
 }
 
-export function CheckoutProvider({ children }: { children: ReactNode }) {
+export function CheckoutProvider({ children, wedding }: { children: ReactNode; wedding?: WeddingSession }) {
+  const isWedding = Boolean(wedding)
+  const storageKey = wedding ? scopedCheckoutKey(wedding.key) : STORAGE_KEY
   const locale = useLocale()
   const [state, setState] = useState<CheckoutState>(initialState)
   const [isHydrated, setIsHydrated] = useState(false)
@@ -322,15 +327,15 @@ export function CheckoutProvider({ children }: { children: ReactNode }) {
     if (typeof window === "undefined") return
 
     // Clear checkout data on page refresh
-    if (isPageReload()) {
-      sessionStorage.removeItem(STORAGE_KEY)
+    if (!isWedding && isPageReload()) {
+      sessionStorage.removeItem(storageKey)
       sessionStorage.removeItem(SESSION_KEY)
       setIsHydrated(true)
       return
     }
 
     try {
-      const stored = sessionStorage.getItem(STORAGE_KEY)
+      const stored = sessionStorage.getItem(storageKey)
       if (stored) {
         const parsed = deserializeState(stored)
         // Garantir que os valores do parsed.transfer têm prioridade
@@ -374,16 +379,16 @@ export function CheckoutProvider({ children }: { children: ReactNode }) {
       console.warn("Failed to load checkout state from sessionStorage:", error)
     }
     setIsHydrated(true)
-  }, [])
+  }, [storageKey, isWedding])
 
   useEffect(() => {
     if (!isHydrated || typeof window === "undefined") return
     try {
-      sessionStorage.setItem(STORAGE_KEY, serializeState(state))
+      sessionStorage.setItem(storageKey, serializeState(state))
     } catch {
       console.warn("Failed to save checkout state to sessionStorage")
     }
-  }, [state, isHydrated])
+  }, [state, isHydrated, storageKey])
 
   const setStep = useCallback((step: number) => {
     setState((prev) => {
@@ -401,14 +406,14 @@ export function CheckoutProvider({ children }: { children: ReactNode }) {
       // Immediately save to sessionStorage when moving to step 4 to prevent state loss
       if (step >= 4 && typeof window !== "undefined" && isHydrated) {
         try {
-          sessionStorage.setItem(STORAGE_KEY, serializeState(newState))
+          sessionStorage.setItem(storageKey, serializeState(newState))
         } catch {
           console.warn("Failed to save checkout state to sessionStorage")
         }
       }
       return newState
     })
-  }, [isHydrated])
+  }, [isHydrated, storageKey])
 
   const setSelectedVehicle = useCallback((vehicle: Vehicle | null) => {
     setState((prev) => ({ ...prev, selectedVehicle: vehicle }))
@@ -484,10 +489,10 @@ export function CheckoutProvider({ children }: { children: ReactNode }) {
   const resetCheckout = useCallback(() => {
     setState(initialState)
     if (typeof window !== "undefined") {
-      sessionStorage.removeItem(STORAGE_KEY)
-      sessionStorage.removeItem(SESSION_KEY)
+      sessionStorage.removeItem(storageKey)
+      if (!isWedding) sessionStorage.removeItem(SESSION_KEY)
     }
-  }, [])
+  }, [storageKey, isWedding])
 
   const submitCheckout = useCallback(() => {
   }, [state])
@@ -501,6 +506,7 @@ export function CheckoutProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value: CheckoutContextValue = {
+    wedding,
     isHydrated,
     state: {
       ...state,

@@ -1,0 +1,11 @@
+.wp-label {font-size:11px;font-weight:650;letter-spacing:.13em;text-transform:uppercase;color:var(--gi-gold)}
+.wp-review {font-size:13px;overflow-wrap:anywhere}
+.wp-review summary {cursor:pointer;font-weight:550}
+.wp-review details label {margin-top:12px}
+.wp-line,.wp-car {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.wp-line {border-bottom:1px solid #e8e4de;padding-bottom:10px;font-size:12px}
+.wp-line b {white-space:nowrap;font-weight:600}
+.wp-line span {text-align:right}
+.wp-car {border:1px solid #ddd;border-radius:12px;padding:13px 15px;font-size:14px}
+.wp-car[aria-pressed=true] {border-color:#b08a54;background:#fcf8f0;box-shadow:inset 0 0 0 1px #b08a54}
+.wp-review .gi-cta {margin-top:4px}

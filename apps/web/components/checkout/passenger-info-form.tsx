@@ -3,7 +3,7 @@
 import { useState } from "react"
 import { ArrowLeft, ArrowRight } from "lucide-react"
 import { PhoneInput } from "@/components/ui/phone-input"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { useCheckout } from "@/components/checkout/checkout-context"
 import { registContactInformation } from "@/lib/orders"
 import { useConvex } from "convex/react"
@@ -95,7 +95,9 @@ export function PassengerInfoForm({ onContinue, onBack }: PassengerInfoFormProps
   const convex = useConvex()
   const t = useTranslations("passengerForm")
   const tCommon = useTranslations("common")
-  const { state, updatePassenger } = useCheckout()
+  const { state, updatePassenger, wedding } = useCheckout()
+  const pt = useLocale() === "pt"
+  const companions = wedding ? Array.from({length: Math.max(0,state.transfer.passengers-1)}, (_,i)=>state.passenger.companions?.[i]??"") : []
   const { passenger, orderId } = state
 
   const [emailWarning, setEmailWarning] = useState("")
@@ -167,6 +169,7 @@ export function PassengerInfoForm({ onContinue, onBack }: PassengerInfoFormProps
       const relatedOrderId = order?.relatedOrderId
 
       await registContactInformation(convex, orderId, {
+        weddingGroup: wedding ? { token: wedding.token, names: companions } : undefined,
         name: contactName.trim(),
         email: contactEmail.trim(),
         phoneNumber: contactPhone.trim(),
@@ -347,6 +350,20 @@ export function PassengerInfoForm({ onContinue, onBack }: PassengerInfoFormProps
         </div>
       </div>
 
+      {wedding && companions.length > 0 && (
+        <fieldset className="my-5 space-y-3">
+          <legend className="text-[16px] font-semibold">{pt ? "Quem viaja consigo?" : "Who is travelling with you?"}</legend>
+          <p className="text-[13px]">{pt ? "Indique os nomes dos acompanhantes para os noivos saberem quem já tem transfer. Se ainda não souber, pode deixar em branco." : "Add your companions’ names so the couple can see who has a transfer. Leave blank if you’re unsure."}</p>
+          {companions.map((name,i)=>(
+            <label key={i} className="block text-[13px]">
+              {pt ? "Acompanhante " : "Companion "}{i+1}
+              <input autoComplete="off" maxLength={90} className="mt-1 h-11 w-full rounded-md border border-[var(--ck-border,#777)] px-3 text-[15px]" value={name}
+                placeholder={pt?"Nome e apelido":"First and last name"}
+                onChange={e=>updatePassenger({companions:companions.map((n,j)=>i===j?e.target.value:n)})}/>
+            </label>
+          ))}
+        </fieldset>
+      )}
       <div className="flex items-center justify-between pt-6">
         <button
           type="button"

@@ -196,7 +196,7 @@ export function PaymentStep({ onContinue, onBack }: PaymentStepProps) {
   const locale = useLocale()
   const t = useTranslations("payment")
   const tCommon = useTranslations("common")
-  const { state, updatePayment, setTip, submitCheckout, setStep } = useCheckout()
+  const { state, wedding, updatePayment, setTip, submitCheckout, setStep } = useCheckout()
   const extraPrices = useExtraPrices()
   const {
     payment,
@@ -213,6 +213,7 @@ export function PaymentStep({ onContinue, onBack }: PaymentStepProps) {
 
   const orderStatus = useSubscribeToOrderStatus(orderId ? String(orderId) : null)
 
+  const [hostedPayment, setHostedPayment] = useState("")
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState("")
 
@@ -364,9 +365,10 @@ export function PaymentStep({ onContinue, onBack }: PaymentStepProps) {
     const returnTax = isRoundTrip ? taxAmount / 2 : 0
 
     const baseUrl = typeof window !== "undefined" ? window.location.origin : ""
-    const successUrl = `${baseUrl}/checkout?success=true`
-    const errorUrl = `${baseUrl}/checkout?success=false`
-    const cancelUrl = `${baseUrl}/checkout?success=false`
+    const backTo = wedding ? baseUrl + "/convite-casamento?reserva=" + wedding.key + "&" : baseUrl + "/checkout?"
+    const successUrl = backTo + "success=true"
+    const errorUrl = backTo + "success=false"
+    const cancelUrl = errorUrl
 
     const payload: StartPaymentRequest = {
       /* The route priced on screen: it can change after the trip step. */
@@ -438,6 +440,12 @@ export function PaymentStep({ onContinue, onBack }: PaymentStepProps) {
       // Cartão / MB WAY / Multibanco → Stripe Checkout (hosted). O webhook confirma o
       // pagamento; ao voltar para ?success=true mostramos a confirmação.
       if (resp?.checkoutUrl) {
+        if (wedding?.embedded) {
+          const url = new URL(resp.checkoutUrl)
+          if (url.protocol !== "https:") throw new Error("Invalid checkout URL")
+          setHostedPayment(url.href)
+          return
+        }
         window.location.href = resp.checkoutUrl
         return
       }
@@ -540,6 +548,16 @@ export function PaymentStep({ onContinue, onBack }: PaymentStepProps) {
       removeLabel,
     },
   ]
+
+  // Hosted checkout cannot run in an iframe. Require a deliberate user
+  // gesture and keep the tab that owns this checkout's session storage.
+  if (hostedPayment && currentStep !== confirmationStep) return (
+    <div className="space-y-4 rounded-xl border p-6">
+      <h2 className="text-xl font-semibold">LuxMotion · {wedding?.title}</h2>
+      <p>O pagamento abre nesta janela e sai da administração. Confirme que pretende avançar em nome do convidado.</p>
+      <a className="inline-block rounded-xl bg-white px-5 py-3 font-semibold text-black" target="_top" referrerPolicy="no-referrer" href={hostedPayment}>Continuar para pagamento seguro →</a>
+    </div>
+  )
 
   return (
     <div className="flex flex-col gap-4 pb-10">

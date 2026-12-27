@@ -9,6 +9,7 @@ import { cleanFlightNumber } from "./flights";
 import { normalizarTelefone } from "./lib/contactos";
 import { notificar } from "./lib/notificar";
 import { facts, isTour, legOf, normaliseSearch, partnerLegOf } from "./lib/orderFacts";
+import { eventPage, setWedding, tripWedding, weddingDay, weddingInfo, weddingsOn } from "./lib/portalWeddings";
 import { requirePartner } from "./lib/partnerAccess";
 import { DAY_MS, directionOf, driverOf, flightKey, flightOf, guestOf, missingOf, ownTrip, placeOf, portalRowOf, STATUS, wayOf } from "./lib/portalTrips";
 
@@ -52,6 +53,7 @@ async function deskRow(ctx: QueryCtx, page: Doc<"partnerships">, id: string, now
     direction,
     tour: isTour(o),
     guest: guestOf(o),
+    wedding: await tripWedding(ctx, page._id, outbound._id),
     reference: made?.reference ?? null,
     when: o.departureDate,
     from: placeOf(o.departure),
@@ -446,6 +448,7 @@ export const prefill = query({
         language: outbound.language ?? "en",
         nif: made ? (outbound.customerNif ?? "") : "",
       },
+      wedding: await tripWedding(ctx, p.page._id, outbound._id),
       reference: made?.reference ?? "",
     };
   },
@@ -538,5 +541,92 @@ export const seeNotices = mutation({
   handler: async (ctx) => {
     const p = await requirePartner(ctx);
     await ctx.db.patch(p.user._id, { noticesSeenAt: Date.now() });
+  },
+});
+
+/* The guest list is private to the venue. Never identify an event by
+   date, reference or guest name. A date only limits the choices shown. */
+export const weddingChoices = query({
+  args: { day: v.optional(v.string()), selected: v.optional(v.string()) },
+  handler: async (ctx, { day, selected }) => {
+    const page = eventPage(await requirePartner(ctx));
+    const key = selected && ctx.db.normalizeId("weddingQuoteSubmissions", selected);
+    const chosen = key ? await ctx.db.get(key) : null;
+    const valid = chosen?.partnershipId === page._id ? chosen : null;
+    const choices = day ? await weddingsOn(ctx, page._id, day) : await ctx.db.query("weddingQuoteSubmissions")
+      .withIndex("by_partner", q => q.eq("partnershipId", page._id)).order("desc").take(60);
+    if (valid && !choices.some(w => w._id === valid._id)) choices.unshift(valid);
+    return choices.map(weddingInfo);
+  },
+});
+
+export const assignWedding = mutation({
+  args: { id: v.string(), weddingId: v.union(v.string(), v.null()), expected: v.union(v.string(), v.null()) },
+  handler: async (ctx, { id, weddingId, expected }) => {
+    const p = await requirePartner(ctx);
+    const page = eventPage(p);
+    const outbound = await ownTrip(ctx, page, id);
+    const leg = await ctx.db.get(ctx.db.normalizeId("orders", id)!);
+    const visible = leg && await partnerLegOf(ctx, leg);
+    if (!leg || (leg.partnershipId && leg.partnershipId !== page._id) || visible?.page !== page._id || visible.group === "cancelled") {
+      throw new ConvexError("Esta viagem não está disponível para associação.");
+    }
+    await setWedding(ctx, p, outbound._id, weddingId, expected);
+  },
+});
+
+/* Include pickups on other dates and returns after midnight. Only the
+   unassigned list is limited to the ceremony day. Never count cancelled
+   or draft orders, or a booking moved to another partnership. */
+export const weddingPlan = query({
+  args: { weddingId: v.string() },
+  handler: async (ctx, { weddingId }) => {
+    const page = eventPage(await requirePartner(ctx));
+    const key = ctx.db.normalizeId("weddingQuoteSubmissions", weddingId);
+    const wedding = key && await ctx.db.get(key);
+    if (!wedding || wedding.partnershipId !== page._id) return null;
+    const day = weddingDay(wedding.weddingDate);
+    const siblings = day ? await weddingsOn(ctx, page._id, day) : [];
+    const others = siblings.filter(w => w._id !== wedding._id);
+    const events = [wedding, ...others.slice(0,39)].sort((a,b) => a._creationTime - b._creationTime);
+    const max = 200;
+    const todayIds = day ? await legsBetween(ctx, page._id, day, 1, max + 1) : [];
+    let partial = others.length > 39 || todayIds.length > max;
+    const ids = new Set(todayIds.slice(0, max));
+    let remaining = max;
+    for (const w of [wedding, ...others.slice(0,39)]) {
+      const links = await ctx.db.query("portalWeddingTrips")
+        .withIndex("by_wedding", q => q.eq("partnershipId", page._id).eq("weddingId", w._id)).take(remaining + 1);
+      if (links.length > remaining) partial = true;
+      for (const link of links.slice(0, remaining)) {
+        const out = await ctx.db.get(link.orderId);
+        if (!out || out.partnershipId !== page._id) continue;
+        ids.add(out._id);
+        if (out.relatedOrderId) {
+          const back = await ctx.db.get(out.relatedOrderId);
+          if (back?.relatedOrderId === out._id && (!back.partnershipId || back.partnershipId === page._id)) ids.add(back._id);
+        }
+      }
+      remaining -= Math.min(links.length, remaining);
+    }
+
+    const rows = [];
+    const eventIds = new Set(events.map(w => w._id as string));
+    for (const id of ids) {
+      const o = await ctx.db.get(id as Id<"orders">);
+      if (!o || (o.partnershipId && o.partnershipId !== page._id)) continue;
+      const visible = await partnerLegOf(ctx, o);
+      if (visible?.page !== page._id || visible.group === "cancelled") continue;
+      const { outbound } = await legOf(ctx, o);
+      const event = await tripWedding(ctx, page._id, outbound._id);
+      if (event ? !eventIds.has(event.id) : !day || o.departureDate.slice(0,10) !== day) continue;
+      rows.push({
+        id: o._id as string, weddingId: event?.id ?? null, viaGuestLink: !!event?.viaGuestLink,
+        guest: guestOf(o), when: o.departureDate, from: placeOf(o.departure), to: placeOf(o.arrival),
+        passengers: o.passengers, driver: o.motorista?.trim() || null, status: STATUS[o.status] ?? o.status,
+      });
+    }
+    rows.sort((a,b) => a.when.replace("T"," ").localeCompare(b.when.replace("T"," ")));
+    return { day, events: events.map(weddingInfo), rows, partial };
   },
 });

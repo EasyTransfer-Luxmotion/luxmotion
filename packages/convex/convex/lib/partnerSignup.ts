@@ -13,7 +13,7 @@ import { createInvite } from "./partnerInvites";
 
 /* As the site's form words them: the segment is read out of this text
    (lib/funis.ts, segmentoDoTipo). */
-export const SIGNUP_TYPES = { hotel: "Hotel ou alojamento", agency: "Agência de viagens", wedding: "Quinta ou espaço de eventos", other: "Outro" } as const;
+export const SIGNUP_TYPES = { hotel: "Hotel ou alojamento", agency: "Agência de viagens", wedding: "Quinta ou espaço de eventos", restaurant: "Restaurante", other: "Outro" } as const;
 export type SignupType = keyof typeof SIGNUP_TYPES;
 
 /* A Portuguese tax number is checked; a foreign one stays as written. */
@@ -56,7 +56,7 @@ export async function welcomeSignup(ctx: MutationCtx, n: Doc<"negocios">, orgId:
   if (!o.nif && lead.taxNumber) missing.nif = lead.taxNumber;
   if (Object.keys(missing).length) await ctx.db.patch(orgId, missing);
   try {
-    await createInvite(ctx, (await ctx.db.get(orgId))!, { email: lead.email, name: lead.fullName, role: "owner" }, "EasyTransfer");
+    await createInvite(ctx, (await ctx.db.get(orgId))!, { email: lead.email, name: lead.fullName, role: "owner" }, "LuxMotion");
     await noteOnCard(ctx, n._id, `Convite para o portal criado para ${lead.email}, como titular.`);
   } catch (e) {
     /* The refusals come before anything is written (lib/partnerInvites.ts).

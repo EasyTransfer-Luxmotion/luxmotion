@@ -16,6 +16,7 @@ import { siteSettingsDefaults } from "./siteSettings";
 import { quotedCars } from "./vehicles";
 import { cleanFlightNumber } from "./flights";
 import { DAY_MS, directionOf, driverOf, flightOf, payUntilOf, wayOf } from "./lib/portalTrips";
+import { setWedding } from "./lib/portalWeddings";
 import { fillFlight } from "./portalDesk";
 
 /*
@@ -530,13 +531,14 @@ export const book = action({
     notes: v.optional(v.string()),
     /* The room, the wedding: the partner's own, never shown to the guest. */
     reference: v.optional(v.string()),
+    weddingId: v.optional(v.string()),
     /* The total the partner saw: if the price moved since (the surge as
        the pickup nears, a change in Preços), the booking is refused and the
        new price shown, rather than charge the guest another number. */
     seenPrice: v.number(),
   },
   handler: async (ctx, a): Promise<{ id: string; orderNumber: string; token: string; total: number }> => {
-    const { vehicleId, guest, flight, returnFlight, notes, reference, seenPrice, ...t } = a;
+    const { vehicleId, guest, flight, returnFlight, notes, reference, weddingId, seenPrice, ...t } = a;
     const { minHours } = await ctx.runQuery(internal.portalBooking.context, {});
     checkTrip(t, minHours);
     const name = guest.name.trim().replace(/\s+/g, " ");
@@ -565,6 +567,7 @@ export const book = action({
       flight: outFlight ?? undefined,
       returnFlight: backFlight ?? undefined,
       notes: notes?.trim().slice(0, 1000) || undefined,
+      weddingId,
       reference: reference?.trim().slice(0, 60) || undefined,
       seenPrice,
     });
@@ -592,6 +595,7 @@ export const save = internalMutation({
     returnFlight: v.optional(vFlight),
     notes: v.optional(v.string()),
     reference: v.optional(v.string()),
+    weddingId: v.optional(v.string()),
     seenPrice: v.number(),
   },
   handler: async (ctx, a) => {
@@ -726,6 +730,7 @@ export const save = internalMutation({
     await ctx.db.patch(outboundId, { ...legFields(pricedLegs[0], money(total - backAmount)), pricingSnapshot: priced.snapshot });
     if (returnId) await ctx.db.patch(returnId, legFields(pricedLegs[1], backAmount));
 
+    if (a.weddingId) await setWedding(ctx, p, outboundId, a.weddingId, null);
     return { id: outboundId as string, orderNumber: stamp, token, total };
   },
 });

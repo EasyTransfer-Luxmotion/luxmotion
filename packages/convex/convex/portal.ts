@@ -13,7 +13,8 @@ import { isValidNif, normalizeNif } from "./lib/invoicing";
 import { notificar } from "./lib/notificar";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { PARTNER_SOURCES, type PartnerSource } from "./lib/partnerTables";
-import { readPartnerAccess, requirePartner } from "./lib/partnerAccess";
+import { tripWedding, weddingDay } from "./lib/portalWeddings";
+import { agreementOf, readPartnerAccess, requirePartner } from "./lib/partnerAccess";
 import { createInvite, inviteLink, portfolioListOf } from "./lib/partnerInvites";
 import { directionOf, driverOf, flightOf, guestOf, missingOf, ownTrip, payUntilOf, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
 
@@ -58,6 +59,15 @@ const LEAD_STATUS: Record<string, string> = {
   rejected: "Recusado",
 };
 
+/* The commercial segment and the public page can supply different
+   capabilities. A hotel can also have a wedding quotation page. */
+export function profileOf(segment?: string, template?: string) {
+  const events = segment === "Weddings" || template === "wedding-whitelabel";
+  const hotel = segment === "Hotelaria";
+  const profile = hotel ? "hotel" : events ? "wedding" : segment === "Agências e operadores" ? "agency" : segment === "Restauração" ? "restaurant" : "other";
+  return { profile, events, hotel };
+}
+
 /* ─── Who is signed in ─────────────────────────────────────────────── */
 
 /* The portal's frame asks this before opening any screen: answers a state
@@ -68,6 +78,7 @@ export const me = query({
     const a = await readPartnerAccess(ctx);
     return {
       state: a.state,
+      profile: profileOf(a.org?.segmento, a.page?.landingTemplate),
       email: a.email,
       user: a.user && a.state !== "unclaimed" ? { id: a.user._id as string, name: a.user.name, role: a.user.role } : null,
       partner: a.org ? { name: a.org.nome, segment: a.org.segmento ?? null } : null,
@@ -98,8 +109,10 @@ export const inviteInfo = query({
     if (!u) return null;
     const org = await ctx.db.get(u.organizacaoId);
     const [name, domain] = u.email.split("@");
+    const agreement = org && u.role === "owner" ? await agreementOf(ctx, org) : null;
     return {
       partner: org?.nome ?? "",
+      needsSignature: !!agreement && agreement.status !== "signed",
       email: `${name!.slice(0, 2)}${"•".repeat(Math.max(1, name!.length - 2))}@${domain}`,
       expired: Boolean(u.inviteExpiresAt && u.inviteExpiresAt <= Date.now()),
       taken: Boolean(u.tokenIdentifier),
@@ -135,7 +148,7 @@ export const claimInvite = mutation({
       name: a.user!.name || identity.name || a.user!.email,
     });
     if (a.org) await recordPartnerEvent(ctx, a.org, "acesso", [{ field: "portal", label: "Portal", before: "Convidado", after: `${a.user!.email} entrou pela primeira vez` }]);
-    return { state: "ok" as const };
+    return { state: (await readPartnerAccess(ctx)).state };
   },
 });
 
@@ -163,6 +176,7 @@ export async function tripRows(ctx: QueryCtx, page: Doc<"partnerships">, ids: st
       leg: o.isRoundTrip || o.relatedOrderId ? (isReturn ? "Volta" : "Ida") : null,
       kind: isTour(o) ? "Tour ou evento" : "Transfer",
       guest: guestOf(o),
+      wedding: await tripWedding(ctx, page._id, outbound._id),
       reference: (await portalRowOf(ctx, outbound._id))?.reference ?? null,
       direction: directionOf(o),
       driverName: o.motorista?.trim() || null,
@@ -403,9 +417,10 @@ async function leadRow(ctx: QueryCtx, pageId: Id<"partnerships">, id: string) {
   return {
     id,
     kind: LEAD_LABEL[table],
+    weddingId: table === "weddingQuoteSubmissions" ? id : null,
     name: String(d.fullName ?? d.name ?? d.contactName ?? d.email ?? "—").trim(),
     email: typeof d.email === "string" ? d.email : null,
-    date: (d.weddingDate ?? d.eventDate ?? d.date ?? null) as string | null,
+    date: (weddingDay(d.weddingDate as string | undefined) ?? d.weddingDate ?? d.eventDate ?? d.date ?? null) as string | null,
     guests: (d.guestCount ?? d.guests ?? d.numberOfGuests ?? null) as number | string | null,
     status: LEAD_STATUS[status] ?? status,
     at: Number(d.createdAt ?? 0),

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
+import { profileOf } from "../convex/portal";
 import { makeTest } from "./convex";
 import { ADMIN, ident, partner, writer } from "./partners.fixtures";
 
@@ -11,6 +12,8 @@ import { ADMIN, ident, partner, writer } from "./partners.fixtures";
 let t: ReturnType<typeof makeTest>;
 let mails: { to: string[]; subject: string; text: string }[];
 beforeEach(async () => {
+  // The legacy portal fixtures model organisations onboarded before signing.
+  vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
   vi.useFakeTimers({ now: Date.parse("2026-12-27T10:00:00Z") });
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   vi.stubEnv("PARTNERS_BASE_URL", "https://dev.partners.example.test");
@@ -95,6 +98,26 @@ describe("the request", () => {
 });
 
 describe("the approval", () => {
+  test("the portal combines the business segment with the public page", () => {
+    expect(profileOf("Hotelaria", "transfer")).toEqual({ profile: "hotel", hotel: true, events: false });
+    expect(profileOf("Weddings", "transfer").events).toBe(true);
+    expect(profileOf("Hotelaria", "wedding-whitelabel")).toEqual({ profile: "hotel", hotel: true, events: true });
+    expect(profileOf(undefined, "wedding-whitelabel").profile).toBe("wedding");
+    expect(profileOf("Agências e operadores").profile).toBe("agency");
+    expect(profileOf("Restauração").profile).toBe("restaurant");
+    expect(profileOf().profile).toBe("other");
+  });
+  test("commercial approval creates an invitation with a signature gate even without a landing page", async () => {
+    vi.stubEnv("PARTNER_SIGNING_REQUIRED", undefined);
+    await submit();
+    await approve();
+    const owner = t.withIdentity(ident("rita@hotel-exemplo.test"));
+    expect(await owner.mutation(api.portal.claimInvite, {})).toEqual({ state: "agreement" });
+    expect((await owner.query(api.portal.me, {})).profile.hotel).toBe(true);
+    expect(await owner.query(api.portalAgreements.mine, {})).toMatchObject({ status: "waiting", canSign: false });
+    await expect(owner.query(api.partnerSignup.steps, {})).rejects.toThrow(/assinar/);
+  });
+
   test("a person moves the card: the organisation, its details and the owner's invitation", async () => {
     const { token } = await submit({ taxNumber: "123456789" });
     await approve();

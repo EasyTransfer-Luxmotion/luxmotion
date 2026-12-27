@@ -7,6 +7,7 @@ import { walletOf } from "./lib/partnerWallet";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { attachPage, partnerOfPage } from "./lib/partnerPages";
 import type { Doc, Id } from "./_generated/dataModel";
+import { agreementOf } from "./lib/partnerAccess";
 import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
 import { inPortfolio } from "./lib/contactos";
 import { facts, driverKey, legOf } from "./lib/orderFacts";
@@ -244,7 +245,7 @@ export const attachPages = internalMutation({
 
 /* Who of this partner enters the portal (partners.easytransferportugal.com),
    the commission wallet and the payout requests, for the partner's page. */
-async function orgOf(ctx: QueryCtx, id: string): Promise<Doc<"organizacoes">> {
+export async function orgOf(ctx: QueryCtx, id: string): Promise<Doc<"organizacoes">> {
   const nid = ctx.db.normalizeId("organizacoes", id);
   const org = nid ? await ctx.db.get(nid) : null;
   if (!org) throw new ConvexError("Este parceiro já não existe.");
@@ -259,10 +260,12 @@ export const portalOf = query({
     const org = await orgOf(ctx, id);
     const seesValues = temCapacidade(await lerAcesso(ctx), "valores");
     const page = org.carteira?.partnershipId ? await ctx.db.get(org.carteira.partnershipId) : null;
+    const gate = await agreementOf(ctx, org);
     const users = await ctx.db.query("partnerUsers").withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id)).take(100);
     const w = await walletOf(ctx, org, page);
     const now = Date.now();
     return {
+      awaitingSignature: !!gate && gate.status !== "signed",
       hasPage: Boolean(page),
       configured: Boolean(process.env.PARTNERS_BASE_URL),
       users: users

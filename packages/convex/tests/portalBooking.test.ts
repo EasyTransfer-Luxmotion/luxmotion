@@ -16,6 +16,8 @@ const ident = (email: string) => ({ subject: email, issuer: "test", tokenIdentif
 
 let t: ReturnType<typeof makeTest>;
 beforeEach(() => {
+  // The legacy portal fixtures model organisations onboarded before signing.
+  vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   vi.stubEnv("PARTNERS_BASE_URL", "https://dev.partners.example.test");
   t = makeTest();
@@ -247,4 +249,30 @@ describe("booking for a guest", () => {
     expect(await asA.query(api.portalBooking.recent, {})).toHaveLength(1);
     expect(await asB.query(api.portalBooking.recent, {})).toHaveLength(0);
   });
+});
+
+test("one wedding for both legs including a return on another day, private and atomic", async () => {
+  const {orgId,pageId} = await partner("Quinta");
+  const other = await partner("Quinta B");
+  const wedding = async (id: typeof pageId) => write(db=>db.insert("weddingQuoteSubmissions", {
+    partnershipId:id, fullName:"Inês e Miguel", weddingDate:inDays(5).slice(0,10), guests:100, email:"couple@example.test", phone:"00123456",createdAt:Date.now()
+  }));
+  await write(db=>db.patch(orgId,{segmento:"Weddings"}));
+  const weddingId=await wedding(pageId), foreign=await wedding(other.pageId);
+  const car=await sedan();
+  const as=await signedIn(orgId,"ana@quinta.test");
+  const returnDate=inDays(6);
+  const price=await quoted(as,{returnDate});
+  const args=trip(car,price,{returnDate});
+  await expect(as.mutation(internal.portalBooking.save,{...args,weddingId:foreign})).rejects.toThrow();
+  expect(await t.run(ctx=>ctx.db.query("orders").collect())).toHaveLength(0);
+  const created=await as.mutation(internal.portalBooking.save,{...args,weddingId,reference:"Mesa 3"});
+  const data=await as.query(api.portalDesk.weddingPlan,{weddingId});
+  expect(data?.rows).toHaveLength(2);
+  expect(data?.rows.every(r=>r.weddingId===weddingId)).toBe(true);
+  const back=data!.rows.find(r=>r.id!==created.id)!;
+  expect(await as.query(api.portalDesk.prefill,{id:back.id,reverse:true})).toMatchObject({wedding:{id:weddingId},reference:"Mesa 3"});
+  expect(JSON.stringify(await t.query(api.portalBooking.payInfo,{token:created.token}))).not.toContain("Inês e Miguel");
+  await as.mutation(api.portalDesk.assignWedding,{id:back.id,weddingId:null,expected:weddingId});
+  expect((await as.query(api.portal.trip,{id:created.id}))?.wedding).toBeNull();
 });

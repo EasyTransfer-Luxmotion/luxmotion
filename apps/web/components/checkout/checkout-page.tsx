@@ -30,10 +30,12 @@ import { readAdSourceCookie, readOppref } from "@/lib/ad-source"
 import { MeasureOrderCreated } from "@/components/analytics/measure-order-created"
 import { useCheckoutHistory } from "@/hooks/use-checkout-history"
 
-export function CheckoutPage({ logoUrl, partnershipSlug }: { logoUrl?: string | null; partnershipSlug?: string } = {}) {
+import type { WeddingSession } from "@/lib/wedding-checkout"
+
+export function CheckoutPage({ logoUrl, partnershipSlug, wedding }: { logoUrl?: string | null; partnershipSlug?: string; wedding?: WeddingSession } = {}) {
   return (
     <CheckoutThemeProvider>
-      <CheckoutProvider>
+      <CheckoutProvider key={wedding?.key} wedding={wedding}>
         <CheckoutPageContent logoUrl={logoUrl} partnershipSlug={partnershipSlug} />
       </CheckoutProvider>
     </CheckoutThemeProvider>
@@ -52,7 +54,7 @@ function CheckoutPageContent({ logoUrl, partnershipSlug }: { logoUrl?: string | 
   const pathname = usePathname()
   const router = useRouter()
   const handledPaymentReturn = useRef<string | null>(null)
-  const { state, isHydrated, setStep, setSelectedVehicle, setShowTransferForm, setOrder, updateDistance, setUpgradeMode, setNearbyTours } = useCheckout()
+  const { state, wedding, isHydrated, setStep, setSelectedVehicle, setShowTransferForm, setOrder, updateDistance, setUpgradeMode, setNearbyTours } = useCheckout()
   const { theme } = useCheckoutTheme()
   const { currentStep, direction, selectedVehicle, showTransferForm, transfer, distance: storedDistance, orderId, upgradeMode, hasNearbyTours, nearbyToursLoaded } = state
 
@@ -197,7 +199,9 @@ function CheckoutPageContent({ logoUrl, partnershipSlug }: { logoUrl?: string | 
 
   useEffect(() => {
     async function ensureOrder() {
-      if (currentStep === confirmationStep) return
+      // For invitations, create the order once on the validated transfer
+      // step. Merely looking at vehicles must not create wedding bookings.
+      if (wedding || currentStep === confirmationStep) return
       if (orderId || !transfer.fromLocation || !transfer.toLocation || !transfer.departureDate) return
 
       try {
@@ -244,7 +248,7 @@ function CheckoutPageContent({ logoUrl, partnershipSlug }: { logoUrl?: string | 
     }
 
     ensureOrder()
-  }, [orderId, transfer, setOrder, currentStep, confirmationStep])
+  }, [orderId, transfer, setOrder, currentStep, confirmationStep, wedding, convex, partnershipSlug])
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -336,12 +340,12 @@ function CheckoutPageContent({ logoUrl, partnershipSlug }: { logoUrl?: string | 
     <div className="min-h-screen flex flex-col">
       {/* A conversão sai daqui e não da página de sucesso: quem decide é o
           estado da encomenda, não o facto de um ecrã ter aberto. */}
-      <MeasureOrderCreated orderNumber={orderId ? String(orderId) : null} />
+      {!wedding && <MeasureOrderCreated orderNumber={orderId ? String(orderId) : null} />}
       <CheckoutHeader
         logoUrl={logoUrl}
         currentStep={currentStep === confirmationStep && !bookingConfirmed ? paymentStep : currentStep}
         onStepClick={handleStepChange}
-        allowStepSkip={DEV_ALLOW_STEP_SKIP}
+        allowStepSkip={!wedding && DEV_ALLOW_STEP_SKIP}
         hasNearbyTours={hasNearbyTours}
       />
 
@@ -350,6 +354,7 @@ function CheckoutPageContent({ logoUrl, partnershipSlug }: { logoUrl?: string | 
           o `sticky` do resumo do pedido sem dar erro nenhum. O `clip` corta na
           horizontal na mesma e deixa o vertical em `visible`. */}
       <main className="flex-1 bg-[var(--ck-bg,#0d0d0d)] text-[var(--ck-text,#f7f4ef)] overflow-x-clip pb-16">
+        {wedding && <div className="mx-auto max-w-[1200px] px-6 pt-5 text-sm font-medium">{wedding.title} · LuxMotion</div>}
         <div key={currentStep} className={getAnimationClass()} style={getAnimationStyle()}>
           {currentStep === 1 && (
             <VehicleSelectionStep

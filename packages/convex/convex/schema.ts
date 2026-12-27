@@ -1585,6 +1585,8 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .searchIndex("search_text", { searchField: "searchText" })
+    .index("by_partner_date", ["partnershipId", "weddingDate"])
+    .index("by_partner", ["partnershipId"])
     .index("by_created", ["createdAt"])
     .index("by_status", ["status"]),
 
@@ -2305,6 +2307,24 @@ export default defineSchema({
     .index("by_target", ["targetId", "at"])
     .index("by_at", ["at"]),
 
+  /* One agreement per organisation. An invitation alone never lifts this gate. */
+  partnerAgreements: defineTable({
+    organizacaoId: v.id("organizacoes"),
+    status: v.union(v.literal("waiting"), v.literal("ready"), v.literal("sending"), v.literal("sent"), v.literal("declined"), v.literal("signed")),
+    version: v.number(),
+    title: v.optional(v.string()),
+    file: v.optional(v.id("_storage")),
+    signer: v.optional(v.id("partnerUsers")),
+    signerName: v.optional(v.string()),
+    signerEmail: v.optional(v.string()),
+    envelopeId: v.optional(v.string()),
+    signedAt: v.optional(v.number()),
+    signedFile: v.optional(v.id("_storage")),
+    updatedAt: v.number(),
+  })
+    .index("by_org", ["organizacaoId"])
+    .index("by_envelope", ["envelopeId"]),
+
   /*
    * Partner portal (partners.easytransferportugal.com, 2026-12-18): the
    * people of a partner who may sign in, each tied to one organisation.
@@ -2375,6 +2395,55 @@ export default defineSchema({
     updatedAt: v.number(),
     updatedBy: v.string(),
   }).index("by_organizacao", ["organizacaoId"]),
+
+  // The bearer token is private to this table, never an order or lead field.
+  // Private access and shareable invitations have independent lifecycles.
+  weddingRosters: defineTable({
+    weddingId:v.id("weddingQuoteSubmissions"),
+    partnershipId:v.id("partnerships"),
+    orgId:v.id("organizacoes"),
+    revision:v.number(),
+    people:v.array(v.object({name:v.string(),group:v.string()})),
+    picks:v.array(v.object({booking:v.string(),selection:v.array(v.union(v.number(),v.null()))})),
+  }).index("by_wedding",["weddingId","partnershipId","orgId"]),
+
+  weddingCoupleAccess: defineTable({
+    token: v.string(),
+    weddingId: v.id("weddingQuoteSubmissions"),
+    partnershipId: v.id("partnerships"),
+    orgId: v.id("organizacoes"),
+    issuedBy: v.optional(v.id("partnerUsers")),
+    issuedByAdmin: v.optional(v.string()),
+    venuePlaceId: v.optional(v.string()),
+    createdAt: v.number(),
+  }).index("by_wedding", ["weddingId"]).index("by_token", ["token"]),
+
+  weddingGuestLinks: defineTable({
+    token: v.string(),
+    weddingId: v.id("weddingQuoteSubmissions"),
+    partnershipId: v.id("partnerships"),
+    orgId: v.id("organizacoes"),
+    issuedBy: v.optional(v.id("partnerUsers")),
+    issuedByAdmin: v.optional(v.string()),
+    title: v.string(),
+    venue: v.object({ text: v.string(), placeId: v.string(), lat: v.number(), lng: v.number() }),
+    createdAt: v.number(),
+  }).index("by_wedding", ["weddingId"]).index("by_token", ["token"]),
+
+  /* Private to the partner. Both legs resolve to one outbound booking.
+     Keep this separate from payment links and guest-facing order data. */
+  portalWeddingTrips: defineTable({
+    orderId: v.id("orders"),
+    partnershipId: v.id("partnerships"),
+    weddingId: v.id("weddingQuoteSubmissions"),
+    updatedBy: v.optional(v.id("partnerUsers")),
+    viaGuestLink: v.optional(v.boolean()),
+    companions: v.optional(v.array(v.string())),
+    venuePlaceId: v.optional(v.string()),
+    updatedAt: v.number(),
+  })
+    .index("by_order", ["orderId"])
+    .index("by_wedding", ["partnershipId", "weddingId"]),
 
   /* A booking a partner made for a guest in the portal (portalBooking.ts):
      who made it, and the token of the guest's payment link

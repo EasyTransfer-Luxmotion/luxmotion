@@ -259,6 +259,7 @@ export async function initOrder(
     returnDate?: string
     /** Slug da parceria no URL (ex: "vila-gale"). Omitir = site principal "Easy Transfer". */
     partnershipSlug?: string
+    weddingToken?: string
     /** Booked on the partner's own checkout page (the partner price applies). */
     partnerCheckout?: boolean
     /** De onde veio a visita. Separado do parceiro — ver `lib/ad-source.ts`. */
@@ -270,6 +271,7 @@ export async function initOrder(
   const passengers = payload.passengers ?? (payload.adults ?? 0) + (payload.children ?? 0)
   const result = await convex.mutation(api.orders.init, {
     partnershipSlug: payload.partnershipSlug,
+    weddingToken: payload.weddingToken,
     partnerCheckout: payload.partnerCheckout,
     adSource: payload.adSource,
     opprefId: payload.opprefId,
@@ -504,6 +506,7 @@ export async function registContactInformation(
     passengerEmail?: string
     passengerWhatsapp?: string
     passengerRelationship?: string
+    weddingGroup?: {token:string;names:string[]}
   }
 ): Promise<{ order: any }> {
   let convexOrderId: Id<"orders"> | string = orderId as any
@@ -516,19 +519,6 @@ export async function registContactInformation(
     convexOrderId = order._id
   }
 
-  console.log("[Orders] registContactInformation - Calling with:", {
-    orderId: convexOrderId,
-    name: payload.name,
-    email: payload.email,
-    phoneNumber: payload.phoneNumber,
-    nif: payload.nif,
-    bookedForAnotherPerson: payload.bookedForAnotherPerson,
-    passengerName: payload.passengerName,
-    passengerEmail: payload.passengerEmail,
-    passengerWhatsapp: payload.passengerWhatsapp,
-    passengerRelationship: payload.passengerRelationship,
-  });
-
   const result = await convex.mutation(api.orders.registContactInformation, {
     orderId: convexOrderId as Id<"orders">,
     name: payload.name,
@@ -540,12 +530,8 @@ export async function registContactInformation(
     passengerEmail: payload.passengerEmail ?? undefined,
     passengerWhatsapp: payload.passengerWhatsapp ?? undefined,
     passengerRelationship: payload.passengerRelationship ?? undefined,
+    weddingGroup: payload.weddingGroup,
   })
-
-  console.log("[Orders] registContactInformation - Result:", {
-    orderId: result.order?._id,
-    customerPhone: (result.order as any)?.customerPhone,
-  });
 
   return {
     order: {

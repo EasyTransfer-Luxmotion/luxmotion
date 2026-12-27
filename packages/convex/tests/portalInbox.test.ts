@@ -15,6 +15,8 @@ const DOMAIN = "respostas.example.com";
 let t: ReturnType<typeof makeTest>;
 let a: P;
 beforeEach(async () => {
+  // The legacy portal fixtures model organisations onboarded before signing.
+  vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
   vi.useFakeTimers({ now: Date.parse("2026-12-27T10:00:00Z") });
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   vi.stubEnv("PARTNERS_BASE_URL", "https://dev.partners.example.test");

@@ -2,7 +2,7 @@ import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
-import { INVITE_DAYS, newInviteToken, normaliseEmail } from "./partnerAccess";
+import { agreementOf, signingRequired, INVITE_DAYS, newInviteToken, normaliseEmail } from "./partnerAccess";
 import { recordPartnerEvent } from "./partnerChanges";
 import { inPortfolio } from "./contactos";
 import { paraDia } from "./orderLabels";
@@ -51,6 +51,15 @@ export async function createInvite(
   if (mine?.tokenIdentifier && mine.status === "active") throw new ConvexError(`${email} já entra no portal.`);
 
   const now = Date.now();
+  // Roll out to new organisations only. Disabling the flag later must
+  // never lift an existing gate or lock an established team out.
+  if (signingRequired() && !(await agreementOf(ctx, org))) {
+    const current = await ctx.db.query("partnerUsers").withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id)).first();
+    if (!current) {
+      if (a.role !== "owner") throw new ConvexError("Convide primeiro o titular para assinar o contrato.");
+      await ctx.db.insert("partnerAgreements", { organizacaoId: org._id, status: "waiting", version: 0, updatedAt: now });
+    }
+  }
   const token = newInviteToken();
   const invite = { inviteToken: token, inviteExpiresAt: now + INVITE_DAYS * 86_400_000, invitedAt: now, invitedBy: by };
   let id: Id<"partnerUsers">;
@@ -69,7 +78,9 @@ export async function createInvite(
   const link = inviteLink(token);
   const canEmail = Boolean(link && process.env.RESEND_API_KEY);
   if (canEmail) {
+    const agreement = await agreementOf(ctx, org);
     await ctx.scheduler.runAfter(0, internal.portalEmails.sendInvite, {
+      signing: agreement && agreement.status !== "signed" ? a.role : undefined,
       email,
       name,
       partner: org.nome,

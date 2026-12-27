@@ -48,6 +48,16 @@ const STATIC_FILE = new RegExp(
 export default function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
 
+  if (/^\/(convite-casamento|painel-noivos|wedding-preview)\/?$/.test(pathname)) {
+    // This checkout uses the same cookie-based locale as the payment routes.
+    if (!req.cookies.has("NEXT_LOCALE")) req.cookies.set("NEXT_LOCALE", "pt");
+    const result = NextResponse.next({ request: { headers: req.headers } });
+    if (!pathname.startsWith("/convite-casamento")) result.headers.set("Cache-Control", "private, no-store");
+    result.headers.set("Referrer-Policy", "no-referrer");
+    result.headers.set("X-Robots-Tag", "noindex, nofollow");
+    return result;
+  }
+
   if (ADMIN.test(pathname)) {
     if (!DASHBOARD_URL) return new NextResponse(null, { status: 404 });
     const destino = pathname.replace(ADMIN, '') || '/';

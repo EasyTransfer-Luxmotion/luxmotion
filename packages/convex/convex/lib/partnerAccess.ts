@@ -16,7 +16,9 @@ import { inPortfolio } from "./contactos";
  *      — the first time — an invitation still valid for that email, which
  *      portal.claimInvite then binds to this account for good;
  *   3. the row active, its organisation in the portfolio and not suspended
- *      or terminated.
+ *      or terminated;
+ *   4. where an onboarding agreement exists, its envelope confirmed by
+ *      DocuSign. Until then only the onboarding screen is available.
  * No portal function takes a partner id from the browser: the partner is
  * always the session's.
  */
@@ -31,6 +33,7 @@ export type PartnerAccessState =
   | "unclaimed"
   | "blocked"
   | "suspended"
+  | "agreement"
   | "ok";
 
 export type PartnerAccess = {
@@ -45,7 +48,17 @@ export type PartnerAccess = {
    «Terminada» may not: the team decides that in Parcerias. */
 const OPEN = new Set(["ativacao", "ativa", "semAtividade"]);
 
+export const partnerOpen = (org: Doc<"organizacoes">) => inPortfolio("organizacoes", org) && OPEN.has(org.carteira?.estado ?? "");
+
 export const normaliseEmail = (e: string) => e.trim().toLowerCase();
+
+/* New agreements are mandatory by default. An explicit rollout opt-out
+   never affects an agreement already attached to the organisation. */
+export const signingRequired = () => process.env.PARTNER_SIGNING_REQUIRED?.trim() !== "false";
+
+export function agreementOf(ctx: Ctx, org: Doc<"organizacoes">) {
+  return ctx.db.query("partnerAgreements").withIndex("by_org", (q) => q.eq("organizacaoId", org._id)).unique();
+}
 
 export async function readPartnerAccess(ctx: Ctx): Promise<PartnerAccess> {
   const identity = await ctx.auth.getUserIdentity();
@@ -86,10 +99,13 @@ export async function readPartnerAccess(ctx: Ctx): Promise<PartnerAccess> {
   if (!org || !inPortfolio("organizacoes", org)) return out("noAccess", { user });
   if (!OPEN.has(org.carteira?.estado ?? "")) return out("suspended", { user, org });
   const page = org.carteira?.partnershipId ? await ctx.db.get(org.carteira.partnershipId) : null;
+  const agreement = await agreementOf(ctx, org);
+  if (agreement && agreement.status !== "signed") return out("agreement", { user, org, page });
   return out("ok", { user, org, page });
 }
 
 const MESSAGES: Record<Exclude<PartnerAccessState, "ok">, string> = {
+  agreement: "O titular tem de assinar o contrato de parceria antes de entrar.",
   signedOut: "É preciso iniciar sessão no portal de parceiros.",
   unverified: "Confirme o seu email antes de entrar no portal.",
   noAccess: "Esta conta não tem acesso ao portal de parceiros.",

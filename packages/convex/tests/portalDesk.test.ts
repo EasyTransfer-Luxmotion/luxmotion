@@ -4,6 +4,7 @@ import type { Id } from "../convex/_generated/dataModel";
 import { triggers } from "../convex/lib/triggers";
 import { paraDia } from "../convex/lib/orderLabels";
 import { plusDays } from "../convex/portalDesk";
+import { mergePeople, reconcile, emptyRoster } from "../convex/lib/guestList";
 import { makeTest } from "./convex";
 
 /*
@@ -17,6 +18,8 @@ const ident = (email: string) => ({ subject: email, issuer: "test", tokenIdentif
 
 let t: ReturnType<typeof makeTest>;
 beforeEach(() => {
+  // The legacy portal fixtures model organisations onboarded before signing.
+  vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   vi.stubEnv("PARTNERS_BASE_URL", "https://dev.partners.example.test");
   t = makeTest();
@@ -407,4 +410,315 @@ describe("the guest's page", () => {
     await write((db) => db.patch(back, { status: "cancelled" }));
     expect((await t.query(api.portalBooking.payInfo, { token }))!.state).toBe("cancelled");
   });
+});
+
+describe("wedding transfers", () => {
+  const event = (p: P, fullName: string, weddingDate?: string) => write(db => db.insert("weddingQuoteSubmissions", {
+    partnershipId: p.pageId, fullName, email: "private@example.test", phone: "999999999", weddingDate, guests: 60, createdAt: Date.now(),
+  }));
+  async function venue(name: string) {
+    const p = await partner(name);
+    await write(db => db.patch(p.pageId, {landingTemplate: "wedding-whitelabel"}));
+    return p;
+  }
+  test("same names, same day, two date formats and a separate unassigned list", async () => {
+    const p = await venue("Quinta");
+    const as = await signedIn(p);
+    const day = "2027-07-17";
+    const a = await event(p, "Eva e Pedro", "17/07/2027");
+    const b = await event(p, "Eva e Pedro", day);
+    const c = await event(p, "Outra data", "2027-07-18");
+    const one = await trip(p,day);
+    const two = await trip(p,day);
+    const three = await trip(p,day);
+    const outside = await trip(p,day);
+    const plan = async () => (await as.query(api.portalDesk.weddingPlan,{weddingId:a}))!;
+    const link = (id: string, weddingId: string|null, expected: string|null=null) => as.mutation(api.portalDesk.assignWedding,{id,weddingId,expected});
+    expect((await plan()).rows.every(r => !r.weddingId)).toBe(true);
+    await link(one,a);
+    await link(two,b);
+    await link(outside,c);
+    const data = await plan();
+    expect(data.events.map(e => e.id).sort()).toEqual([a,b].sort());
+    expect(data.rows.map(r => [r.id,r.weddingId])).toEqual(expect.arrayContaining([[one,a],[two,b],[three,null]]));
+    expect(data.rows).toHaveLength(3);
+    expect(JSON.stringify(data)).not.toContain("private@example.test");
+    expect((await as.query(api.portalDesk.weddingChoices,{day})).map(w => w.id).sort()).toEqual([a,b].sort());
+    const leads = await as.query(api.portal.leads,{page:0,pageSize:10});
+    expect(leads.rows.find(w => w.id===a)).toMatchObject({weddingId:a,date:day});
+    await expect(link(one,b)).rejects.toThrow("mudou");
+    await link(one,b,a);
+    expect((await as.query(api.portal.trip,{id:one}))?.wedding?.id).toBe(b);
+    expect((await as.query(api.portalDesk.board,{day,first:day}))?.rows.find(r=>r.id===one)?.wedding?.id).toBe(b);
+    await link(one,null,b);
+    expect((await plan()).rows.find(r=>r.id===one)?.weddingId).toBeNull();
+    await write(db => db.patch(two, {status:"cancelled"}));
+    expect((await plan()).rows.some(r=>r.id===two)).toBe(false);
+    await expect(link(two,a,b)).rejects.toThrow();
+  });
+  test("the account, event and booking all belong to the same venue", async () => {
+    const p = await venue("Laranjeiras"), q = await venue("Oliveiras"), h = await partner("Hotel");
+    const as = await signedIn(p), hotel = await signedIn(h);
+    const own = await event(p,"Leonor"), foreign = await event(q,"Marta",today);
+    const id = await trip(p,today), foreignTrip = await trip(q,today);
+    await expect(as.mutation(api.portalDesk.assignWedding,{id,weddingId:foreign,expected:null})).rejects.toThrow();
+    await expect(as.mutation(api.portalDesk.assignWedding,{id:foreignTrip,weddingId:own,expected:null})).rejects.toThrow();
+    await expect(hotel.query(api.portalDesk.weddingChoices,{})).rejects.toThrow();
+    expect(await as.query(api.portalDesk.weddingPlan,{weddingId:foreign})).toBeNull();
+    expect((await as.query(api.portalDesk.weddingChoices,{selected:foreign})).map(x=>x.id)).toEqual([own]);
+    await as.mutation(api.portalDesk.assignWedding,{id,weddingId:own,expected:null});
+    expect(await as.query(api.portalDesk.weddingPlan,{weddingId:own})).toMatchObject({day:null,rows:[{id,weddingId:own}]});
+    await write(db=>db.patch(own,{partnershipId:q.pageId}));
+    expect((await as.query(api.portal.trip,{id}))?.wedding).toBeNull();
+  });
+
+  test("a shared invite binds both legs to its own wedding, even with identical names and dates", async () => {
+    const p = await venue("Jardins"), other = await venue("Pinhais");
+    const as = await signedIn(p), foreign = await signedIn(other);
+    const a = await event(p, "Private name", "17/07/2027"), b = await event(p, "Private name", "2027-07-17");
+    const data = { title:"Ana e Rui", venue:{text:HOTEL.location,placeId:HOTEL.placeId,lat:HOTEL.lat,lng:HOTEL.lng} };
+    const create = (weddingId:string) => as.mutation(internal.weddingLinks.create,{weddingId,...data});
+    const left = await create(a), right = await create(b);
+    expect(await create(a)).toBe(left);
+    expect(left).not.toBe(right);
+    const view = (token:string) => t.query(api.weddingLinks.invitation,{token});
+    expect(await view(left)).toEqual({...data,day:"2027-07-17",slug:"jardins"});
+    expect(await view("xyz")).toBeNull();
+    await expect(foreign.query(api.weddingLinks.mine,{weddingId:a})).rejects.toThrow();
+    await expect(foreign.mutation(api.weddingLinks.revoke,{weddingId:a,token:left})).rejects.toThrow();
+    await expect(as.mutation(api.weddingLinks.revoke,{weddingId:b,token:left})).rejects.toThrow();
+    const book = (weddingToken:string,partnershipSlug?:string) => t.mutation(api.orders.init,{
+      departure:AIRPORT,arrival:HOTEL,passengers:2,departureDate:"2027-07-17 15:00",
+      isRoundTrip:true,returnDate:"2027-07-18 00:45",weddingToken,partnershipSlug
+    });
+    await expect(book(left,"pinhais")).rejects.toThrow("Convite");
+    const plan = async () => (await as.query(api.portalDesk.weddingPlan,{weddingId:a}))!.rows;
+    const one = (await book(right)).order, two = (await book(left,"jardins")).order;
+    expect(one).toMatchObject({partnershipId:p.pageId,precoDeParceiro:true});
+    expect(await plan()).toHaveLength(0);
+    for(const order of [one,two]) {
+      await write(async db => {
+        for(const id of [order._id!,order.relatedOrderId!]) await db.patch(id,{status:"paid",paymentStatus:"completed"});
+      });
+    }
+    await as.mutation(api.weddingLinks.revoke,{weddingId:b,token:right});
+    expect(await view(right)).toBeNull();
+    await expect(book(right)).rejects.toThrow("Convite");
+    expect(await create(b)).not.toBe(right);
+    const rows = await plan();
+    expect(rows.filter(r=>r.weddingId===b).map(r=>r.id).sort()).toEqual([one._id,one.relatedOrderId].sort());
+    expect(rows.filter(r=>r.weddingId===a).map(r=>r.id).sort()).toEqual([two._id,two.relatedOrderId].sort());
+    await write(db=>db.patch(p.pageId,{status:"inactive"}));
+    expect(await view(left)).toBeNull();
+    await write(db=>db.patch(p.pageId,{status:"active"}));
+    await write(db=>db.patch(a,{partnershipId:other.pageId}));
+    expect(await view(left)).toBeNull();
+    await expect(book(left)).rejects.toThrow("Convite");
+  });
+
+  test("issue checks ownership before visiting Places, then checkout adds the return separately", async () => {
+    const p = await venue("Sul"), as = await signedIn(p);
+    const w = await event(p,"Contacto privado","17/07/2027");
+    const q = await venue("Norte"), foreign = await signedIn(q);
+    vi.stubEnv("GOOGLE_MAPS_API_KEY","test");
+    const places = vi.fn(async () => new Response(JSON.stringify({
+      displayName:{text:"Quinta"}, formattedAddress:"Faro",location:{latitude:37,longitude:-8}
+    }),{status:200}));
+    vi.stubGlobal("fetch",places);
+    const input={weddingId:w,title:"Eva e Luís",placeId:"place-hotel",session:"lookup"};
+    await expect(foreign.action(api.weddingLinks.issue,input)).rejects.toThrow();
+    expect(places).not.toHaveBeenCalled();
+    const token=await as.action(api.weddingLinks.issue,input);
+    expect(await as.action(api.weddingLinks.issue,input)).toBe(token);
+    expect(places).toHaveBeenCalledTimes(1);
+    expect(await as.query(api.weddingLinks.mine,{weddingId:w})).toMatchObject({link:{token,venue:"Quinta, Faro"}});
+    const {order}=await t.mutation(api.orders.init,{departure:AIRPORT,arrival:HOTEL,passengers:3,departureDate:"2027-07-17 16:00",isRoundTrip:false,weddingToken:token});
+    await t.mutation(api.orders.createReturnOrder,{outboundOrderId:order._id!,departure:HOTEL,arrival:AIRPORT,passengers:3,departureDate:"2027-07-18 00:45"});
+    const back=await t.run(async ctx=>(await ctx.db.get(order._id!))!.relatedOrderId!);
+    await write(async db => {
+      for(const id of [order._id!,back]) await db.patch(id,{status:"paid",paymentStatus:"completed"});
+    });
+    const plan=await as.query(api.portalDesk.weddingPlan,{weddingId:w});
+    expect(plan?.rows.map(r=>[r.weddingId,r.viaGuestLink])).toEqual([[w,true],[w,true]]);
+    expect(JSON.stringify(plan)).not.toContain(token);
+  });
+
+  const coupleRows = async (token:string,numItems=50,cursor:string|null=null) =>
+    t.query(api.weddingLinks.coupleBookings,{token,paginationOpts:{numItems,cursor}});
+  const pubLink = (as:Awaited<ReturnType<typeof signedIn>>,weddingId:string) => as.mutation(internal.weddingLinks.create,{
+    weddingId,title:"Ana e Rui",venue:{placeId:HOTEL.placeId,text:HOTEL.location,lat:HOTEL.lat,lng:HOTEL.lng}
+  });
+  test("couple and invitation credentials are separate, scoped and independently revocable", async()=>{
+    const p=await venue("Jardins"),as=await signedIn(p),q=await venue("Outra"),other=await signedIn(q);
+    const a=await event(p,"Ana e Rui",today),b=await event(p,"Ana e Rui",today);
+    const issue=(weddingId:string)=>as.mutation(api.weddingLinks.issueCouple,{weddingId});
+    await expect(other.mutation(api.weddingLinks.issueCouple,{weddingId:a})).rejects.toThrow();
+    const guest=await pubLink(as,a),token=await issue(a),second=await issue(b);
+    expect(token).not.toBe(guest);
+    expect(await issue(a)).toBe(token);
+    expect((await as.query(api.weddingLinks.mine,{weddingId:a})).coupleToken).toBe(token);
+    expect(await t.query(api.weddingLinks.invitation,{token})).toBeNull();
+    expect(JSON.stringify(await t.query(api.weddingLinks.invitation,{token:guest}))).not.toContain(token);
+    expect(await t.query(api.weddingLinks.couple,{token:guest})).toBeNull();
+    const overview=()=>t.query(api.weddingLinks.couple,{token});
+    expect(await overview()).toEqual({day:today,guestToken:guest,title:"Ana e Rui",venue:HOTEL.location});
+    const id=await trip(p,today,{passengerName:"Eva Lopes"});
+    await as.mutation(api.portalDesk.assignWedding,{id,weddingId:a,expected:null});
+    expect((await coupleRows(token)).page[0]?.guest).toBe("Eva Lopes");
+    expect((await coupleRows(second)).page).toEqual([]);
+    expect((await coupleRows(guest)).page).toEqual([]);
+    await expect(as.mutation(api.weddingLinks.revokeCouple,{weddingId:b,token})).rejects.toThrow();
+    await expect(other.mutation(api.weddingLinks.revokeCouple,{weddingId:a,token})).rejects.toThrow();
+    await as.mutation(api.weddingLinks.revoke,{weddingId:a,token:guest});
+    expect((await overview())?.guestToken).toBeNull();
+    expect((await coupleRows(token)).page).toHaveLength(1);
+    const replacement=await pubLink(as,a);
+    await as.mutation(api.weddingLinks.revokeCouple,{weddingId:a,token});
+    expect(await overview()).toBeNull();
+    expect((await coupleRows(token)).page).toEqual([]);
+    expect(await t.query(api.weddingLinks.invitation,{token:replacement})).not.toBeNull();
+    const fresh=await issue(a);
+    expect(fresh).not.toBe(token);
+    expect((await coupleRows(fresh)).page).toHaveLength(1);
+    await write(db=>db.patch(p.pageId,{status:"inactive"}));
+    expect((await coupleRows(fresh)).page).toEqual([]);
+    await write(db=>db.patch(p.pageId,{status:"active"}));
+    await as.mutation(api.portalDesk.assignWedding,{id,weddingId:b,expected:a});
+    expect((await coupleRows(fresh)).page).toEqual([]);
+    expect((await coupleRows(second)).page).toHaveLength(1);
+    await write(db=>db.patch(b,{partnershipId:q.pageId}));
+    expect((await coupleRows(second)).page).toEqual([]);
+  });
+
+  test("private list pairs cross-midnight legs by booking, hides drafts, contacts, addresses, prices and cancelled legs",async()=>{
+    const p=await venue("Faro"),as=await signedIn(p);
+    const day="2027-07-17";
+    const weddingId=await event(p,"Ana",day);
+    const token=await as.mutation(api.weddingLinks.issueCouple,{weddingId});
+    const weddingToken=await pubLink(as,weddingId);
+    const book=async(reversed:boolean,round=false)=>{
+      const {order}=await t.mutation(api.orders.init,{weddingToken,passengers:3,departure:reversed?HOTEL:AIRPORT,arrival:reversed?AIRPORT:HOTEL,
+        departureDate:reversed?"2027-07-18 01:00":"2027-07-17 14:30:00",isRoundTrip:round,returnDate:round?"2027-07-18 00:45":undefined});
+      return order;
+    };
+    const pair=await book(false,true),solo=await book(true);
+    await book(false);
+    expect((await coupleRows(token)).page).toEqual([]);
+    await write(async db=>{
+      for(const id of [pair._id!,pair.relatedOrderId!,solo._id!])await db.patch(id,{status:"confirmed",passengerName:"Inês Cruz",customerName:"Privado",customerPhone:"910123456",customerEmail:"private@example.test",totalAmount:123});
+    });
+    const first=await coupleRows(token,1);
+    expect(first.page).toEqual([{booking:expect.any(String),companions:[],guest:"Inês Cruz",passengers:3,outbound:day+"T14:30",back:"2027-07-18T00:45",unspecified:null}]);
+    expect((await coupleRows(token,1,first.continueCursor)).page).toEqual([{booking:expect.any(String),companions:[],guest:"Inês Cruz",passengers:3,outbound:null,back:"2027-07-18T01:00",unspecified:null}]);
+    await as.mutation(api.weddingLinks.revoke,{weddingId,token:weddingToken});
+    await write(db=>db.patch(pair._id!,{status:"cancelled"}));
+    expect((await coupleRows(token)).page.map(r=>[r.outbound,r.back])).toEqual([[null,"2027-07-18T00:45"],[null,"2027-07-18T01:00"]]);
+    await write(db=>db.patch(pair.relatedOrderId!,{status:"cancelled"}));
+    expect((await coupleRows(token)).page).toHaveLength(1);
+    await write(db=>db.patch(solo._id!,{status:"cancelled"}));
+    expect((await coupleRows(token)).page).toHaveLength(0);
+  });
+
+  test("a private guest list identifies group members without publishing it, guessing or leaking across weddings",async()=>{
+    const p=await venue("Loureiro"),as=await signedIn(p)
+    const w=await event(p,"João e Rita",today),w2=await event(p,"João e Rita",today)
+    const public1=await pubLink(as,w),public2=await pubLink(as,w2)
+    const issue=(weddingId:string)=>as.mutation(api.weddingLinks.issueCouple,{weddingId})
+    const t1=await issue(w), t2=await issue(w2)
+    const roster=(token:string)=>t.query(api.weddingLinks.roster,{token})
+    const people=[{name:"Ana Reis",group:"Família"},{name:"Luís Reis",group:"Família"},{name:"Eva Cruz",group:"Sul"},{name:"Eva Cruz",group:"Norte"},{name:"Catarina Lemos",group:""}]
+    const add=(token:string,revision:number,data=people,replace=false)=>t.mutation(api.weddingLinks.importGuests,{token,revision,people:data,replace})
+    expect(await roster(public1)).toBeNull()
+    await expect(add(public1,0)).rejects.toThrow()
+    expect(await add(t1,0,[...people,people[0]!])).toBe(5)
+    expect(await roster(t2)).toEqual(emptyRoster)
+    await expect(add(t1,0)).rejects.toThrow()
+    await expect(add(t1,1,[{name:"maria@example.test",group:""}])).rejects.toThrow()
+    const {order}=await t.mutation(api.orders.init,{weddingToken:public1,departure:AIRPORT,arrival:HOTEL,passengers:4,departureDate:today+" 15:00"})
+    const save=(token:string,names:string[])=>t.mutation(api.orders.registContactInformation,{orderId:order._id!,name:"Ana Reis",phoneNumber:"000",email:"a@example.test",weddingGroup:{token,names}})
+    await expect(save(public2,["X"])).rejects.toThrow()
+    await expect(save(public1,["X","Y","Z","W"])).rejects.toThrow()
+    const names=["luis  REIS","Eva Cruz",""]
+    const saved=await save(public1,names)
+    expect(JSON.stringify(saved)).not.toContain("Eva Cruz")
+    expect(JSON.stringify(await t.query(api.weddingLinks.invitation,{token:public1}))).not.toContain("Ana Reis")
+    expect((await coupleRows(t1)).page).toHaveLength(0)
+    await write(db=>db.patch(order._id!,{status:"paid",paymentStatus:"completed"}))
+    await expect(save(public1,[])).rejects.toThrow()
+    const rows=(await coupleRows(t1)).page
+    const state=async()=>reconcile((await roster(t1))!,(await coupleRows(t1)).page)
+    expect(await state()).toMatchObject({confirmed:2,review:2,unmatched:1})
+    expect((await state()).pending).toHaveLength(2)
+    const choose=(token:string,revision:number,selection:(number|null)[])=>t.mutation(api.weddingLinks.seatGuests,{token,revision,booking:rows[0]!.booking,selection})
+    await add(t2,0)
+    await expect(choose(t2,1,[null,null,3,4])).rejects.toThrow()
+    await expect(choose(t1,1,[null,null,4,4])).rejects.toThrow()
+    await expect(choose(t1,1,[null,null,3])).rejects.toThrow()
+    await expect(choose(t1,1,[null,null,3,50])).rejects.toThrow()
+    await choose(t1,1,[null,null,3,4])
+    expect(await state()).toMatchObject({confirmed:4,unmatched:1,review:0})
+    expect((await state()).people[2]?.places).toHaveLength(0)
+    await expect(choose(t1,1,[null,null,3,4])).rejects.toThrow()
+    await add(t1,2,[...people,{name:"Nuno Lemos",group:""}])
+    expect((await state()).confirmed).toBe(4)
+    await as.mutation(api.weddingLinks.revokeCouple,{token:t1,weddingId:w})
+    expect(await roster(t1)).toBeNull()
+    const fresh=await issue(w)
+    expect((await roster(fresh))?.people).toHaveLength(6)
+    await add(fresh,3,people,true)
+    expect((await roster(fresh))?.picks).toEqual([])
+    await as.mutation(api.portalDesk.assignWedding,{id:order._id!,weddingId:w2,expected:w})
+    expect((await coupleRows(t2)).page[0]?.companions).toEqual([])
+    expect((await coupleRows(fresh)).page).toEqual([])
+  })
+  test("split journeys count a person once and repeated claims in the same direction require review",()=>{
+   const p={name:"Luís Faro",group:"Sul"}
+   const people=mergePeople([],[p,{name:"Luís Faro",group:"sul"}]).people
+   expect(people).toHaveLength(1)
+   const roster={revision:1,people,picks:[]}
+   const row={booking:"one",guest:"Luis Faro",companions:[],passengers:2,outbound:"2027-07-17T16:30",back:null,unspecified:null}
+   const second={...row,booking:"two"}
+   const both=reconcile(roster,[row,{...second,outbound:null,back:"2027-07-18T02:00"}])
+   expect(both.confirmed).toBe(1)
+   expect(both.people[0]!.places).toHaveLength(2)
+   expect(reconcile(roster,[row,second])).toMatchObject({confirmed:0,review:1})
+   expect(reconcile({...roster,picks:[{booking:"one",selection:[0,null]}]},[row,second])).toMatchObject({confirmed:1})
+  })
+
+  test("back office manages the same roster before sharing, without impersonating the couple",async()=>{
+    const p=await venue("Laranjeiras"),as=await signedIn(p)
+    const a=await event(p,"Leonor e Tomás",today), b=await event(p,"Leonor e Tomás",today)
+    const admin=t.withIdentity(ident(ADMIN))
+    const args={weddingId:a,asAdmin:true}
+    const scope={token:"",adminWeddingId:a}
+    const people=[{name:"Ana Reis",group:"Família"}]
+    const add={...scope,revision:0,replace:false,people}
+    for(const client of [t,as]){
+      expect(await client.query(api.weddingLinks.adminInfo,{weddingId:a})).toBeNull()
+      await expect(client.mutation(api.weddingLinks.issueCouple,args)).rejects.toThrow()
+      await expect(client.query(api.weddingLinks.roster,scope)).rejects.toThrow()
+      await expect(client.mutation(api.weddingLinks.importGuests,add)).rejects.toThrow()
+    }
+    const info=()=>admin.query(api.weddingLinks.adminInfo,{weddingId:a})
+    expect(await info()).toMatchObject({canEdit:true,canLink:true,canBook:true,coupleToken:null,guestToken:null})
+    expect(await admin.mutation(api.weddingLinks.importGuests,add)).toBe(1)
+    const guestToken=await admin.mutation(internal.weddingLinks.create,{...args,title:"Leonor e Tomás",venue:{text:HOTEL.location,placeId:HOTEL.placeId,lat:HOTEL.lat,lng:HOTEL.lng}})
+    const token=await admin.mutation(api.weddingLinks.issueCouple,args)
+    expect(await info()).toMatchObject({guestToken,coupleToken:token})
+    expect(await t.query(api.weddingLinks.roster,{token})).toMatchObject({people,revision:1})
+    await expect(admin.query(api.weddingLinks.roster,{...scope,token})).rejects.toThrow()
+    expect(await admin.query(api.weddingLinks.roster,{...scope,adminWeddingId:b})).toEqual(emptyRoster)
+    const one=await trip(p,today,{passengers:1})
+    await as.mutation(api.portalDesk.assignWedding,{id:one,weddingId:a,expected:null})
+    const {page}=await admin.query(api.weddingLinks.coupleBookings,{...scope,paginationOpts:{cursor:null,numItems:10}})
+    const seat={...scope,revision:1,booking:page[0]!.booking,selection:[0]}
+    await expect(admin.mutation(api.weddingLinks.seatGuests,{...seat,adminWeddingId:b,revision:0})).rejects.toThrow()
+    await admin.mutation(api.weddingLinks.seatGuests,seat)
+    expect((await t.query(api.weddingLinks.roster,{token}))?.picks).toHaveLength(1)
+    await admin.mutation(api.weddingLinks.revokeCouple,{...args,token})
+    expect(await t.query(api.weddingLinks.roster,{token})).toBeNull()
+    expect(await info()).toMatchObject({guestToken,coupleToken:null})
+    await admin.mutation(api.weddingLinks.revoke,{...args,token:guestToken})
+    expect((await admin.query(api.weddingLinks.roster,scope))?.people).toEqual(people)
+  })
 });

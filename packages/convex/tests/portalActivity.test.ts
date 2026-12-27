@@ -15,6 +15,8 @@ let t: ReturnType<typeof makeTest>;
 let a: P;
 let b: P;
 beforeEach(async () => {
+  // The legacy portal fixtures model organisations onboarded before signing.
+  vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
   vi.stubEnv("ADMIN_EMAILS", ADMIN);
   vi.stubEnv("PARTNERS_BASE_URL", "https://dev.partners.example.test");
   vi.useFakeTimers({ now: Date.parse("2026-11-20T10:00:00Z"), toFake: ["Date", "setTimeout", "clearTimeout"] });

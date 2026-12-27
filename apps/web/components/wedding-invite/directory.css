@@ -1,0 +1,131 @@
+.cp .gl-nav,.cp .gl-nav>div,.cp .gl-import,.cp .gl-heading,.cp .gl-note,.gl-note button,.cp .gl-preview,.cp .gl-people li,.cp .gl-modal header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.cp .gl-nav{border-bottom:1px solid #ddd7cb;padding-bottom:12px;margin-bottom:18px}
+.cp .gl-nav>div{justify-content:flex-start;background:#ebe9e3;padding:4px;gap:3px;border-radius:12px}
+.cp .gl-nav button,.gl-note button{font-size:13px;font-weight:590;padding:10px 18px;border-radius:9px;color:#51606c}
+.cp .gl-nav button[aria-pressed=true]{color:#102437;background:white;box-shadow:0 1px 5px #12233716}
+.gl-nav button span{margin-left:7px;color:#7a5925}
+.cp .gl-nav .gl-import{color:#79531f;background:#fffdf9;border:1px solid #d8c49f;gap:8px;white-space:nowrap}
+.gl-import svg{width:18px}
+.cp .gl-nav .gl-import:hover,.gl-note button:hover{background:#f9edda}
+.cp .gl-list{margin-top:0}
+.cp .gl-heading{padding:24px var(--cp-pad) 21px}
+.gl-heading h2,.gl-empty h2,.gl-modal h2{font:600 36px/1.1 var(--gi-serif);letter-spacing:-.043em;margin:0}
+.gl-heading p,.gl-empty p{font-size:13px;color:var(--quiet);margin-top:5px}
+.gl-heading b{color:#285d4f;font-weight:630}
+.gl-progress{width:44%;font-size:11.5px;font-weight:510;color:#4f5c69;display:flex;justify-content:space-between;gap:9px;flex-wrap:wrap}
+.gl-progress>div{display:flex;flex:0 0 100%;height:8px;border-radius:6px;overflow:hidden;background:#e4e6e9}
+.gl-progress i{background:#3f7765}
+.gl-progress i+i{background:#c59b56}
+.gl-progress span:before,.gl-status>span:before{content:"";display:inline-block;width:7px;height:7px;background:#3f7765;border-radius:50%;margin-right:6px;vertical-align:1px}
+.gl-progress span:nth-child(3):before{background:#c59b56}
+.gl-progress span:last-child:before{background:#a4aeb9}
+.cp .gl-note{margin-inline:var(--cp-pad);padding:11px 16px;background:#fcf7ed;border:1px solid #eadbc1;border-radius:11px;color:#835d22;font-size:12px}
+.gl-note strong{font-weight:620;display:block;font-size:13px}
+.gl-note>div>span{display:block;color:#67583e;margin-top:1px}
+.gl-note button{color:inherit;white-space:nowrap;padding:6px 3px;font-size:12px;gap:6px}
+.gl-note button span{font-size:17px}
+.cp .gl-complete{background:#f1f7f3;border-color:#dbe9df;color:#386553}
+.cp .gl-list .cp-tools{padding-block:16px}
+.gl-list .cp-tools select{max-width:none}
+.cp .gl-list .cp-search{font-size:13px;height:39px}
+.gl-grid{display:grid;grid-template-columns:1.26fr 1fr 1.15fr .76fr .78fr;gap:12px;align-items:center;padding:11px var(--cp-pad);min-width:0}
+.gl-rows{padding:0;margin:0;list-style:none}
+.gl-rows li+li{border-top:1px solid #ecece9}
+.gl-name,.gl-owner{min-width:0;overflow-wrap:anywhere}
+.gl-name strong,.gl-owner button{font-weight:585;font-size:14px;display:block;text-align:left}
+.gl-name small,.gl-owner small{display:block;font-size:11.5px;color:var(--quiet);margin-top:2px}
+.gl-owner button{font-size:13px;color:#213b50}
+.gl-owner button span{font-size:15px;line-height:1;color:#97733b}
+.gl-owner button:hover{text-decoration:underline;text-underline-offset:3px}
+.gl-status>span{font-size:11.5px;font-weight:560;border-radius:20px;display:inline-flex;align-items:center;padding:5px 10px;color:#245d4b;background:#e9f4ed;white-space:nowrap}
+.gl-status>span[data-state=no]{background:#f0f2f5;color:#535f71}
+.gl-status>span[data-state=review]{background:#fcf0dc;color:#88601f}
+.gl-status>span:before{background:currentColor;width:5px;height:5px}
+.gl-grid time{font-weight:590;font-size:15px;letter-spacing:-.018em;font-variant-numeric:tabular-nums}
+.gl-grid time small{font-weight:500;font-size:11px;letter-spacing:0;color:#606c79;margin-left:4px;white-space:nowrap}
+.gl-grid time small[data-late=true]{padding:3px 5px;border-radius:5px;color:#865a21;background:#fbefda}
+.gl-time i{display:none}
+.gl-undecided{grid-column:span 2;font-size:12px}
+.gl-dash{color:#86909c}
+.gl-empty{display:grid;justify-items:center;text-align:center;padding:65px 20px;background:white;border-radius:16px;border:1px solid var(--edge)}
+.gl-empty .cp-share{margin-top:18px}
+.cp .gl-modal{width:min(94%,536px);margin:auto;color:var(--gi-navy);background:white;max-height:92dvh;border:none;border-radius:18px;box-shadow:0 18px 60px #10203031;padding:0;overscroll-behavior:contain}
+.gl-modal::backdrop{background:#09182b82;backdrop-filter:blur(4px)}
+.gl-modal header{background:#0b0f15;color:#e5cea6;padding:11px 25px;font-weight:520;font-size:11px;letter-spacing:.085em;text-transform:uppercase;position:sticky;top:0;z-index:2}
+.gl-modal header button{font-size:24px;line-height:1.5;color:white;width:32px}
+.gl-body,.gl-seats{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.gl-body{padding:25px 28px;font-size:13px}
+.gl-body p{color:var(--quiet);font-size:13px;margin:0;line-height:1.6}
+.gl-body p[role=alert]{color:#a0392c}
+.gl-body label{display:grid;gap:6px;font-weight:560}
+.gl-body textarea,.gl-body select{border:1px solid #d6dbe2;border-radius:9px;width:100%;padding:11px;min-width:0;max-width:100%;background:white;color:#24374a;font-weight:460;font-size:14px}
+.gl-body small{font-size:11.5px;color:var(--quiet)}
+.gl-body a{font-weight:580;color:#835d22;text-align:center;text-decoration:underline;text-underline-offset:4px}
+.gl-body .gl-upload{position:relative;cursor:pointer;background:#fbf8f2;border:1px dashed #ba985f;justify-items:center;gap:6px;padding:22px;border-radius:12px;font-size:13px}
+.gl-upload svg{color:#ae8446}
+.gl-upload span{font-weight:440;color:#655638;font-size:12px}
+.gl-upload input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.gl-upload:focus-within{outline:2px solid #a87d45}
+.gl-preview,.gl-body .gl-alert{background:#f8f6f1;padding:13px;border-radius:10px;color:#655538;font-size:12px;flex-wrap:wrap}
+.gl-preview b{font-weight:610;color:#275d4b}
+.gl-body .gl-alert{background:#fcf3df}
+.gl-seats,.gl-people{max-height:37dvh;overflow-y:auto;padding-right:6px;margin:0}
+.gl-seats label{min-width:0;display:block}
+.gl-seats label span{display:block;margin-bottom:5px;overflow-wrap:anywhere}
+.gl-people li{padding-block:8px;overflow-wrap:anywhere}
+.gl-people li+li{border-top:1px solid #ecece7}
+.gl-people li strong{font-weight:580}
+.gl-people li span{color:#536172;text-align:right}
+@media(max-width:980px){
+ .cp .gl-progress{width:49%;font-size:10px}
+ .gl-grid{gap:9px;grid-template-columns:1.15fr 1fr 1fr .8fr .8fr}
+ .gl-grid time small{display:block;width:fit-content;margin-left:0}
+ .gl-status>span{font-size:11px;padding:5px 8px}
+ .cp .gl-list .cp-search{width:235px}
+}
+@media(max-width:760px){
+ .cp .gl-nav{gap:7px;margin-bottom:12px}
+ .cp .gl-nav button{font-size:11px;padding:9px 7px}
+ .cp .gl-nav .gl-import{padding:11px 7px;gap:5px}
+ .gl-import svg{width:15px}
+ .gl-nav button span{margin-left:2px}
+ .cp .gl-heading{display:block;padding-block:17px}
+ .gl-heading h2,.gl-empty h2,.gl-modal h2{font-size:30px}
+ .gl-heading p{font-size:12px}
+ .cp .gl-progress{width:100%;margin-top:16px;font-size:10.5px;gap:8px 3px}
+ .gl-progress span:before{margin-right:4px;width:6px;height:6px}
+ .cp .gl-note{padding:11px 12px;align-items:start;gap:5px 8px;flex-wrap:wrap;font-size:11px}
+ .gl-note strong{font-size:12px}
+ .gl-note button{padding:0;font-size:11.5px}
+ .cp .gl-list .cp-search{width:100%;order:-1}
+ .gl-list .cp-tools>div{gap:4px}
+ .cp .gl-list .cp-tools{padding-block:13px;gap:11px}
+ .gl-list .cp-tools button{font-size:10.5px;padding-inline:4px}
+ .gl-grid.cp-labels{display:none}
+ .gl-rows{border-top:1px solid var(--edge)}
+ .gl-grid{grid-template-columns:1fr 1fr;gap:8px 10px;padding-block:14px}
+ .gl-status{justify-self:end}
+ .gl-owner{grid-column:1/3;display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap}
+ .gl-owner button:before{content:"Reserva de ";font-weight:430;color:#606b76}
+ .gl-owner button{font-size:12px}
+ .gl-owner:has(.gl-dash),.gl-time:has(.gl-dash){display:none}
+ .gl-time i{display:block;font-style:normal;font-size:11px;color:var(--quiet)}
+ .gl-grid time small{display:inline;margin-left:3px}
+ .gl-body{padding:18px}
+ .gl-modal header{padding:8px 16px}
+ .gl-body textarea,.gl-body select{font-size:16px}
+}
+@media(max-width:374px){
+ .gl-nav button span{display:none}
+ .cp .gl-nav button{font-size:10.5px}
+ .cp .gl-progress{font-size:9.5px}
+ .gl-list .cp-tools button{font-size:10px;padding-inline:3px}
+ .gl-name strong{font-size:13px}
+}
+.gl-seats label[data-review=true]>span {color:#855b23}
+.gl-seats label[data-review=true] select {background:#fffaf0;border-color:#c5a366}
+@media(min-width:761px){
+ .cp .gl-modal:has(.gl-seats){width:min(94%,736px)}
+ .gl-seats{grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 20px;max-height:42dvh;padding-right:2px}
+ .gl-seats select{font-size:13px}
+}
