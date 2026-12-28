@@ -1,6 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import createIntlMiddleware from 'next-intl/middleware';
 import { routing } from './i18n/routing';
+import { ConvexHttpClient } from 'convex/browser';
+import { api } from '@workspace/convex/api';
+import { partnerPath, publicSiteHost } from './lib/partner-domain';
 
 /* O admin saiu do site: vive no dashboard, num repositório e num serviço
    próprios. Um /admin antigo (favoritos, links em emails velhos) segue para lá,
@@ -45,8 +48,38 @@ const STATIC_FILE = new RegExp(
   "i",
 );
 
-export default function middleware(req: NextRequest) {
+async function partnerResponse(req: NextRequest, host: string) {
+  const denied = (status: number) => new NextResponse(null, { status, headers: {
+    "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow",
+  } });
+  if (!/^[a-z0-9.-]{1,230}$/.test(host)) return denied(404);
+  try {
+    const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!.replace(/\/+$/, ""));
+    const route = await client.query(api.portal.domainRoute, { host });
+    if (!route) return denied(404);
+    const preferred = req.cookies.get("NEXT_LOCALE")?.value || req.headers.get("accept-language")?.slice(0, 2).toLowerCase() || "pt";
+    const target = partnerPath(req.nextUrl.pathname, route, preferred, routing.locales);
+    if (!target) return denied(404);
+    const headers = new Headers(req.headers);
+    headers.set("X-NEXT-INTL-LOCALE", target.locale);
+    const url = req.nextUrl.clone();
+    url.pathname = target.path;
+    const response = NextResponse.rewrite(url, { request: { headers } });
+    response.headers.set("Cache-Control", "private, no-store");
+    if (req.cookies.get("NEXT_LOCALE")?.value !== target.locale) {
+      response.cookies.set("NEXT_LOCALE", target.locale, { path: "/", sameSite: "lax" });
+    }
+    return marcar(response);
+  } catch {
+    // A provider outage must never expose the default site or another tenant.
+    return denied(503);
+  }
+}
+
+export default async function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
+  const host = (req.headers.get("host") || req.nextUrl.host).replace(/:\d+$/, "").toLowerCase().replace(/\.$/, "");
+  if (!publicSiteHost(host) && !STATIC_FILE.test(pathname)) return partnerResponse(req, host);
 
   if (/^\/(convite-casamento|painel-noivos|wedding-preview)\/?$/.test(pathname)) {
     // This checkout uses the same cookie-based locale as the payment routes.

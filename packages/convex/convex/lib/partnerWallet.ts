@@ -1,4 +1,4 @@
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { facts } from "./orderFacts";
 import { paraDia } from "./orderLabels";
@@ -18,14 +18,19 @@ const cents = (n: number) => Math.round(n * 100) / 100;
    first invitation to the portal. */
 export const commissionFromOf = (org: Doc<"organizacoes">) => org.carteira?.commissionFrom ?? "9999-12-31";
 
+// Include even the earliest payments in the opening balance. The indexed
+// organisation history is shared by the statement and the wallet.
+export function payoutsOf(ctx: QueryCtx, orgId: Id<"organizacoes">) {
+  return ctx.db.query("partnerPayouts")
+    .withIndex("by_organizacao", q => q.eq("organizacaoId", orgId))
+    .order("desc")
+    .collect();
+}
+
 export async function walletOf(ctx: QueryCtx, org: Doc<"organizacoes">, page: Doc<"partnerships"> | null) {
   const today = paraDia(Date.now());
   const from = commissionFromOf(org);
-  const payouts = await ctx.db
-    .query("partnerPayouts")
-    .withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id))
-    .order("desc")
-    .take(500);
+  const payouts = await payoutsOf(ctx, org._id);
   const requested = cents(payouts.filter((x) => x.status === "requested").reduce((s, x) => s + x.amount, 0));
   const paid = cents(payouts.filter((x) => x.status === "paid").reduce((s, x) => s + x.amount, 0));
   if (!page) return { earning: 0, earned: 0, available: 0, requested, paid, before: 0, from, today, payouts };

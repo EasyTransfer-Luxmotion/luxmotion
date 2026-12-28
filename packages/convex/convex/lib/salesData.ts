@@ -141,6 +141,7 @@ type Amounts = { trips: number; revenue: number; commission: number; unknown: nu
 type TeamRow = { id: string; name: string } & Amounts & Counts;
 type PaymentPage = {
   sum: Amounts;
+  daily: (Amounts & { day: string })[];
   channels: (Amounts & { source: PartnerSource })[];
   team: (Amounts & { id: string; name: string })[] | null;
 };
@@ -191,6 +192,7 @@ export function offerSummary(offers: OfferRow[], owner: boolean) {
 
 export function monthlyFigures(payments: PaymentPage[], shares: ReturnType<typeof offerSummary>[]) {
   const total = { ...emptyAmounts(), ...emptyCounts() };
+  const days = new Map<string, Amounts>();
   const sources = new Map<PartnerSource, Amounts>();
   const channels = new Map<OfferRow["channel"], Counts>();
   const losses = new Map<NonNullable<OfferRow["loss"]>, number>();
@@ -203,6 +205,11 @@ export function monthlyFigures(payments: PaymentPage[], shares: ReturnType<typeo
   };
   for (const batch of payments) {
     addAmounts(total, batch.sum);
+    for (const item of batch.daily) {
+      const row = days.get(item.day) ?? emptyAmounts();
+      addAmounts(row, item);
+      days.set(item.day, row);
+    }
     for (const item of batch.channels) {
       const row = sources.get(item.source) ?? emptyAmounts();
       addAmounts(row, item);
@@ -222,6 +229,7 @@ export function monthlyFigures(payments: PaymentPage[], shares: ReturnType<typeo
   }
   return {
     total,
+    daily: Array.from(days, ([day, values]) => ({ day, ...values })).sort((a, b) => a.day.localeCompare(b.day)),
     sources: Array.from(sources, ([source, row]) => ({ source, ...row })).sort((a, b) => b.revenue - a.revenue),
     channels: Array.from(channels, ([channel, row]) => ({ channel, ...row })).sort((a, b) => b.shared - a.shared),
     losses: Array.from(losses, ([loss, count]) => ({ loss, count })).sort((a, b) => b.count - a.count),

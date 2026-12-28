@@ -110,6 +110,35 @@ describe("the quarter's statement", () => {
   const paid = (p: P, amount: number, day: string) =>
     writer(t)((db) => db.insert("partnerPayouts", { organizacaoId: p.orgId, partnershipId: p.pageId, amount, status: "paid", periodUntil: day, requestedAt: Date.parse(`${day}T10:00:00Z`), requestedBy: "x", invoiceMode: "ownInvoice", iban: "", holder: "x", paidAt: Date.parse(`${day}T10:00:00Z`), reference: "TRF" } as never));
 
+  test("includes early payments in balances and the last page of long histories", async () => {
+    await paid(a, 20, "2026-10-12");
+    await writer(t)(async db => {
+      for (let i = 0; i < 500; i++) {
+        await db.insert("partnerPayouts", { organizacaoId: a.orgId, partnershipId: a.pageId, amount: 1, status: "paid", periodUntil: "2026-11-02", requestedAt: Date.parse("2026-11-02T10:00:00Z"), requestedBy: "x", invoiceMode: "ownInvoice", iban: "", holder: "x" });
+      }
+    });
+    const history = { page: 25, pageSize: 20 };
+    const wallet = await a.as.query(api.portal.wallet, { history });
+    expect(wallet).toMatchObject({ paid: 520, payouts: [{ amount: 20 }], historyPage: { total: 501 } });
+    const q = await a.as.query(api.portalActivity.quarter, { quarter: "2026-T4", history });
+    expect(q).toMatchObject({ paidTotal: 520, historyPage: { total: 501 } });
+    expect(q.paid).toHaveLength(1);
+  });
+
+  test("pages payout history without changing totals or mixing organisations", async () => {
+    await paid(a, 20, "2026-10-12");
+    await paid(a, 30, "2026-11-02");
+    await paid(b, 45, "2026-11-03");
+    const history = { page: 1, pageSize: 1 };
+    const wallet = await a.as.query(api.portal.wallet, { history });
+    expect(wallet).toMatchObject({ paid: 50, historyPage: { total: 2, pageCount: 2, page: 1 } });
+    expect(wallet.payouts.map(p => p.amount)).toEqual([20]);
+    const q = await a.as.query(api.portalActivity.quarter, { quarter: "2026-T4", history });
+    expect(q).toMatchObject({ paidTotal: 50, historyPage: { total: 2, page: 1 } });
+    expect(q.paid.map(p => p.amount)).toEqual([30]);
+    expect((await a.as.query(api.portalActivity.quarter, { quarter: "2026-T4" })).paid).toHaveLength(2);
+  });
+
   test("opening + earned − paid = closing, and it is the wallet's balance", async () => {
     for (const day of ["2026-08-01", "2026-09-30", "2026-10-01", "2026-10-20", "2026-11-19", "2026-11-20", "2026-12-24"]) await trip(t, a, day);
     await trip(t, b, "2026-10-20");

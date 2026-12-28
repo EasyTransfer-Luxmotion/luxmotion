@@ -63,7 +63,38 @@ export type MailFields = Infer<typeof vMailFields>;
 
 export const vMailSource = v.union(v.literal("booking"), v.literal("expedia"), v.literal("airbnb"), v.literal("other"));
 
+export const vDomainState = v.union(v.literal("ownership"), v.literal("dns"), v.literal("https"), v.literal("active"), v.literal("support"));
+export const vDomainRecord = v.object({ type: v.string(), name: v.string(), value: v.string(), valid: v.boolean() });
+
 export const partnerTables = {
+  partnerDomains: defineTable({
+    org: v.id("organizacoes"), page: v.id("partnerships"), host: v.string(), proof: v.string(),
+    claimed: v.boolean(), state: vDomainState, records: v.array(vDomainRecord),
+    railwayId: v.optional(v.string()), manual: v.optional(v.boolean()),
+    checkedAt: v.optional(v.number()), checkingAt: v.optional(v.number()), expiresAt: v.optional(v.number()),
+    retry: v.optional(v.boolean()),
+  }).index("by_partner", ["org", "page"]).index("by_host", ["host", "claimed"]),
+  // Private feedback from a partner's team. Passenger ratings stay in driverRatings.
+  portalDrivers: defineTable({
+    org: v.id("organizacoes"), page: v.id("partnerships"), key: v.string(), name: v.string(),
+    total: v.number(), reviewed: v.number(), stars: v.number(), last: v.string(),
+  }).index("by_partner", ["org", "page", "key"]),
+  portalDriverServices: defineTable({
+    profile: v.id("portalDrivers"), order: v.id("orders"), car: v.number(), when: v.string(), active: v.boolean(),
+    review: v.optional(v.object({
+      stars: v.number(), comment: v.string(), author: v.id("partnerUsers"), by: v.string(), at: v.number(), version: v.number(),
+    })),
+  }).index("by_order", ["order", "car"]).index("by_driver", ["profile", "active", "when"])
+    .index("by_rating", ["profile", "active", "review.stars", "when"]),
+  portalDriverIndex: defineTable({
+    org: v.id("organizacoes"), page: v.id("partnerships"), cursor: v.union(v.string(), v.null()),
+    group: v.union(v.literal("done"), v.literal("paid"), v.literal("ready")),
+  }).index("by_partner", ["org", "page"]),
+  portalArrivals: defineTable({
+    org: v.id("organizacoes"), page: v.id("partnerships"), order: v.id("orders"), car: v.number(),
+    when: v.string(), destination: v.string(), driver: v.string(), at: v.number(), by: v.string(), author: v.id("partnerUsers"),
+  }).index("by_service", ["org", "page", "order", "car"]),
+
   /* One row per page, day, source and service. Kept by the orders trigger
      (lib/partnerActivity.ts); a year of a busy page is a few thousand small
      rows, so a period is read without touching `orders`. */

@@ -312,6 +312,11 @@ describe("the team list", () => {
     await owner.mutation(api.portal.invite, { email: "eva@hotel-a.test", name: "Eva", role: "member" });
     const team = await owner.query(api.portal.team, {});
     expect(team.counts).toEqual({ all: 3, active: 1, invited: 2, blocked: 0 });
+    const colleagues = await owner.query(api.portal.team, { role: "member", page: 1, pageSize: 1 });
+    expect(colleagues).toMatchObject({ total: 2, page: 1, pageCount: 2 });
+    expect(colleagues.rows.map(u => u.role)).toEqual(["member"]);
+    expect(colleagues.users).toBeUndefined();
+    expect(colleagues.counts).toEqual({ all: 2, active: 0, invited: 2, blocked: 0 });
     const invited = await owner.query(api.portal.team, { status: "invited", search: "costa" });
     expect(invited.rows.map((u) => u.email)).toEqual(["rui@hotel-a.test"]);
     expect(invited.rows[0]!.link).toMatch(/\/convite\//);

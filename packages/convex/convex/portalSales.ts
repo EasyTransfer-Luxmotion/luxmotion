@@ -72,6 +72,7 @@ async function paymentPage(ctx: QueryCtx, hotel: Hotel, month: string, page: num
   const total = await facts.count(ctx, { namespace, bounds });
   const pages = Math.ceil(total / PAGE_SIZE);
   const channels = new Map<PartnerSource, Totals>();
+  const days = new Map<string, Totals>();
   const team = hotel.user.role === "owner" ? new Map<string, Totals & { name: string }>() : null;
   const sum = zero();
   if (page < pages) {
@@ -96,6 +97,10 @@ async function paymentPage(ctx: QueryCtx, hotel: Hotel, month: string, page: num
         if (Number.isFinite(sumValue)) row.commission = cents(row.commission + sumValue);
       };
       add(sum);
+      const day = trip.order.departureDate.slice(0, 10);
+      const daily = days.get(day) ?? zero();
+      add(daily);
+      days.set(day, daily);
       const channel = channels.get(part.source) ?? zero();
       add(channel);
       channels.set(part.source, channel);
@@ -108,6 +113,7 @@ async function paymentPage(ctx: QueryCtx, hotel: Hotel, month: string, page: num
   }
   return {
     pages, count: total, sum,
+    daily: Array.from(days, ([day, values]) => ({ day, ...values })),
     channels: Array.from(channels, ([source, values]) => ({ source, ...values })),
     team: team && Array.from(team, ([id, values]) => ({ id, ...values })),
   };
@@ -123,7 +129,7 @@ function reportPage(summary: ReturnType<typeof monthlyFigures>, args: ObjectType
   if (args.view === "team" && team === null) throw new ConvexError("Só o titular pode consultar a equipa.");
   const rows = args.view === "sources" ? sources : args.view === "channels" ? channels :
     args.view === "losses" ? losses : args.view === "team" ? team ?? [] : [];
-  return { ...pageOf<(typeof rows)[number]>(rows, args), figures };
+  return { ...pageOf<(typeof rows)[number]>(rows, args), figures, daily: args.view === "total" ? summary.daily : undefined };
 }
 
 function offersFor(ctx: QueryCtx, hotel: Hotel, month: string) {
@@ -173,7 +179,7 @@ function batchResult({ payments, shares }: Batch) {
   const sorted = (rows: object[]) => rows.map(row => JSON.stringify(row)).sort();
   const summary = shares?.summary;
   return JSON.stringify([
-    payments.count, payments.sum, sorted(payments.channels), payments.team && sorted(payments.team),
+    payments.count, payments.sum, sorted(payments.daily), sorted(payments.channels), payments.team && sorted(payments.team),
     !!shares?.next, summary?.counts, summary && sorted(summary.channels),
     summary && sorted(summary.losses), summary?.team && sorted(summary.team),
   ]);

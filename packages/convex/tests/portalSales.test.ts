@@ -138,6 +138,18 @@ describe("hotel sales", () => {
     expect(await hotel.as.query(sales.goals, { month })).toEqual({ owner: true, version: 2 });
   });
 
+  test("the chart uses the monthly report's paid legs, by day of service", async () => {
+    const first = await trip(t, hotel, day);
+    await trip(t, hotel, month + "-06");
+    await pending();
+    const args = { month, page: 0, pageSize: 1, view: "total" as const };
+    const report = await hotel.as.query(sales.report, args);
+    expect(report?.daily).toMatchObject([{ day, trips: 1, revenue: 115, commission: 15 }, { day: month + "-06", trips: 1 }]);
+    expect(report?.figures.trips).toBe(2);
+    await writer(t)(db => db.patch(first, { status: "cancelled" }));
+    expect((await hotel.as.query(sales.report, args))?.daily).toMatchObject([{ day: month + "-06", trips: 1 }]);
+  });
+
   test("only confirmed payments convert, once, and later cancellation removes revenue and conversion", async () => {
     const orderId = await pending();
     const recorded = await hotel.as.mutation(sales.recordShare, share);
@@ -346,6 +358,7 @@ describe("hotel sales", () => {
     const last = await hotel.as.query(sales.monthPage, { month, page: 1 });
     const data = await hotel.as.action(sales.exportReport, { month });
     expect(data.current.total).toMatchObject({ trips: 101, revenue: 101 * 115, commission: 101 * 15 });
+    expect(data.current.daily).toMatchObject([{ day, trips: 101, revenue: 101 * 115, commission: 101 * 15 }]);
     expect(first.pages).toBe(2);
     expect(first.sum.trips).toBe(100);
     expect(last.sum.trips).toBe(1);

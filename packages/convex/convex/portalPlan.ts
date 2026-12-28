@@ -129,10 +129,11 @@ export const schedule = query({
 
 // Legacy orders use both "YYYY-MM-DD HH:mm" and "YYYY-MM-DDTHH:mm".
 // Merge those ranges by wall clock *before* pagination. Read index keys
-// only up to the requested page, then resolve details for its rows alone.
+// only up to the requested page unless filtering by airport direction.
+// Resolve guest, group and stay details only for the resulting page.
 export const schedulePage = query({
-  args: { day: v.string(), ...pageArgs },
-  handler: async (ctx, { day, page: requested, pageSize: size }) => {
+  args: { day: v.string(), ...pageArgs, direction: v.optional(v.union(v.literal("arrival"), v.literal("departure"))) },
+  handler: async (ctx, { day, page: requested, pageSize: size, direction }) => {
     const hotel = hotelOf(await requirePartner(ctx));
     if (!hotel) return null;
     checkDay(day);
@@ -153,7 +154,7 @@ export const schedulePage = query({
     const offset = page * size;
     const batches = await Promise.all(ranges.map(async (range, i) => {
       const entries: { id: string; when: string }[] = [];
-      const need = Math.min(counts[i]!, offset + size);
+      const need = direction ? counts[i]! : Math.min(counts[i]!, offset + size);
       let cursor: string | undefined;
       while (entries.length < need) {
         const batch = await facts.paginate(ctx, {
@@ -165,8 +166,19 @@ export const schedulePage = query({
       }
       return entries;
     }));
-    const ids = batches.flat().sort((a, b) => a.when.localeCompare(b.when) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      .slice(offset, offset + size).map(item => item.id);
+    const sorted = batches.flat().sort((a, b) => a.when.localeCompare(b.when) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    if (direction) {
+      // Direction is derived from the pickup and destination, not the payment status index.
+      const matching: string[] = [];
+      for (const { id } of sorted) {
+        const oid = ctx.db.normalizeId("orders", id);
+        const order = oid && await ctx.db.get(oid);
+        if (order && directionOf(order) === direction) matching.push(id);
+      }
+      const filtered = pageOf(matching, { page: requested, pageSize: size });
+      return { ...filtered, rows: await scheduleRows(ctx, hotel, day, filtered.rows) };
+    }
+    const ids = sorted.slice(offset, offset + size).map(item => item.id);
     const rows = await scheduleRows(ctx, hotel, day, ids);
     return { total, page, pageSize: size, pageCount, rows };
   },

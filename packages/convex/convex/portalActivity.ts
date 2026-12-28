@@ -1,12 +1,13 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
+import { pageArgs, pageOf } from "./lib/list";
 import { facts, partnerPart } from "./lib/orderFacts";
 import { paraDia } from "./lib/orderLabels";
 import { requirePartner } from "./lib/partnerAccess";
 import { addDays, addMonthsTo, bucketsOf, daysIn, previousPeriod, validDay } from "./lib/partnerActivity";
 import { PARTNER_KINDS, PARTNER_SOURCES, vPartnerKind, vPartnerSource, type PartnerKind, type PartnerSource } from "./lib/partnerTables";
-import { commissionFromOf } from "./lib/partnerWallet";
+import { commissionFromOf, payoutsOf } from "./lib/partnerWallet";
 import { tripRows } from "./portal";
 
 /*
@@ -127,7 +128,7 @@ export function quarterDays(q: string): { from: string; to: string } {
  * not owed yet, and one that is cancelled never will be.
  */
 export const quarter = query({
-  args: { quarter: v.string() },
+  args: { quarter: v.string(), history: v.optional(v.object(pageArgs)) },
   handler: async (ctx, a) => {
     const p = await requirePartner(ctx);
     const { from, to } = quarterDays(a.quarter);
@@ -136,15 +137,13 @@ export const quarter = query({
     const until = addDays(to, 1) < today ? addDays(to, 1) : today;
     const since = commissionFromOf(p.org);
     const org = { name: p.org.nome, nif: p.org.nif ?? null, address: [p.org.morada, p.org.localidade].filter(Boolean).join(", ") || null };
-    const payouts = await ctx.db
-      .query("partnerPayouts")
-      .withIndex("by_organizacao", (q) => q.eq("organizacaoId", p.org._id))
-      .order("desc")
-      .take(500);
+    const payouts = await payoutsOf(ctx, p.org._id);
     const paid = payouts.filter((x) => x.status === "paid").map((x) => ({ id: x._id as string, amount: x.amount, day: paraDia(x.paidAt ?? x.requestedAt), reference: x.reference ?? null }));
-    const inQuarter = paid.filter((x) => x.day >= from && x.day <= to).sort((x, y) => (x.day < y.day ? -1 : 1));
+    const inQuarter = paid.filter((x) => x.day >= from && x.day <= to).sort((x, y) => (x.day.localeCompare(y.day) || x.id.localeCompare(y.id)));
     const sumPaid = (rows: { amount: number }[]) => cents(rows.reduce((s, x) => s + x.amount, 0));
-    const empty = { quarter: a.quarter, from, to, today, org, months: [] as ({ month: string } & Sum)[], done: ZERO, ahead: ZERO, opening: 0, earned: 0, notCollected: 0, paid: inQuarter, paidTotal: sumPaid(inQuarter), requested: 0, closing: 0 };
+    // The print/CSV request omits history. Totals always cover the entire quarter.
+    const { rows: payments, ...historyPage } = pageOf(inQuarter, a.history ?? { page: 0, pageSize: 100 });
+    const empty = { quarter: a.quarter, from, to, today, org, months: [] as ({ month: string } & Sum)[], done: ZERO, ahead: ZERO, opening: 0, earned: 0, notCollected: 0, historyPage, paid: a.history ? payments : inQuarter, paidTotal: sumPaid(inQuarter), requested: 0, closing: 0 };
     if (!p.page) return empty;
 
     const rows = await rowsBetween(ctx, p.page._id, from, to);

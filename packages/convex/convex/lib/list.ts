@@ -24,12 +24,17 @@ export function matchesSearch(search: string | undefined, fields: (string | null
 
 /* The requested page (0-based), clamped so a stale URL after a filter change
    lands on the last page instead of an empty one. */
-export function pageOf<T>(rows: T[], a: { page: number; pageSize: number }) {
+export function pageBounds(total: number, a: { page: number; pageSize: number }) {
   const pageSize = Math.min(Math.max(1, Math.floor(a.pageSize)), 100);
-  const total = rows.length;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
-  return { rows: rows.slice(page * pageSize, (page + 1) * pageSize), total, page, pageCount, pageSize };
+  return { total, page, pageCount, pageSize };
+}
+
+export function pageOf<T>(rows: T[], a: { page: number; pageSize: number }) {
+  const bounds = pageBounds(rows.length, a);
+  const { page, pageSize } = bounds;
+  return { rows: rows.slice(page * pageSize, (page + 1) * pageSize), ...bounds };
 }
 
 export const distinctSorted = (xs: (string | null | undefined)[]) =>

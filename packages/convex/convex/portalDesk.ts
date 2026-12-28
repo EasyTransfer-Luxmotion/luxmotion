@@ -10,6 +10,8 @@ import { normalizarTelefone } from "./lib/contactos";
 import { notificar } from "./lib/notificar";
 import { facts, isTour, legOf, normaliseSearch, partnerLegOf } from "./lib/orderFacts";
 import { eventPage, setWedding, tripWedding, weddingDay, weddingInfo, weddingsOn } from "./lib/portalWeddings";
+import { arrivalFor, serviceCars, syncPartnerDrivers } from "./lib/partnerDrivers";
+import { matchesSearch, pageArgs, pageOf } from "./lib/list";
 import { requirePartner } from "./lib/partnerAccess";
 import { guestTrips, hotelOf, marksOf, roomKey, roomMatches, stayOf, visibleTrip } from "./lib/hotelDesk";
 import { commissionOf } from "./lib/partnerCommission";
@@ -182,6 +184,10 @@ export const reception = query({
       const marks = await marksOf(ctx, hotel, current.order._id);
       const active = marks?.when === row.when ? marks : null;
       const { id, when, direction, guest, reference, from, to, status, flight, missing } = row;
+      // A boarded guest or a completed car no longer needs the desk to
+      // review a missed pickup. Group bookings remain until all cars leave.
+      const cars = await serviceCars(ctx, { org: hotel.org._id, page: page._id }, current.order);
+      if (cars.every(c => c.arrival || c.trip?.state === "onBoard" || c.trip?.state === "completed")) continue;
       const pickup = { id, when, at, direction, guest, reference, from, to, status, flight, missing,
         room: stay?.room || null, notified: active?.notified ?? null, handled: active?.handled ?? null };
       if (at < since) recent.push(pickup);
@@ -916,5 +922,111 @@ export const tourIdeas = query({
       if (ideas.length >= 24) break;
     }
     return ideas.sort((a, b) => Number(b.category === "experiences") - Number(a.category === "experiences"));
+  },
+});
+
+export { prepareDrivers, driverList, driverHistory, driverService, saveDriverReview } from "./lib/portalDrivers";
+
+type ReceptionCar = Awaited<ReturnType<typeof serviceCars>>[number];
+
+function progress(c: ReceptionCar, group: string, at: number, now: number) {
+  const { trip, arrival } = c;
+  const stage = trip?.state === "completed" ? (c.automatic ? "automatic" : "completed")
+    : trip?.state === "assigned" && trip.confirmedAt ? "confirmed"
+    : trip && trip.state !== "released" ? trip.state
+    : group === "done" ? "closed" : c.name ? "assigned" : "unassigned";
+  const eta = trip?.eta;
+  const target = stage === "enRoute" ? "pickup" : stage === "onBoard" ? "dropoff" : null;
+  const etaAt = eta && eta.to === target && eta.at <= now && now - eta.at <= 600_000 ? eta.at + eta.minutes * 60_000 : null;
+  const canConfirm = group !== "unpaid" && stage !== "noShow" &&
+    (["completed", "automatic", "onBoard"].includes(stage) || (!trip && !!c.name && at <= now));
+  return {
+    stage, driver: c.name, car: c.car, assignedAt: trip?.createdAt ?? null, canConfirm,
+    etaAt: etaAt && etaAt >= now ? etaAt : null,
+    changedAt: trip?.closedAt ?? trip?.onBoardAt ?? trip?.arrivedAt ?? trip?.enRouteAt ?? trip?.confirmedAt ?? null,
+    arrival: arrival && canConfirm ? { by: arrival.by, at: arrival.at } : null,
+  };
+}
+
+// The browser's minute invalidates the reactive query when no driver has
+// moved. All cut-offs and eligibility decisions use the server clock.
+export const receptionPage = query({
+  args: { ...pageArgs, minute: v.number(), search: v.string(), filter: v.union(
+    v.literal("active"), v.literal("pending"), v.literal("upcoming"), v.literal("finished"), v.literal("handled")) },
+  handler: async (ctx, args) => {
+    const hotel = hotelOf(await requirePartner(ctx));
+    if (!hotel) return null;
+    const now = Date.now();
+    const start = Math.floor(now / 60_000) * 60_000;
+    const today = lisbonClock(now).slice(0, 10);
+    const scope = { page: hotel.page._id, org: hotel.org._id };
+    const rows = [];
+    let cursor: string | undefined;
+    do {
+      const result = await facts.paginate(ctx, { namespace: ["partnerLeg", scope.page], order: "asc",
+        bounds: dayBounds(plusDays(today, -1), 3), pageSize: 100, cursor });
+      for (const item of result.page) {
+        const current = await visibleTrip(ctx, hotel, item.id);
+        if (!current || current.group === "cancelled" || current.order.departureDate.length < 16) continue;
+        const at = lisbonToEpoch(current.order.departureDate);
+        if (at === null || at < start - DAY_MS) continue;
+        const row = await deskRow(ctx, hotel.page, false, item.id, now);
+        if (!row) continue;
+        const { id, when, direction, guest, reference, from, to, status, flight, missing } = row;
+        const stay = await stayOf(ctx, hotel, current.outbound._id);
+        const marks = await marksOf(ctx, hotel, current.order._id);
+        const active = marks?.when === when ? marks : null;
+        const cars = await serviceCars(ctx, scope, current.order);
+        for (const car of cars) {
+          const info = progress(car, current.group, at, now);
+          if (!matchesSearch(args.search, [guest, reference, flight?.number, stay?.room, info.driver, from, to])) continue;
+          rows.push({ id, when, at, direction, guest, reference, from, to, status, flight, missing,
+            room: stay?.room || null, notified: active?.notified ?? null, handled: active?.handled ?? null,
+            ...info, cars: cars.length, markable: current.group !== "done" });
+        }
+      }
+      cursor = result.isDone ? undefined : result.cursor;
+    } while (cursor);
+    rows.sort((a,b) => a.at - b.at || a.car - b.car);
+    const finished = rows.filter(r => r.arrival || ["completed","automatic","closed"].includes(r.stage)).reverse();
+    const completed = new Set(finished);
+    const open = rows.filter(r => !completed.has(r) && (!r.handled || r.stage === "onBoard"));
+    const pending = open.filter(r => r.at < start && r.stage !== "onBoard").reverse();
+    const upcoming = open.filter(r => r.at >= start && r.stage !== "onBoard");
+    const handled = rows.filter(r => r.handled).reverse();
+    const active = [...pending, ...open.filter(r => r.stage === "onBoard"), ...upcoming, ...finished];
+    return { ...pageOf({ active, pending, upcoming, finished, handled }[args.filter], args),
+      counts: { active: active.length, pending: pending.length, upcoming: upcoming.length, finished: finished.length, handled: handled.length } };
+  },
+});
+
+export const confirmDestination = mutation({
+  args: { id: v.string(), car: v.number(), when: v.string(), to: v.string(), driver: v.union(v.string(),v.null()),
+    assignedAt: v.union(v.number(),v.null()), previous: v.union(v.number(),v.null()) },
+  handler: async (ctx, args) => {
+    const hotel = hotelOf(await requirePartner(ctx));
+    const current = hotel && await visibleTrip(ctx, hotel, args.id);
+    const at = lisbonToEpoch(args.when);
+    if (!hotel || !current || current.group === "cancelled" || at === null ||
+        args.when !== current.order.departureDate || placeOf(current.order.arrival) !== args.to) {
+      throw new ConvexError("A viagem mudou. Consulte a recolha atual.");
+    }
+    const scope = { org: hotel.org._id, page: hotel.page._id };
+    const car = (await serviceCars(ctx, scope, current.order))[args.car];
+    const now = Date.now();
+    if (!car || car.name !== args.driver || (car.trip?.createdAt ?? null) !== args.assignedAt ||
+        (car.arrival?.at ?? null) !== args.previous || !progress(car, current.group, at, now).canConfirm) {
+      throw new ConvexError("Verifique o motorista e o estado atual da viagem antes de confirmar.");
+    }
+    const order = current.order._id;
+    const old = await arrivalFor(ctx, scope, order, args.car);
+    if (car.arrival) await ctx.db.delete(car.arrival._id);
+    else {
+      const doc = { ...scope, order, car: args.car, when: args.when, destination: args.to, driver: car.key,
+        at: now, author: hotel.user._id, by: hotel.user.name || "Receção" };
+      if (old) await ctx.db.replace(old._id, doc);
+      else await ctx.db.insert("portalArrivals", doc);
+    }
+    await syncPartnerDrivers(ctx, order);
   },
 });

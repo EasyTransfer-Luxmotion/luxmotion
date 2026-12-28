@@ -1,7 +1,9 @@
+import { activeHost, domainOf } from "./lib/partnerDomains";
 import { ConvexError, v } from "convex/values";
 import { internalQuery, query, type QueryCtx } from "./_generated/server";
 import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
+import { pageArgs, pageOf } from "./lib/list";
 import { facts, legOf, isTour, normaliseSearch, partnerLegOf, LEAD_TABLES, type LeadTable } from "./lib/orderFacts";
 import { commissionOf } from "./lib/partnerCommission";
 import { hotelOf, roomMatches } from "./lib/hotelDesk";
@@ -63,6 +65,15 @@ const LEAD_STATUS: Record<string, string> = {
 
 /* ─── Who is signed in ─────────────────────────────────────────────── */
 
+function receptionBrand(colors?: Record<string, unknown>) {
+  const hex = (value: unknown) => typeof value === "string" && /^#[a-f0-9]{6}$/i.test(value) ? value : null;
+  return {
+    background: hex(colors?.landingHeaderBg) ?? hex(colors?.secondary),
+    text: hex(colors?.landingHeaderText),
+    accent: hex(colors?.landingHeaderButtonBg) ?? hex(colors?.primary) ?? hex(colors?.accent),
+  };
+}
+
 /* The portal's frame asks this before opening any screen: answers a state
    instead of throwing, so a «no access» screen can say why. */
 export const me = query({
@@ -71,6 +82,9 @@ export const me = query({
     const a = await readPartnerAccess(ctx);
     return {
       state: a.state,
+      pagedPortalLists: true,
+      driverServices: true,
+      partnerDomains: true,
       profile: profileOf(a.org?.segmento, a.page?.landingTemplate),
       email: a.email,
       user: a.user && a.state !== "unclaimed" ? { id: a.user._id as string, name: a.user.name, role: a.user.role } : null,
@@ -81,6 +95,9 @@ export const me = query({
             slug: a.page.slug,
             template: a.page.landingTemplate ?? "transfer",
             published: a.page.status !== "inactive",
+            customDomain: a.state === "ok" && a.org && a.page.status !== "inactive"
+              ? activeHost(await domainOf(ctx, a.org._id, a.page._id)) : null,
+            receptionBrand: a.state === "ok" ? receptionBrand(a.page.theme?.colors) : null,
             /* The partner's own logo in the menu, rather than its initials. */
             logoUrl: a.state === "ok" ? await urlDaImagem(ctx, a.page.logoId) : null,
           }
@@ -470,10 +487,11 @@ export const leads = query({
 const maskIban = (iban: string) => (iban.length > 8 ? `${iban.slice(0, 4)} •••• ${iban.slice(-4)}` : "••••");
 
 export const wallet = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { history: v.optional(v.object(pageArgs)) },
+  handler: async (ctx, { history }) => {
     const p = await requirePartner(ctx);
     const w = await walletOf(ctx, p.org, p.page);
+    const { rows, ...historyPage } = pageOf(w.payouts, history ?? { page: 0, pageSize: 24 });
     const settings = await ctx.db
       .query("partnerPayoutSettings")
       .withIndex("by_organizacao", (q) => q.eq("organizacaoId", p.org._id))
@@ -491,7 +509,8 @@ export const wallet = query({
       settings: settings
         ? { holder: settings.holder, iban: maskIban(settings.iban), nif: settings.nif ?? "", invoiceMode: settings.invoiceMode }
         : null,
-      payouts: w.payouts.slice(0, 24).map((x) => ({
+      historyPage,
+      payouts: rows.map((x) => ({
         id: x._id as string,
         amount: x.amount,
         status: x.status,
@@ -918,13 +937,11 @@ export const saveCompany = mutation({
 
 /* ─── Equipa ───────────────────────────────────────────────────────── */
 
-/* The partner's team, filtered and paged on the server. A team is a few
-   people (at most 100 rows per partner), so it is read whole here and only
-   the page goes to the browser. */
+/* Filter the organisation's team before counting statuses and paging. */
 const TEAM_FILTER = v.union(v.literal("all"), v.literal("active"), v.literal("invited"), v.literal("blocked"));
 
 export const team = query({
-  args: { status: v.optional(TEAM_FILTER), search: v.optional(v.string()), page: v.optional(v.number()), pageSize: v.optional(v.number()) },
+  args: { status: v.optional(TEAM_FILTER), role: v.optional(v.union(v.literal("owner"), v.literal("member"))), search: v.optional(v.string()), page: v.optional(v.number()), pageSize: v.optional(v.number()) },
   handler: async (ctx, a) => {
     const p = await requirePartner(ctx);
     const isOwner = p.user.role === "owner";
@@ -933,9 +950,9 @@ export const team = query({
       await ctx.db
         .query("partnerUsers")
         .withIndex("by_organizacao", (q) => q.eq("organizacaoId", p.org._id))
-        .take(100)
+        .collect()
     )
-      .sort((x, y) => x.invitedAt - y.invitedAt)
+      .sort((x, y) => x.invitedAt - y.invitedAt || x._creationTime - y._creationTime)
       .map((u) => {
         const expired = u.status === "invited" && Boolean(u.inviteExpiresAt && u.inviteExpiresAt <= now);
         return {
@@ -952,30 +969,23 @@ export const team = query({
           link: isOwner && u.status === "invited" && !expired && u.inviteToken ? inviteLink(u.inviteToken) : null,
         };
       });
-    const counts = {
-      all: all.length,
-      active: all.filter((u) => u.group === "active").length,
-      invited: all.filter((u) => u.group === "invited").length,
-      blocked: all.filter((u) => u.group === "blocked").length,
-    };
     const status = a.status ?? "all";
     const text = normaliseSearch(a.search ?? "").trim();
-    const kept = all.filter((u) => (status === "all" || u.group === status) && (!text || normaliseSearch(`${u.name} ${u.email}`).includes(text)));
-    const pageSize = Math.min(Math.max(1, Math.floor(a.pageSize ?? 25)), 50);
-    const pageCount = Math.max(1, Math.ceil(kept.length / pageSize));
-    const page = Math.min(Math.max(0, Math.floor(a.page ?? 0)), pageCount - 1);
+    const matching = all.filter(u => (!a.role || a.role === u.role) && (!text || normaliseSearch(`${u.name} ${u.email}`).includes(text)));
+    const counts = {
+      all: matching.length,
+      active: matching.filter(u => u.group === "active").length,
+      invited: matching.filter(u => u.group === "invited").length,
+      blocked: matching.filter(u => u.group === "blocked").length,
+    };
+    const kept = matching.filter(u => status === "all" || u.group === status);
     return {
       isOwner,
       me: p.user._id as string,
       counts,
-      /* The whole team, for portals published before the filters
-         (2026-12-21); goes once every environment's portal has them. */
-      users: all,
-      rows: kept.slice(page * pageSize, (page + 1) * pageSize),
-      total: kept.length,
-      page,
-      pageCount,
-      pageSize,
+      // Older clients without pagination still read users.
+      users: a.pageSize === undefined ? all : undefined,
+      ...pageOf(kept, { page: a.page ?? 0, pageSize: Math.min(a.pageSize ?? 25, 50) }),
     };
   },
 });
@@ -1029,3 +1039,8 @@ export const setUserBlocked = mutation({
     await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "portal", label: "Portal", after: `${u.email}: ${blocked ? "acesso retirado" : "acesso reposto"}` }]);
   },
 });
+
+export {
+  domainRoute, pageDomain, setPageDomain, checkPageDomain, removePageDomain,
+  attachSiteDomain, domainTask, finishDomain, verifyDomain, releaseDomain, domainCleanupAlert,
+} from "./lib/partnerDomains";

@@ -10,6 +10,7 @@ import { onContactForHistory, onOrgForHistory, onPageForHistory } from "./partne
 import { onOrderForStripe, onTourForStripe } from "./stripeSessions";
 import { onOrderForNotices, onPayoutForNotices, onRequestForNotices } from "./portalNotices";
 import { onContactForDrivers } from "./driverAccess";
+import { syncPartnerDrivers } from "./partnerDrivers";
 import { onOrderForDrivers } from "./driverTrips";
 import type { DataModel } from "../_generated/dataModel";
 import { LEAD_TABLES, requestSearchText, searchTextOf, syncLeadFacts, syncAddonFacts, syncNewsletterFacts, syncOrderFacts } from "./orderFacts";
@@ -50,6 +51,23 @@ triggers.register("orders", async (ctx, change) => {
   await onOrderForNotices(ctx, change.oldDoc, o);
   /* The driver's trip in the app (lib/driverTrips.ts). */
   await onOrderForDrivers(ctx, change.oldDoc, o);
+  const old = change.oldDoc;
+  const partnerLeg = o?.partnershipId || old?.partnershipId || related;
+  if (partnerLeg && (o?.status === "completed" || old?.status === "completed" || old && (
+    old.status !== o?.status || old.partnershipId !== o?.partnershipId || old.relatedOrderId !== o?.relatedOrderId
+  ))) {
+    await syncPartnerDrivers(ctx, change.id);
+    if (related) await syncPartnerDrivers(ctx, related);
+    if (old?.relatedOrderId && old.relatedOrderId !== related) await syncPartnerDrivers(ctx, old.relatedOrderId);
+  }
+});
+triggers.register("driverTrips", async (ctx, change) => {
+  const trip = change.newDoc ?? change.oldDoc;
+  if (!trip || change.newDoc?.state === change.oldDoc?.state) return;
+  if (!change.oldDoc || !change.newDoc || change.oldDoc.state === "completed" ||
+      ["completed", "noShow", "released"].includes(change.newDoc.state)) {
+    await syncPartnerDrivers(ctx, trip.orderId);
+  }
 });
 triggers.register("partnerPayouts", async (ctx, change) => {
   await onPayoutForNotices(ctx, change.oldDoc, change.newDoc);

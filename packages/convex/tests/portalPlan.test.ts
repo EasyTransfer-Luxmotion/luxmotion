@@ -63,6 +63,24 @@ async function hotel(name: string) {
 }
 
 describe("hotel planning", () => {
+  test("filters arrivals and departures before paging the hotel calendar", async () => {
+    const { as, trip } = await hotel("azul");
+    const airport = { location: "Aeroporto de Lisboa" };
+    const arrival = await trip(day + "T08:30");
+    const later = await trip(day + " 12:00");
+    const departure = await trip(day + " 10:00");
+    const other = await (await hotel("outro")).trip(day + " 07:30");
+    await write(async db => {
+      for (const id of [arrival, later, other]) await db.patch(id, { departure: airport });
+      await db.patch(departure, { arrival: airport });
+    });
+    const args = { day, page: 1, pageSize: 1 };
+    expect(await as.query(api.portalPlan.schedulePage, { ...args, direction: "arrival" }))
+      .toMatchObject({ rows: [{ id: later }], total: 2, page: 1 });
+    expect(await as.query(api.portalPlan.schedulePage, { ...args, direction: "departure" }))
+      .toMatchObject({ rows: [{ id: departure }], total: 1, page: 0 });
+  });
+
   test("daily pickups and weekly/monthly totals use Lisbon dates and both time formats across DST", async () => {
     const { as, trip } = await hotel("azul");
     const later = await trip(day + " 18:20");
