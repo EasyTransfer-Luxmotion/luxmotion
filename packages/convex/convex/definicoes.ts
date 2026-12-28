@@ -56,6 +56,7 @@ export const detalhe = query({
     return {
       gravado: { site: Boolean(site), marketing: Boolean(mkt) },
       versao: { site: site?.updatedAt ?? null, marketing: mkt?.updatedAt ?? null },
+      exchangeRatesDate: site?.exchangeRatesDate ?? null,
       valores: {
         antecedenciaHoras: site?.minAdvanceBookingHours ?? d.minAdvanceBookingHours,
         cambios: site?.exchangeRates ?? { ...d.exchangeRates },
@@ -86,7 +87,8 @@ export const guardar = mutation({
     versao: v.object({ site: v.union(v.number(), v.null()), marketing: v.union(v.number(), v.null()) }),
     dados: v.object({
       antecedenciaHoras: v.number(),
-      cambios: v.object({ BRL: v.number(), USD: v.number(), GBP: v.number() }),
+      // Older dashboards still send these. Only the ECB job can write rates.
+      cambios: v.optional(v.object({ BRL: v.number(), USD: v.number(), GBP: v.number() })),
       anunciosLigados: v.boolean(),
       anuncios: v.array(v.string()),
       raioPesquisaTours: v.number(),
@@ -104,12 +106,11 @@ export const guardar = mutation({
   handler: async (ctx, { versao, dados: d }) => {
     await exigirAdmin(ctx, "definicoes");
     const erros: Record<string, string> = {};
-    const entre = (campo: string, n: number, min: number, max: number, inteiro = true, msg?: string) => {
-      if (!Number.isFinite(n) || (inteiro && !Number.isInteger(n)) || n < min || n > max) erros[campo] = msg ?? `${inteiro ? "Um número inteiro" : "Um número"} de ${min} a ${max}.`;
+    const entre = (campo: string, n: number, min: number, max: number) => {
+      if (!Number.isInteger(n) || n < min || n > max) erros[campo] = `Um número inteiro de ${min} a ${max}.`;
     };
     /* 0 é sem restrição; 720 horas são 30 dias. */
     entre("antecedenciaHoras", d.antecedenciaHoras, 0, 720);
-    for (const k of ["BRL", "USD", "GBP"] as const) entre(`cambio.${k}`, d.cambios[k], 0.01, 1000, false, "Quantas unidades valem 1 €: maior que 0.");
     entre("raioPesquisaTours", d.raioPesquisaTours, 1, 500);
     entre("raioCheckoutTours", d.raioCheckoutTours, 1, 500);
     entre("raioCheckoutExtras", d.raioCheckoutExtras, 1, 500);
@@ -145,7 +146,6 @@ export const guardar = mutation({
     const registoSite = {
       key: CHAVE,
       minAdvanceBookingHours: d.antecedenciaHoras,
-      exchangeRates: d.cambios,
       announcementsEnabled: d.anunciosLigados,
       announcements: anuncios,
       toursSearchRadiusKm: d.raioPesquisaTours,

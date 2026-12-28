@@ -1,6 +1,6 @@
 // Display-only multi-currency. All amounts in the app are stored/charged in EUR
 // (Stripe charges EUR); these helpers only convert the EUR figure for DISPLAY,
-// using admin-configured approximate rates ("how many X per 1 EUR").
+// using ECB reference rates ("how many X per 1 EUR").
 
 export type Currency = "EUR" | "BRL" | "USD" | "GBP"
 
@@ -23,7 +23,7 @@ export const CURRENCY_NAMES: Record<Currency, string> = {
 
 export type ExchangeRates = { BRL: number; USD: number; GBP: number }
 
-// Sensible fallbacks; the admin overrides these via siteSettings.exchangeRates.
+// Fallbacks until siteSettings.exchangeRates is available.
 export const DEFAULT_RATES: ExchangeRates = { BRL: 6.2, USD: 1.08, GBP: 0.85 }
 
 export function isCurrency(value: unknown): value is Currency {

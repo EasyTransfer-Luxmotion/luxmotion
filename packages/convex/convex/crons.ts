@@ -3,6 +3,9 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+// Pick up the ECB's daily publication and retry after delays or outages.
+crons.hourly("refresh euro reference rates", { minuteUTC: 20 }, internal.siteSettings.refreshExchangeRates);
+
 crons.daily("renew Instagram Login", { hourUTC: 4, minuteUTC: 10 }, internal.instagramLogin.refresh, {});
 
 // Trips driven yesterday become «concluída» (tripCompletion.ts). 03:30 UTC

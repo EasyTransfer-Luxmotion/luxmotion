@@ -1,6 +1,7 @@
 import { v, ConvexError } from "convex/values";
-import { query } from "./_generated/server";
-import { mutation } from "./functions";
+import { internal } from "./_generated/api";
+import { internalAction, query } from "./_generated/server";
+import { internalMutation, mutation } from "./functions";
 import { exigirAdmin } from "./lib/admin";
 import { pricingConfigOf } from "./lib/pricing";
 
@@ -70,16 +71,12 @@ export const get = query({
   },
 });
 
-// Merge-style upsert: each admin card saves only the fields it owns, so unset args
-// leave the other settings untouched (booking hours, announcements, exchange rates).
+// Merge-style upsert: each admin card saves only the fields it owns.
 export const upsert = mutation({
   args: {
     minAdvanceBookingHours: v.optional(v.number()),
     announcementsEnabled: v.optional(v.boolean()),
     announcements: v.optional(v.array(v.string())),
-    exchangeRates: v.optional(
-      v.object({ BRL: v.number(), USD: v.number(), GBP: v.number() }),
-    ),
     airportSurchargePercent: v.optional(v.number()),
     toursSearchRadiusKm: v.optional(v.number()),
     checkoutToursRadiusKm: v.optional(v.number()),
@@ -139,7 +136,6 @@ export const upsert = mutation({
       minAdvanceBookingHours?: number;
       announcementsEnabled?: boolean;
       announcements?: string[];
-      exchangeRates?: { BRL: number; USD: number; GBP: number };
       airportSurchargePercent?: number;
       toursSearchRadiusKm?: number;
       checkoutToursRadiusKm?: number;
@@ -152,8 +148,6 @@ export const upsert = mutation({
       patch.announcementsEnabled = args.announcementsEnabled;
     if (args.announcements !== undefined)
       patch.announcements = args.announcements;
-    if (args.exchangeRates !== undefined)
-      patch.exchangeRates = args.exchangeRates;
     if (args.airportSurchargePercent !== undefined)
       patch.airportSurchargePercent = args.airportSurchargePercent;
     if (args.toursSearchRadiusKm !== undefined)
@@ -174,6 +168,69 @@ export const upsert = mutation({
         args.minAdvanceBookingHours ??
         siteSettingsDefaults.minAdvanceBookingHours,
       ...patch,
+    });
+  },
+});
+
+const ECB_DAILY_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
+
+// Only accept a complete set from the same dated Cube of the ECB daily feed.
+function readDailyRates(xml: string) {
+  const day = /<Cube\s+time=['"](\d{4}-\d{2}-\d{2})['"]\s*>([\s\S]*?)<\/Cube>/.exec(xml);
+  const date = day?.[1];
+  const entries = day?.[2];
+  if (!date || !entries) throw new Error("O BCE não devolveu a publicação diária.");
+  const time = Date.parse(date);
+  if (!Number.isFinite(time) || time > Date.now() || new Date(time).toISOString().slice(0, 10) !== date) {
+    throw new Error("Data inválida na publicação do BCE.");
+  }
+  const rates = new Map<string, number>();
+  for (const [, code, value] of entries.matchAll(/<Cube\s+currency=['"]([A-Z]{3})['"]\s+rate=['"](\d+(?:\.\d+)?)['"]\s*\/>/g)) {
+    if (!code || rates.has(code)) throw new Error("Moeda inválida ou repetida na publicação do BCE.");
+    rates.set(code, Number(value));
+  }
+  function rate(code: string) {
+    const value = rates.get(code);
+    if (value === undefined || !Number.isFinite(value) || value < 0.01 || value > 1000) {
+      throw new Error("Taxa de câmbio em falta ou inválida no BCE para " + code + ".");
+    }
+    return value;
+  }
+  return { exchangeRatesDate: date, exchangeRates: { USD: rate("USD"), GBP: rate("GBP"), BRL: rate("BRL") } };
+}
+
+export const refreshExchangeRates = internalAction({
+  args: {},
+  handler: async (ctx): Promise<void> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    let xml: string;
+    try {
+      const response = await fetch(ECB_DAILY_URL, { signal: controller.signal });
+      if (!response.ok) throw new Error(`Erro ao consultar os câmbios do BCE (HTTP ${response.status}).`);
+      xml = await response.text();
+    } finally {
+      clearTimeout(timer);
+    }
+    await ctx.runMutation(internal.siteSettings.storeExchangeRates, readDailyRates(xml));
+  },
+});
+
+export const storeExchangeRates = internalMutation({
+  args: {
+    exchangeRatesDate: v.string(),
+    exchangeRates: v.object({ BRL: v.number(), USD: v.number(), GBP: v.number() }),
+  },
+  handler: async (ctx, rates) => {
+    const site = await ctx.db.query("siteSettings").withIndex("by_key", (q) => q.eq("key", SETTINGS_KEY)).first();
+    if (site?.exchangeRatesDate && site.exchangeRatesDate >= rates.exchangeRatesDate) return;
+
+    // Keep updatedAt (the editor's conflict check) independent of the feed.
+    if (site) await ctx.db.patch(site._id, rates);
+    else await ctx.db.insert("siteSettings", {
+      key: SETTINGS_KEY,
+      minAdvanceBookingHours: siteSettingsDefaults.minAdvanceBookingHours,
+      ...rates,
     });
   },
 });
