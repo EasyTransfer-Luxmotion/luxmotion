@@ -725,6 +725,8 @@ export default defineSchema({
     exchangeRates: v.optional(
       v.object({ BRL: v.number(), USD: v.number(), GBP: v.number() }),
     ),
+    // ECB reference day (YYYY-MM-DD), absent until the first successful sync.
+    exchangeRatesDate: v.optional(v.string()),
     // Extra % added to the base transfer fare when the pickup is an airport.
     airportSurchargePercent: v.optional(v.number()),
     // Radius, in km, used to decide which tours count as "near" the place the
