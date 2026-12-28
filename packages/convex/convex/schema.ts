@@ -2449,6 +2449,18 @@ export default defineSchema({
     .index("by_order", ["orderId"])
     .index("by_wedding", ["partnershipId", "weddingId"]),
 
+  /* Open tasks passed between shifts at one hotel. A change of page or
+     organisation must never move a team's notes to a different partner. */
+  portalShiftNotes: defineTable({
+    organizacaoId: v.id("organizacoes"),
+    partnershipId: v.id("partnerships"),
+    author: v.id("partnerUsers"),
+    authorName: v.string(),
+    text: v.string(),
+    resolvedAt: v.optional(v.number()),
+    resolvedBy: v.optional(v.id("partnerUsers")),
+  }).index("by_desk", ["organizacaoId", "partnershipId", "resolvedAt"]),
+
   /* A booking a partner made for a guest in the portal (portalBooking.ts):
      who made it, and the token of the guest's payment link
      (partners…/pagar/<token>). The orders themselves are ordinary orders

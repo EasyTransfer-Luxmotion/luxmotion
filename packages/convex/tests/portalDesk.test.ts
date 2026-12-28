@@ -98,6 +98,65 @@ async function madeInPortal(p: P, day: string, token: string, o: Record<string, 
   return id;
 }
 
+describe("hotel reception", () => {
+  test("the rolling window merges both clock formats, crosses midnight in Lisbon and skips closed trips", async () => {
+    const p = await partner("Pousada");
+    const as = await signedIn(p);
+    const since = Date.parse("2026-07-10T22:00:00Z");
+    const day = "2026-07-10";
+    await trip(p, day, { departureDate: day + "T22:59" });
+    await trip(p, day, { departureDate: day + " 23:01", status: "completed" });
+    await trip(p, day, { departureDate: day + " 23:02", status: "cancelled" });
+    await trip(await partner("Outro hotel"), day, { departureDate: day + " 23:03" });
+    const first = await trip(p, day, { departureDate: day + "T23:05", flightNumber: "TP1234" });
+    const second = await madeInPortal(p, day, "room", { departureDate: day + " 23:35" }, "Quarto 21");
+    const next = await trip(p, "2026-07-11", { departureDate: "2026-07-11 00:25" });
+    await trip(p, "2026-07-12");
+    const result = await as.query(api.portalDesk.reception, { since });
+    expect(result?.rows.map(r => r.id)).toEqual([first, second, next]);
+    expect(result?.rows[1]).toMatchObject({ reference: "Quarto 21", status: "Por pagar" });
+    expect(result?.rows[2]?.at).toBe(since + 85 * 60_000);
+    expect(result?.partial).toBe(false);
+  });
+
+  test("a quiet day leads to the first actual future pickups, not a time guessed for a tour", async () => {
+    const p = await partner("Estadia");
+    const as = await signedIn(p);
+    const since = Date.parse("2026-12-01T22:00:00Z");
+    expect((await as.query(api.portalDesk.reception, { since }))?.rows).toEqual([]);
+    await trip(p, "2026-12-02", { departureDate: "2026-12-02" });
+    const id = await trip(p, "2026-12-09");
+    await trip(p, "2026-12-10");
+    expect((await as.query(api.portalDesk.reception, { since }))?.rows.map(r => r.id)).toEqual([id]);
+  });
+
+  test("handover is shared with a colleague, isolated by hotel and unavailable after moving to events", async () => {
+    const p = await partner("Jardim");
+    const owner = await signedIn(p);
+    const other = await signedIn(await partner("Mar"));
+    const email = "colega@jardim.test";
+    await t.withIdentity(ident(ADMIN)).mutation(api.partners.invitePortalUser, { id: p.orgId, email, name: "Rui", role: "member" });
+    const member = t.withIdentity(ident(email));
+    await member.mutation(api.portal.claimInvite, {});
+    for (const text of ["   ", "a".repeat(501)]) {
+      await expect(owner.mutation(api.portalDesk.addShiftNote, { text })).rejects.toThrow(/500/);
+    }
+    const id = await owner.mutation(api.portalDesk.addShiftNote, { text: "  Rever a recolha  " });
+    expect(await member.query(api.portalDesk.handover, {})).toMatchObject([{ id, text: "Rever a recolha", author: "Ana Silva" }]);
+    expect(await other.query(api.portalDesk.handover, {})).toEqual([]);
+    await expect(other.mutation(api.portalDesk.resolveShiftNote, { id })).rejects.toThrow(/disponível/);
+    await member.mutation(api.portalDesk.resolveShiftNote, { id });
+    await owner.mutation(api.portalDesk.resolveShiftNote, { id });
+    expect(await owner.query(api.portalDesk.handover, {})).toEqual([]);
+    const open = await member.mutation(api.portalDesk.addShiftNote, { text: "Confirmar os voos" });
+    await write(db => db.patch(p.orgId, { segmento: "Weddings" }));
+    expect(await owner.query(api.portalDesk.reception, { since: Date.now() })).toBeNull();
+    expect(await owner.query(api.portalDesk.handover, {})).toEqual([]);
+    await expect(owner.mutation(api.portalDesk.resolveShiftNote, { id: open })).rejects.toThrow(/disponível/);
+    await expect(member.mutation(api.portalDesk.addShiftNote, { text: "Outra nota" })).rejects.toThrow(/receção/);
+  });
+});
+
 describe("the day's board", () => {
   test("arrivals and departures of the day in order, without cancelled ones nor another partner's", async () => {
     const a = await partner("Hotel A");

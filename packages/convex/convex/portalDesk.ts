@@ -4,7 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { eAeroporto } from "./lib/aeroportos";
-import { lisbonDay, lisbonToEpoch } from "./lib/automations/format";
+import { lisbonClock, lisbonDay, lisbonToEpoch } from "./lib/automations/format";
 import { cleanFlightNumber } from "./flights";
 import { normalizarTelefone } from "./lib/contactos";
 import { notificar } from "./lib/notificar";
@@ -112,6 +112,99 @@ export const board = query({
       week: week.map((d, i) => ({ day: d, trips: counts[i * 3]! + counts[i * 3 + 1]! + counts[i * 3 + 2]! })),
       rows,
     };
+  },
+});
+
+/* Hotel reception uses a rolling window, independent of the full calendar.
+   The client advances since every half hour and filters the current minute
+   locally. Keep tomorrow and the next booked day for the end of the shift. */
+export const reception = query({
+  args: { since: v.number() },
+  handler: async (ctx, { since }) => {
+    const p = await requirePartner(ctx);
+    if (!p.profile.hotel || !p.page) return null;
+    if (!Number.isFinite(since) || !Number.isFinite(new Date(since).getTime())) throw new ConvexError("Data inválida.");
+    const page = p.page;
+    const start = lisbonClock(since);
+    const today = start.slice(0, 10);
+    const tomorrow = plusDays(today, 1);
+    // Both formats are in the index. Read them separately so that e.g.
+    // 18:00 with a space cannot push 08:00 with a T off a busy day's list.
+    const ranges = [
+      { lower: { key: start, inclusive: true }, upper: { key: today + "T", inclusive: false } },
+      { lower: { key: start.replace(" ", "T"), inclusive: true }, upper: { key: tomorrow, inclusive: false } },
+      { lower: { key: tomorrow, inclusive: true } },
+    ];
+    const pages = await Promise.all(ranges.flatMap(bounds =>
+      (["paid", "unpaid"] as const).map(group => facts.paginate(ctx, {
+        namespace: ["partnerLeg", page._id, group], order: "asc", pageSize: MAX_DAY + 1, bounds,
+      })),
+    ));
+    // Day-only tours stay on the full calendar. Never invent a pickup time.
+    const candidates = pages.flatMap(result => result.page)
+      .map(item => ({ id: item.id, when: String(item.key).replace("T", " ") }))
+      .filter(item => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(item.when))
+      .sort((a, b) => a.when.localeCompare(b.when));
+    const nextDay = candidates.find(item => item.when.slice(0, 10) >= tomorrow)?.when.slice(0, 10);
+    const upcoming = candidates.filter(item => item.when.slice(0, 10) <= (nextDay ?? tomorrow));
+    const rows = [];
+    const now = Date.now();
+    for (const candidate of upcoming.slice(0, MAX_DAY)) {
+      const row = await deskRow(ctx, page, false, candidate.id, now);
+      if (!row) continue;
+      const at = lisbonToEpoch(row.when);
+      if (at === null || at < since) continue;
+      const { id, when, direction, guest, reference, from, to, status, flight, missing } = row;
+      rows.push({ id, when, at, direction, guest, reference, from, to, status, flight, missing });
+    }
+    return { rows, partial: upcoming.length > MAX_DAY };
+  },
+});
+
+const MAX_NOTES = 30;
+
+function openNotes(ctx: QueryCtx | MutationCtx, org: Id<"organizacoes">, page: Id<"partnerships">) {
+  return ctx.db.query("portalShiftNotes")
+    .withIndex("by_desk", q => q.eq("organizacaoId", org).eq("partnershipId", page).eq("resolvedAt", undefined))
+    .order("desc").take(MAX_NOTES);
+}
+
+export const handover = query({
+  args: {},
+  handler: async (ctx) => {
+    const p = await requirePartner(ctx);
+    if (!p.profile.hotel || !p.page) return [];
+    const notes = await openNotes(ctx, p.org._id, p.page._id);
+    return notes.map(n => ({ id: n._id, text: n.text, author: n.authorName, at: n._creationTime }));
+  },
+});
+
+export const addShiftNote = mutation({
+  args: { text: v.string() },
+  handler: async (ctx, args) => {
+    const p = await requirePartner(ctx);
+    if (!p.profile.hotel || !p.page) throw new ConvexError("A passagem de turno está disponível na receção do hotel.");
+    const text = args.text.trim();
+    if (!text || text.length > 500) throw new ConvexError("Escreva uma nota com até 500 caracteres.");
+    if ((await openNotes(ctx, p.org._id, p.page._id)).length >= MAX_NOTES) {
+      throw new ConvexError("Há 30 notas pendentes. Conclua uma antes de adicionar outra.");
+    }
+    return ctx.db.insert("portalShiftNotes", {
+      organizacaoId: p.org._id, partnershipId: p.page._id, author: p.user._id,
+      authorName: p.user.name || "Receção", text,
+    });
+  },
+});
+
+export const resolveShiftNote = mutation({
+  args: { id: v.id("portalShiftNotes") },
+  handler: async (ctx, { id }) => {
+    const p = await requirePartner(ctx);
+    const note = await ctx.db.get(id);
+    if (!p.profile.hotel || !p.page || note?.organizacaoId !== p.org._id || note.partnershipId !== p.page._id) {
+      throw new ConvexError("Esta nota não está disponível.");
+    }
+    if (note.resolvedAt === undefined) await ctx.db.patch(id, { resolvedAt: Date.now(), resolvedBy: p.user._id });
   },
 });
 
