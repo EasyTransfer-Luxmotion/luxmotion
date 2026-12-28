@@ -4,7 +4,8 @@ import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { facts, legOf, isTour, normaliseSearch, partnerLegOf, LEAD_TABLES, type LeadTable } from "./lib/orderFacts";
 import { commissionOf } from "./lib/partnerCommission";
-import { roomMatches } from "./lib/hotelDesk";
+import { hotelOf, roomMatches } from "./lib/hotelDesk";
+import { recordOperation } from "./portalOps";
 import { MIN_PAYOUT, walletOf } from "./lib/partnerWallet";
 import { chargedAmount } from "./lib/chargedAmount";
 import { somarMeses, paraDia } from "./lib/orderLabels";
@@ -687,6 +688,8 @@ export const requestChange = mutation({
       userName: p.user.name,
       createdAt: now,
     });
+    const hotel = hotelOf(p);
+    if (hotel) await recordOperation(ctx, hotel, { kind: kind === "cancel" ? "cancelRequested" : "changeRequested", orderId: o._id });
     const what = kind === "cancel" ? "o cancelamento" : "uma alteração";
     await notificar(ctx, {
       chave: `portalRequest:${rid}`,
@@ -741,6 +744,10 @@ export const cancelUnpaid = mutation({
       createdAt: Date.now(),
       done: true,
     });
+    const hotel = hotelOf(p);
+    if (hotel && made.organizacaoId === hotel.org._id && made.partnershipId === hotel.page._id) {
+      await recordOperation(ctx, hotel, { kind: "cancelled", orderId: o._id });
+    }
   },
 });
 

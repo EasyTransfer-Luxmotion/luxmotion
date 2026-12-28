@@ -13,6 +13,7 @@ import { eventPage, setWedding, tripWedding, weddingDay, weddingInfo, weddingsOn
 import { requirePartner } from "./lib/partnerAccess";
 import { guestTrips, hotelOf, marksOf, roomKey, roomMatches, stayOf, visibleTrip } from "./lib/hotelDesk";
 import { commissionOf } from "./lib/partnerCommission";
+import { assignment, noticeTrip, recordOperation, saveAssignment, taskOf } from "./portalOps";
 import { DAY_MS, directionOf, driverOf, flightKey, flightOf, guestOf, missingOf, ownTrip, payUntilOf, placeOf, portalRowOf, STATUS, wayOf } from "./lib/portalTrips";
 
 /*
@@ -201,39 +202,70 @@ function openNotes(ctx: QueryCtx | MutationCtx, org: Id<"organizacoes">, page: I
 export const handover = query({
   args: {},
   handler: async (ctx) => {
-    const p = await requirePartner(ctx);
-    if (!p.profile.hotel || !p.page) return [];
-    const notes = await openNotes(ctx, p.org._id, p.page._id);
-    return notes.map(n => ({ id: n._id, text: n.text, author: n.authorName, at: n._creationTime }));
+    const hotel = hotelOf(await requirePartner(ctx));
+    if (!hotel) return [];
+    const notes = await openNotes(ctx, hotel.org._id, hotel.page._id);
+    return Promise.all(notes.map(async n => {
+      const task = await taskOf(ctx, hotel, n._id);
+      return {
+        id: n._id, text: n.text, author: n.authorName, at: n._creationTime,
+        task: task ? {
+          version: task.version, priority: task.priority, assignee: task.assignee ?? null, dueAt: task.dueAt ?? null,
+          deadline: task.dueAt === undefined ? null : lisbonClock(task.dueAt).replace(" ", "T"),
+        } : null,
+      };
+    }));
   },
 });
 
 export const addShiftNote = mutation({
-  args: { text: v.string() },
+  args: { text: v.string(), task: v.optional(assignment), requestId: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    const p = await requirePartner(ctx);
-    if (!p.profile.hotel || !p.page) throw new ConvexError("A passagem de turno está disponível na receção do hotel.");
+    const p = hotelOf(await requirePartner(ctx));
+    if (!p) throw new ConvexError("A passagem de turno está disponível na receção do hotel.");
     const text = args.text.trim();
     if (!text || text.length > 500) throw new ConvexError("Escreva uma nota com até 500 caracteres.");
+    if (args.requestId !== undefined) {
+      if (!args.task || !/^[a-zA-Z0-9_-]{1,80}$/.test(args.requestId)) throw new ConvexError("Pedido inválido.");
+      const known = await ctx.db.query("portalOpsTasks").withIndex("by_request", q => q.eq("organizacaoId", p.org._id)
+        .eq("partnershipId", p.page._id).eq("createdBy", p.user._id).eq("requestId", args.requestId)).unique();
+      if (known) {
+        const note = await ctx.db.get(known.noteId);
+        const original = known.version === 1 ? known : known.initial;
+        const deadline = original?.dueAt === undefined ? null : lisbonClock(original.dueAt).replace(" ", "T");
+        if (!original || note?.organizacaoId !== p.org._id || note.partnershipId !== p.page._id || note.text !== text
+          || (original.assignee ?? null) !== args.task.assignee || original.priority !== args.task.priority || deadline !== args.task.deadline) {
+          throw new ConvexError("Este pedido já foi usado para outra tarefa. Reveja os dados e envie um novo pedido.");
+        }
+        return known.noteId;
+      }
+    }
     if ((await openNotes(ctx, p.org._id, p.page._id)).length >= MAX_NOTES) {
       throw new ConvexError("Há 30 notas pendentes. Conclua uma antes de adicionar outra.");
     }
-    return ctx.db.insert("portalShiftNotes", {
+    const id = await ctx.db.insert("portalShiftNotes", {
       organizacaoId: p.org._id, partnershipId: p.page._id, author: p.user._id,
       authorName: p.user.name || "Receção", text,
     });
+    if (args.task) await saveAssignment(ctx, p, id, args.task, null, args.requestId);
+    else await recordOperation(ctx, p, { kind: "noteAdded", noteId: id });
+    return id;
   },
 });
 
 export const resolveShiftNote = mutation({
-  args: { id: v.id("portalShiftNotes") },
-  handler: async (ctx, { id }) => {
-    const p = await requirePartner(ctx);
-    const note = await ctx.db.get(id);
-    if (!p.profile.hotel || !p.page || note?.organizacaoId !== p.org._id || note.partnershipId !== p.page._id) {
+  args: { id: v.id("portalShiftNotes"), version: v.optional(v.number()) },
+  handler: async (ctx, { id, version }) => {
+    const p = hotelOf(await requirePartner(ctx));
+    const note = p && await ctx.db.get(id);
+    if (!p || note?.organizacaoId !== p.org._id || note.partnershipId !== p.page._id) {
       throw new ConvexError("Esta nota não está disponível.");
     }
-    if (note.resolvedAt === undefined) await ctx.db.patch(id, { resolvedAt: Date.now(), resolvedBy: p.user._id });
+    if (note.resolvedAt !== undefined) return;
+    const task = await taskOf(ctx, p, id);
+    if (version !== undefined && (task?.version ?? 0) !== version) throw new ConvexError("Outro colega atualizou a tarefa. Reveja os dados antes de concluir.");
+    await ctx.db.patch(id, { resolvedAt: Date.now(), resolvedBy: p.user._id });
+    await recordOperation(ctx, p, { kind: task ? "taskDone" : "noteDone", noteId: id });
   },
 });
 
@@ -528,7 +560,12 @@ export const setReference = mutation({
     const outbound = await ownTrip(ctx as unknown as QueryCtx, p.page, id);
     const made = await portalRowOf(ctx as unknown as QueryCtx, outbound._id);
     if (!made) throw new ConvexError("Só as reservas feitas no portal têm referência.");
-    await ctx.db.patch(made._id, { reference: reference.trim().slice(0, 60) || undefined });
+    const next = reference.trim().slice(0, 60) || undefined;
+    await ctx.db.patch(made._id, { reference: next });
+    const hotel = hotelOf(p);
+    if (hotel && made.organizacaoId === hotel.org._id && made.partnershipId === hotel.page._id && made.reference !== next) {
+      await recordOperation(ctx, hotel, { kind: "referenceChanged", orderId: outbound._id });
+    }
   },
 });
 
@@ -654,7 +691,14 @@ export const notices = query({
       .withIndex("by_organizacao", (q) => q.eq("organizacaoId", p.org._id))
       .order("desc")
       .take(20);
-    const rows = p.profile.hotel ? recent : recent.filter((n) => n.screen !== "emails");
+    const hotel = hotelOf(p);
+    const rows = [];
+    for (const n of recent) {
+      if (!p.profile.hotel && n.screen === "emails") continue;
+      // Here "booking" announces a new reservation, not a payment.
+      if (p.profile.hotel && n.kind === "paid" && (!hotel || !(await noticeTrip(ctx, hotel, n)))) continue;
+      rows.push(n);
+    }
     const seen = p.user.noticesSeenAt ?? 0;
     return {
       unread: rows.filter((n) => n.at > seen).length,
@@ -780,6 +824,9 @@ export const markPickup = mutation({
     else await ctx.db.insert("portalPickupMarks", {
       organizacaoId: hotel.org._id, partnershipId: hotel.page._id, orderId: trip.order._id, when, ...marks,
     });
+    await recordOperation(ctx, hotel, {
+      kind: value ? field : field === "notified" ? "unnotified" : "unhandled", orderId: trip.order._id,
+    });
   },
 });
 
@@ -818,6 +865,7 @@ export const saveGuestFile = mutation({
     else await ctx.db.insert("portalHotelStays", {
       organizacaoId: hotel.org._id, partnershipId: hotel.page._id, orderId: selected.outbound._id, ...fields,
     });
+    await recordOperation(ctx, hotel, { kind: "guestFile", orderId: selected.outbound._id });
   },
 });
 

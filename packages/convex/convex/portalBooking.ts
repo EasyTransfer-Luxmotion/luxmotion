@@ -1,7 +1,7 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation } from "./functions";
 import { resolveAddons } from "./lib/addons";
 import { eAeroporto } from "./lib/aeroportos";
@@ -71,7 +71,7 @@ const vPick = v.object({
   addons: v.optional(v.array(v.string())),
 });
 
-const vTrip = {
+export const vTrip = {
   from: v.string(),
   to: v.string(),
   /* One stop on the way, like the checkout. */
@@ -497,7 +497,7 @@ export const quote = action({
   },
 });
 
-const vGuest = v.object({
+export const vGuest = v.object({
   name: v.string(),
   email: v.string(),
   phone: v.string(),
@@ -583,159 +583,162 @@ const money = (n: number) => Math.round(n * 100) / 100;
 const euros = (n: number) => new Intl.NumberFormat("pt-PT", { style: "currency", currency: "EUR" }).format(n);
 
 /* One transaction: the orders, their price and the link, or nothing. */
-export const save = internalMutation({
-  args: {
-    trip: vTripObject,
-    from: vPlace,
-    to: vPlace,
-    stop: v.optional(vPlace),
-    km: v.number(),
-    minutes: v.number(),
-    vehicleId: v.id("vehicles"),
-    guest: vGuest,
-    flight: v.optional(vFlight),
-    returnFlight: v.optional(vFlight),
-    notes: v.optional(v.string()),
-    reference: v.optional(v.string()),
-    weddingId: v.optional(v.string()),
-    seenPrice: v.number(),
-  },
-  handler: async (ctx, a) => {
-    const p = await requirePartner(ctx);
-    const page = p.page;
-    if (!page) throw new ConvexError("A sua página ainda não está pronta.");
-    const t = a.trip;
-    /* Only a car this partner's checkout offers for this group. */
-    const offered = await quotedCars(ctx, page, {
-      distance: a.km,
-      departureDate: `${t.date}:00`,
-      passengers: passengersOf(t),
-      checkedBaggage: t.luggage.checked,
-      handLuggage: t.luggage.hand,
-      backpack: t.luggage.backpack,
-    });
-    const car = await ctx.db.get(a.vehicleId);
-    if (!car || !offered.some((c) => c._id === a.vehicleId)) throw new ConvexError("Este carro já não está disponível para esta viagem. Escolha outro.");
-    const picked = await pricePicks(ctx, t);
-    const legs = t.returnDate ? 2 : 1;
-
-    const now = Date.now();
-    const stamp = `ET${now}${Math.floor(Math.random() * 1000).toString().padStart(3, "0")}`;
-    const common = {
-      partnershipName: page.name,
-      partnershipId: page._id,
-      precoDeParceiro: true,
-      passengers: passengersOf(t),
-      adults: t.adults,
-      children: t.children,
-      checkedBaggage: t.luggage.checked,
-      handbaggage: t.luggage.hand,
-      backpacks: t.luggage.backpack,
-      /* The checkout copies the extras to both legs: each leg's driver needs
-         the seats. The price counts them once per leg, from the outbound. */
-      ...t.extras,
-      pets: t.extras.smallPets + t.extras.largePets,
-      surfboards: t.extras.standardSurfboards + t.extras.largeSurfboards,
-      vehicleId: a.vehicleId,
-      vehicleName: car.name,
-      categoryId: car.categoryId,
-      quotedAt: now,
-      distance: a.km,
-      routeDurationMinutes: a.minutes,
-      customerName: a.guest.name,
-      customerEmail: a.guest.email,
-      customerPhone: a.guest.phone,
-      customerNif: a.guest.nif,
-      passengerName: a.guest.name,
-      passengerEmail: a.guest.email,
-      passengerWhatsapp: a.guest.phone,
-      language: a.guest.language,
-      driverNotes: a.notes,
-      isRoundTrip: Boolean(t.returnDate),
-      status: "draft" as const,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const outboundId = await ctx.db.insert("orders", {
-      ...common,
-      orderNumber: stamp,
-      departure: a.from,
-      arrival: a.to,
-      ...(a.stop ? { stops: [a.stop] } : {}),
-      // Same shape the checkout stores («2026-11-05 09:20»): the dashboard
-      // and the portal statement split it on the space; seconds broke that.
-      departureDate: t.date,
-      ...a.flight,
-      ...(t.returnDate ? { flightType: "IDA" as const } : {}),
-      selectedCheckoutAddons: t.options.length ? t.options.map((code) => ({ code, label: OPTIONS[code]!.label, price: OPTIONS[code]!.price * legs })) : undefined,
-      pendingCheckoutExperiences: picked.length ? picked.map((x) => x.pending) : undefined,
-    });
-    let returnId: Id<"orders"> | null = null;
-    if (t.returnDate) {
-      returnId = await ctx.db.insert("orders", {
-        ...common,
-        orderNumber: `ET${now}${Math.floor(Math.random() * 1000 + 1000).toString().padStart(3, "0")}`,
-        relatedOrderId: outboundId,
-        departure: a.to,
-        arrival: a.from,
-        departureDate: t.returnDate,
-        ...a.returnFlight,
-        flightType: "VOLTA" as const,
-      });
-      await ctx.db.patch(outboundId, { relatedOrderId: returnId });
-    }
-
-    /* The price the payment check uses (lib/precoTransfer.ts), so what the
-       guest is asked is never below what the server accepts. Its
-       experiences are a floor (the cheaper stop, no add-ons); the guest
-       pays each at its own price. */
-    const outbound = (await ctx.db.get(outboundId))!;
-    const back = returnId ? await ctx.db.get(returnId) : null;
-    const priced = await minimoDoTransfer(ctx as unknown as QueryCtx, outbound, back, t.options.map((code) => ({ code })));
-    const transfer = priced.minimo - priced.experiencias;
-    const total = money(transfer + picked.reduce((s, x) => s + x.price, 0));
-    if (Math.abs(total - a.seenPrice) >= 1) {
-      throw new ConvexError(`O preço desta viagem passou a ${euros(total)}. Veja o novo preço e confirme outra vez.`);
-    }
-    const pricedLegs = priced.snapshot.legs ?? [];
-    const backAmount = back && pricedLegs[1] ? money(pricedLegs[1].price) : 0;
-    const legFields = (l: (typeof pricedLegs)[number] | undefined, amount: number) => ({
-      paymentMethod: "ccard" as const,
-      paymentStatus: "pending" as const,
-      status: "pending" as const,
-      totalAmount: amount,
-      basePrice: amount,
-      discountAmount: 0,
-      additionalFees: 0,
-      nightTax: l && l.night > 1 ? money(l.price - l.price / l.night) : 0,
-      airportServiceFee: l && l.airport > 1 ? money(l.price - l.price / l.airport) : 0,
-      cancellationFee: 0,
-      refundFee: 0,
-      refundToOriginalPaymentMethod: true,
-      updatedAt: now,
-    });
-    /* Before the legs turn pending: the order facts file a pending leg for
-       the portal's bookings list only if this row exists (lib/orderFacts.ts). */
-    const token = newInviteToken();
-    await ctx.db.insert("portalBookings", {
-      orderId: outboundId,
-      organizacaoId: p.org._id,
-      partnershipId: page._id,
-      userId: p.user._id,
-      userName: p.user.name,
-      token,
-      reference: a.reference,
-      createdAt: now,
-    });
-    /* The outbound carries the extras, the options and the experiences,
-       like the checkout's: the return leg is only its car. */
-    await ctx.db.patch(outboundId, { ...legFields(pricedLegs[0], money(total - backAmount)), pricingSnapshot: priced.snapshot });
-    if (returnId) await ctx.db.patch(returnId, legFields(pricedLegs[1], backAmount));
-
-    if (a.weddingId) await setWedding(ctx, p, outboundId, a.weddingId, null);
-    return { id: outboundId as string, orderNumber: stamp, token, total };
-  },
+const saveArgs = v.object({
+  trip: vTripObject,
+  from: vPlace,
+  to: vPlace,
+  stop: v.optional(vPlace),
+  km: v.number(),
+  minutes: v.number(),
+  vehicleId: v.id("vehicles"),
+  guest: vGuest,
+  flight: v.optional(vFlight),
+  returnFlight: v.optional(vFlight),
+  notes: v.optional(v.string()),
+  reference: v.optional(v.string()),
+  weddingId: v.optional(v.string()),
+  seenPrice: v.number(),
 });
+
+// Reuse the caller's authenticated transaction so a group cannot claim a
+// car without the matching checkout, or save the checkout without the car.
+export async function saveBooking(ctx: MutationCtx, a: Infer<typeof saveArgs>) {
+  const p = await requirePartner(ctx);
+  const page = p.page;
+  if (!page) throw new ConvexError("A sua página ainda não está pronta.");
+  const t = a.trip;
+  /* Only a car this partner's checkout offers for this group. */
+  const offered = await quotedCars(ctx, page, {
+    distance: a.km,
+    departureDate: `${t.date}:00`,
+    passengers: passengersOf(t),
+    checkedBaggage: t.luggage.checked,
+    handLuggage: t.luggage.hand,
+    backpack: t.luggage.backpack,
+  });
+  const car = await ctx.db.get(a.vehicleId);
+  if (!car || !offered.some((c) => c._id === a.vehicleId)) throw new ConvexError("Este carro já não está disponível para esta viagem. Escolha outro.");
+  const picked = await pricePicks(ctx, t);
+  const legs = t.returnDate ? 2 : 1;
+
+  const now = Date.now();
+  const stamp = `ET${now}${Math.floor(Math.random() * 1000).toString().padStart(3, "0")}`;
+  const common = {
+    partnershipName: page.name,
+    partnershipId: page._id,
+    precoDeParceiro: true,
+    passengers: passengersOf(t),
+    adults: t.adults,
+    children: t.children,
+    checkedBaggage: t.luggage.checked,
+    handbaggage: t.luggage.hand,
+    backpacks: t.luggage.backpack,
+    /* The checkout copies the extras to both legs: each leg's driver needs
+       the seats. The price counts them once per leg, from the outbound. */
+    ...t.extras,
+    pets: t.extras.smallPets + t.extras.largePets,
+    surfboards: t.extras.standardSurfboards + t.extras.largeSurfboards,
+    vehicleId: a.vehicleId,
+    vehicleName: car.name,
+    categoryId: car.categoryId,
+    quotedAt: now,
+    distance: a.km,
+    routeDurationMinutes: a.minutes,
+    customerName: a.guest.name,
+    customerEmail: a.guest.email,
+    customerPhone: a.guest.phone,
+    customerNif: a.guest.nif,
+    passengerName: a.guest.name,
+    passengerEmail: a.guest.email,
+    passengerWhatsapp: a.guest.phone,
+    language: a.guest.language,
+    driverNotes: a.notes,
+    isRoundTrip: Boolean(t.returnDate),
+    status: "draft" as const,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const outboundId = await ctx.db.insert("orders", {
+    ...common,
+    orderNumber: stamp,
+    departure: a.from,
+    arrival: a.to,
+    ...(a.stop ? { stops: [a.stop] } : {}),
+    // Same shape the checkout stores («2026-11-05 09:20»): the dashboard
+    // and the portal statement split it on the space; seconds broke that.
+    departureDate: t.date,
+    ...a.flight,
+    ...(t.returnDate ? { flightType: "IDA" as const } : {}),
+    selectedCheckoutAddons: t.options.length ? t.options.map((code) => ({ code, label: OPTIONS[code]!.label, price: OPTIONS[code]!.price * legs })) : undefined,
+    pendingCheckoutExperiences: picked.length ? picked.map((x) => x.pending) : undefined,
+  });
+  let returnId: Id<"orders"> | null = null;
+  if (t.returnDate) {
+    returnId = await ctx.db.insert("orders", {
+      ...common,
+      orderNumber: `ET${now}${Math.floor(Math.random() * 1000 + 1000).toString().padStart(3, "0")}`,
+      relatedOrderId: outboundId,
+      departure: a.to,
+      arrival: a.from,
+      departureDate: t.returnDate,
+      ...a.returnFlight,
+      flightType: "VOLTA" as const,
+    });
+    await ctx.db.patch(outboundId, { relatedOrderId: returnId });
+  }
+
+  /* The price the payment check uses (lib/precoTransfer.ts), so what the
+     guest is asked is never below what the server accepts. Its
+     experiences are a floor (the cheaper stop, no add-ons); the guest
+     pays each at its own price. */
+  const outbound = (await ctx.db.get(outboundId))!;
+  const back = returnId ? await ctx.db.get(returnId) : null;
+  const priced = await minimoDoTransfer(ctx as unknown as QueryCtx, outbound, back, t.options.map((code) => ({ code })));
+  const transfer = priced.minimo - priced.experiencias;
+  const total = money(transfer + picked.reduce((s, x) => s + x.price, 0));
+  if (Math.abs(total - a.seenPrice) >= 1) {
+    throw new ConvexError(`O preço desta viagem passou a ${euros(total)}. Veja o novo preço e confirme outra vez.`);
+  }
+  const pricedLegs = priced.snapshot.legs ?? [];
+  const backAmount = back && pricedLegs[1] ? money(pricedLegs[1].price) : 0;
+  const legFields = (l: (typeof pricedLegs)[number] | undefined, amount: number) => ({
+    paymentMethod: "ccard" as const,
+    paymentStatus: "pending" as const,
+    status: "pending" as const,
+    totalAmount: amount,
+    basePrice: amount,
+    discountAmount: 0,
+    additionalFees: 0,
+    nightTax: l && l.night > 1 ? money(l.price - l.price / l.night) : 0,
+    airportServiceFee: l && l.airport > 1 ? money(l.price - l.price / l.airport) : 0,
+    cancellationFee: 0,
+    refundFee: 0,
+    refundToOriginalPaymentMethod: true,
+    updatedAt: now,
+  });
+  /* Before the legs turn pending: the order facts file a pending leg for
+     the portal's bookings list only if this row exists (lib/orderFacts.ts). */
+  const token = newInviteToken();
+  await ctx.db.insert("portalBookings", {
+    orderId: outboundId,
+    organizacaoId: p.org._id,
+    partnershipId: page._id,
+    userId: p.user._id,
+    userName: p.user.name,
+    token,
+    reference: a.reference,
+    createdAt: now,
+  });
+  /* The outbound carries the extras, the options and the experiences,
+     like the checkout's: the return leg is only its car. */
+  await ctx.db.patch(outboundId, { ...legFields(pricedLegs[0], money(total - backAmount)), pricingSnapshot: priced.snapshot });
+  if (returnId) await ctx.db.patch(returnId, legFields(pricedLegs[1], backAmount));
+
+  if (a.weddingId) await setWedding(ctx, p, outboundId, a.weddingId, null);
+  return { id: outboundId as string, orderNumber: stamp, token, total };
+}
+
+export const save = internalMutation({ args: saveArgs.fields, handler: saveBooking });
 
 export const recent = query({
   args: {},

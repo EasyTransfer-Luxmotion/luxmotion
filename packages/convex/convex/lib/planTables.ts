@@ -1,0 +1,32 @@
+import { defineTable } from "convex/server";
+import { v } from "convex/values";
+
+const hotel = { organizacaoId: v.id("organizacoes"), partnershipId: v.id("partnerships") };
+const place = v.object({
+  placeId: v.string(), main: v.string(), secondary: v.string(),
+  kind: v.union(v.literal("airport"), v.literal("hotel"), v.literal("station"), v.literal("address")),
+});
+export const planRoute = { from: place, to: place, stop: v.optional(place) };
+export const planRide = v.object({
+  guests: v.array(v.object({ name: v.string(), room: v.string() })),
+  flight: v.string(),
+  time: v.string(),
+});
+
+export const planTables = {
+  // Reusable places only. No passenger details, quote, order or payment link.
+  portalPlanRoutes: defineTable({ ...hotel, ...planRoute, name: v.string(), key: v.string() })
+    .index("by_route", ["organizacaoId", "partnershipId", "key"]),
+
+  portalPlanGroups: defineTable({
+    ...hotel, name: v.string(), key: v.string(), day: v.string(),
+    rides: v.array(planRide), routeId: v.optional(v.id("portalPlanRoutes")),
+  }).index("by_day", ["organizacaoId", "partnershipId", "day", "key"]),
+
+  // One checkout per car. Both directions use the same outbound order.
+  portalPlanBookings: defineTable({
+    ...hotel, groupId: v.id("portalPlanGroups"), index: v.number(), orderId: v.id("orders"),
+  })
+    .index("by_ride", ["organizacaoId", "partnershipId", "groupId", "index"])
+    .index("by_order", ["organizacaoId", "partnershipId", "orderId"]),
+};

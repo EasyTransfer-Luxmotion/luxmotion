@@ -1,0 +1,223 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { api } from "../convex/_generated/api";
+import { triggers } from "../convex/lib/triggers";
+import { plusDays } from "../convex/portalDesk";
+import { makeTest } from "./convex";
+
+let t: ReturnType<typeof makeTest>;
+const admin = "test-admin@example.test";
+const day = "2032-03-27";
+const ident = (email: string) => ({ subject: email, issuer: "test", tokenIdentifier: "test|" + email, email, emailVerified: true });
+const from = { placeId: "place-hotel-test", main: "Hotel Azul", secondary: "Lisboa", kind: "hotel" as const };
+const to = { placeId: "place-station-test", main: "Estação", secondary: "Setúbal", kind: "station" as const };
+const route = { name: "Para a estação", from, to };
+const rides = [
+  { flight: "TP 123", time: "15:00", guests: [{ name: "Ana Sousa", room: "214" }, { name: "Rui Vila", room: "215" }] },
+  { flight: "LH124", time: "16:00", guests: [{ name: "Eva Martins", room: "220" }] },
+];
+const group = { name: "Congresso", day, rides };
+const write = <T,>(fn: (db: Parameters<Parameters<typeof t.run>[0]>[0]["db"]) => Promise<T>) =>
+  t.run(async ctx => fn(triggers.wrapDB(ctx).db));
+
+beforeEach(() => {
+  vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
+  vi.stubEnv("ADMIN_EMAILS", admin);
+  vi.stubEnv("PARTNERS_BASE_URL", "https://partners.example.test");
+  vi.stubEnv("GOOGLE_MAPS_API_KEY", "fixture");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.startsWith("https://routes.googleapis.com/")) return Response.json({ routes: [{ distanceMeters: 20000, duration: "1800s" }] });
+    if (url.startsWith("https://places.googleapis.com/")) return Response.json({
+      displayName: { text: url.includes(from.placeId) ? from.main : to.main },
+      location: { latitude: 38.72, longitude: url.includes(from.placeId) ? -9.14 : -9.3 },
+    });
+    throw new Error("Unexpected request");
+  }));
+  t = makeTest();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+async function hotel(name: string) {
+  const { pageId, orgId } = await write(async db => {
+    const pageId = await db.insert("partnerships", { name, slug: name, theme: {}, status: "active", priceMarkupPercent: 15 });
+    const orgId = await db.insert("organizacoes", {
+      nome: name, nomeNormalizado: name, etiquetas: [], estadoCarteira: "ativa", criadoEm: Date.now(), atualizadoEm: Date.now(),
+      carteira: { estado: "ativa", partnershipId: pageId, commissionFrom: "2020-01-01" },
+    });
+    return { pageId, orgId };
+  });
+  const email = name + "@hotel.test";
+  await t.withIdentity(ident(admin)).mutation(api.partners.invitePortalUser, { id: orgId, email, name, role: "owner" });
+  const as = t.withIdentity(ident(email));
+  await as.mutation(api.portal.claimInvite, {});
+  const trip = (when: string, status: "paid" | "cancelled" | "completed" | "pending" = "paid", passengers = 2) =>
+    write(db => db.insert("orders", {
+      departureDate: when, departure: { location: from.main }, arrival: { location: to.main }, status,
+      paymentStatus: status === "pending" ? "pending" : "completed", isRoundTrip: false, passengers,
+      customerName: "Ana Sousa", customerEmail: "private@example.test", partnershipId: pageId, createdAt: Date.now(), updatedAt: Date.now(),
+    }));
+  return { as, trip, orgId };
+}
+
+describe("hotel planning", () => {
+  test("daily pickups and weekly/monthly totals use Lisbon dates and both time formats across DST", async () => {
+    const { as, trip } = await hotel("azul");
+    const later = await trip(day + " 18:20");
+    const first = await trip(day + "T08:30", "completed");
+    await trip(day + " 09:00", "cancelled");
+    await trip(day + " 10:00", "pending"); // abandoned checkout
+    await trip(plusDays(day, 1) + " 00:01");
+    await (await hotel("outro")).trip(day + " 11:00");
+    const agenda = await as.query(api.portalPlan.schedule, { day });
+    expect(agenda?.rows.map(r => r.id)).toEqual([first, later]);
+    expect(JSON.stringify(agenda)).not.toContain("private@");
+    for (const days of [1, 7, 42]) {
+      const result = await as.query(api.portalPlan.calendar, { first: day, days });
+      expect(result).toHaveLength(days);
+      expect(result?.[0]).toEqual({ day, trips: 2, unpaid: 0 });
+      if (days > 1) expect(result?.[1]?.trips).toBe(1);
+    }
+    await expect(as.query(api.portalPlan.calendar, { first: day, days: 43 })).rejects.toThrow(/Período/);
+    await expect(as.query(api.portalPlan.schedule, { day: "2032-02-31" })).rejects.toThrow(/Data/);
+  });
+
+  test("favorites keep only the places and optional stop, deduplicate a route and remain private", async () => {
+    const { as } = await hotel("mar");
+    const other = await hotel("sol");
+    const stop = { ...from, placeId: "another-stop", main: "Museu" };
+    const id = await as.mutation(api.portalPlan.saveRoute, { ...route, stop });
+    expect(await as.mutation(api.portalPlan.saveRoute, { ...route, stop })).toBe(id);
+    expect(await as.query(api.portalPlan.routes, {})).toEqual([{ id, ...route, stop }]);
+    expect(await other.as.query(api.portalPlan.routes, {})).toEqual([]);
+    await expect(other.as.mutation(api.portalPlan.removeRoute, { id })).rejects.toThrow(/disponível/);
+    await expect(other.as.mutation(api.portalPlan.createGroup, { ...group, routeId: id })).rejects.toThrow(/percurso/);
+    await expect(as.mutation(api.portalPlan.saveRoute, { ...route, stop: from })).rejects.toThrow(/moradas/);
+    await as.mutation(api.portalPlan.removeRoute, { id });
+    expect(await as.query(api.portalPlan.routes, {})).toEqual([]);
+  });
+
+  test("a roster creates no orders, reuses existing bookings once and never exposes other hotels", async () => {
+    const { as, trip, orgId } = await hotel("monte");
+    const other = await hotel("serra");
+    const id = await as.mutation(api.portalPlan.createGroup, group);
+    expect(await as.mutation(api.portalPlan.createGroup, group)).toBe(id);
+    expect(await t.run(ctx => ctx.db.query("orders").collect())).toHaveLength(0);
+    expect(await as.query(api.portalPlan.group, { id })).toMatchObject({ rides: [{ ...rides[0], flight: "TP123", booked: false }, rides[1]] });
+    expect(await other.as.query(api.portalPlan.group, { id })).toBeNull();
+    const orderId = await trip(day + " 15:00");
+    const link = { id, index: 0, orderId };
+    await expect(other.as.mutation(api.portalPlan.associate, link)).rejects.toThrow(/viatura/);
+    await expect(as.mutation(api.portalPlan.associate, { ...link, orderId: await other.trip(day + " 15:00") })).rejects.toThrow(/reserva/);
+    await expect(as.mutation(api.portalPlan.associate, { ...link, orderId: await trip(day, "cancelled") })).rejects.toThrow(/reserva/);
+    await expect(as.mutation(api.portalPlan.associate, { ...link, orderId: await trip(plusDays(day, 1) + " 15:00") })).rejects.toThrow(/nesse dia/);
+    await expect(as.mutation(api.portalPlan.associate, { ...link, orderId: await trip(day + " 17:00", "paid", 1) })).rejects.toThrow(/lugares/);
+    await as.mutation(api.portalPlan.associate, link);
+    await expect(as.mutation(api.portalPlan.associate, link)).rejects.toThrow(/já tem reserva/);
+    await expect(as.mutation(api.portalPlan.associate, { ...link, index: 1 })).rejects.toThrow(/reserva/);
+    await expect(as.mutation(api.portalPlan.removeDraft, { id })).rejects.toThrow(/sem reservas/);
+    expect((await as.query(api.portalPlan.groups, { paginationOpts: { cursor: null, numItems: 8 } })).page[0])
+      .toMatchObject({ guests: 3, booked: 1, count: 2 });
+    expect((await as.query(api.portalPlan.schedule, { day }))?.rows[0]?.group).toBe(group.name);
+    expect(await t.run(ctx => ctx.db.query("portalBookings").collect())).toHaveLength(0);
+    await write(db => db.patch(orgId, { segmento: "Weddings" }));
+    expect(await as.query(api.portalPlan.group, { id })).toBeNull();
+    expect(await as.query(api.portalPlan.schedule, { day })).toBeNull();
+    expect(await as.query(api.portalPlan.calendar, { first: day, days: 7 })).toBeNull();
+    await expect(as.mutation(api.portalPlan.createGroup, group)).rejects.toThrow(/receção/);
+    await expect(as.mutation(api.portalPlan.saveRoute, route)).rejects.toThrow(/receção/);
+  });
+
+  test("rejects duplicated or malformed rosters and lets the desk remove drafts", async () => {
+    const { as } = await hotel("lago");
+    await expect(as.mutation(api.portalPlan.createGroup, { ...group, rides: [rides[0]!, rides[0]!] })).rejects.toThrow(/mais de uma/);
+    await expect(as.mutation(api.portalPlan.createGroup, { ...group, rides: [{ ...rides[0]!, time: "32:90" }] })).rejects.toThrow(/hora/);
+    const id = await as.mutation(api.portalPlan.createGroup, group);
+    await as.mutation(api.portalPlan.removeDraft, { id });
+    expect(await as.query(api.portalPlan.group, { id })).toBeNull();
+  });
+
+  test("two receptionists cannot link the same booking to two cars, or free a paid cancelled booking", async () => {
+    const { as, trip, orgId } = await hotel("costa");
+    const email = "turno@costa.test";
+    await t.withIdentity(ident(admin)).mutation(api.partners.invitePortalUser, { id: orgId, email, name: "Rui", role: "member" });
+    const colleague = t.withIdentity(ident(email));
+    await colleague.mutation(api.portal.claimInvite, {});
+    const id = await as.mutation(api.portalPlan.createGroup, group);
+    const orderId = await trip(day + " 15:00");
+    const attempts = await Promise.allSettled([
+      as.mutation(api.portalPlan.associate, { id, index: 0, orderId }),
+      colleague.mutation(api.portalPlan.associate, { id, index: 1, orderId }),
+    ]);
+    expect(attempts.filter(a => a.status === "fulfilled")).toHaveLength(1);
+    await write(db => db.patch(orderId, { status: "cancelled" }));
+    const info = await colleague.query(api.portalPlan.group, { id });
+    expect(info?.rides.filter(r => r.booked)).toHaveLength(1);
+    await write(db => db.patch(orderId, { paymentStatus: "processing" }));
+    expect((await as.query(api.portalPlan.group, { id }))?.rides.filter(r => r.booked)).toHaveLength(1);
+    await expect(t.query(api.portalPlan.group, { id })).rejects.toThrow(/sessão/);
+  });
+
+  test("quotes and books through the real checkout. A retry or stale price never creates another order or payment", async () => {
+    const { as } = await hotel("rio");
+    const vehicleId = await write(db => db.insert("vehicles", {
+      name: "Sedan", passengers: 3, luggage: 3, maxBackpacks: 0, maxHandLuggage: 0, maxCheckedBaggage: 3,
+      maxChildSeats: 0, maxBabySeats: 0, maxBoosterSeats: 0, vehicleClass: "standard", hasWifi: false, isElectric: false,
+      tariff: { baseFare: 10, ratePerKm: 2, nightMultiplier: 1.2, minimum: 30 }, partnerMode: "all", showOnSite: true,
+      status: "active", order: 1,
+    } as never));
+    const id = await as.mutation(api.portalPlan.createGroup, group);
+    const trip = {
+      from: from.placeId, to: to.placeId, date: day + " 15:00", returnDate: plusDays(day, 2) + " 17:00",
+      adults: 2, children: 0, luggage: { checked: 1, hand: 0, backpack: 0 },
+      extras: { babySeats: 0, childSeats: 0, boosterSeats: 0, standardSurfboards: 0, largeSurfboards: 0, smallPets: 0, largePets: 0 },
+      options: [], picks: [],
+    };
+    const quote = await as.action(api.portalBooking.quote, trip);
+    const input = {
+      ...trip, vehicleId, seenPrice: quote.cars[0]!.total, reference: "214",
+      guest: { name: "Ana Sousa", phone: "+351900000000", email: "private@example.test", language: "pt" },
+    };
+    const args = { id, index: 0, input };
+    const outsider = await hotel("vale");
+    await expect(outsider.as.action(api.portalPlan.book, args)).rejects.toThrow(/viatura/);
+    await write(db => db.patch(outsider.orgId, { segmento: "Weddings" }));
+    await expect(outsider.as.action(api.portalPlan.book, args)).rejects.toThrow(/receção/);
+    await expect(as.action(api.portalPlan.book, { ...args, input: { ...input, date: plusDays(day, 1) + " 15:00" } })).rejects.toThrow(/dia do grupo/);
+    await expect(as.action(api.portalPlan.book, { ...args, input: { ...input, adults: 1 } })).rejects.toThrow(/lugares/);
+    await expect(as.action(api.portalPlan.book, { ...args, input: { ...input, seenPrice: 1 } })).rejects.toThrow(/preço/);
+    expect(await t.run(ctx => ctx.db.query("orders").collect())).toHaveLength(0);
+    const created = await as.action(api.portalPlan.book, args);
+    await expect(as.action(api.portalPlan.book, args)).rejects.toThrow(/já tem reserva/);
+    expect(await t.run(ctx => ctx.db.query("orders").collect())).toHaveLength(2);
+    expect(await t.run(ctx => ctx.db.query("portalBookings").collect())).toHaveLength(1);
+    expect(await as.query(api.portalBooking.payInfo, { token: created.token })).toMatchObject({ total: input.seenPrice, state: "waiting" });
+    const info = await as.query(api.portalPlan.group, { id });
+    expect(info?.rides[0]).toMatchObject({ booked: true, trip: { id: created.id, vehicle: "Sedan" } });
+    expect(info?.rides[1]?.booked).toBe(false);
+    expect(JSON.stringify(info)).not.toContain(created.token);
+    expect(JSON.stringify(info)).not.toContain("private@");
+    const counts = await as.query(api.portalPlan.calendar, { first: day, days: 7 });
+    expect(counts?.[0]?.unpaid).toBe(1);
+    expect(counts?.[2]?.unpaid).toBe(1);
+    expect((await as.query(api.portalPlan.schedule, { day: plusDays(day, 2) }))?.rows[0]?.group).toBe(group.name);
+
+    await as.mutation(api.portal.cancelUnpaid, { id: created.id });
+    expect((await as.query(api.portalPlan.group, { id }))?.rides[0]).toMatchObject({ booked: false, trip: null });
+    expect((await as.query(api.portalPlan.groups, { paginationOpts: { cursor: null, numItems: 8 } })).page[0]?.booked).toBe(0);
+    const replacement = await as.action(api.portalPlan.book, args);
+    expect(replacement.id).not.toBe(created.id);
+    expect((await as.query(api.portalBooking.payInfo, { token: created.token }))?.state).toBe("cancelled");
+    expect((await as.query(api.portalPlan.group, { id }))?.rides[0]?.trip?.id).toBe(replacement.id);
+    expect(await t.run(ctx => ctx.db.query("portalPlanBookings").collect())).toHaveLength(1);
+    await expect(as.action(api.portalPlan.book, args)).rejects.toThrow(/já tem reserva/);
+    const second = await as.action(api.portalPlan.book, {
+      id, index: 1, input: { ...input, guest: { ...input.guest, name: "Eva Martins" }, reference: "220" },
+    });
+    expect(second.id).not.toBe(replacement.id);
+    expect((await as.query(api.portalPlan.group, { id }))?.rides.map(r => r.trip?.id)).toEqual([replacement.id, second.id]);
+    expect(await t.run(ctx => ctx.db.query("portalPlanBookings").collect())).toHaveLength(2);
+  });
+});

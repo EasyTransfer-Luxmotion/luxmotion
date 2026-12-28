@@ -1,6 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { legOf, SERVICE } from "./orderFacts";
+import { profileOf } from "./partnerAccess";
 import { author } from "./partnerChanges";
 
 /*
@@ -53,7 +54,7 @@ export async function writeNotice(
 
 /* The partner behind a page, if someone of theirs uses the portal: a bell
    nobody opens is not written. */
-async function readerOf(ctx: MutationCtx, pageId: Id<"partnerships">): Promise<Id<"organizacoes"> | null> {
+async function readerOf(ctx: MutationCtx, pageId: Id<"partnerships">) {
   const org = await ctx.db
     .query("organizacoes")
     .withIndex("by_pagina", (q) => q.eq("carteira.partnershipId", pageId))
@@ -63,7 +64,9 @@ async function readerOf(ctx: MutationCtx, pageId: Id<"partnerships">): Promise<I
     .query("partnerUsers")
     .withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id))
     .first();
-  return user ? org._id : null;
+  if (!user) return null;
+  const template = org.segmento ? undefined : (await ctx.db.get(pageId))?.landingTemplate;
+  return { org: org._id, hotel: profileOf(org.segmento, template).hotel };
 }
 
 export async function onOrderForNotices(ctx: MutationCtx, before: Doc<"orders"> | null, after: Doc<"orders"> | null) {
@@ -72,34 +75,43 @@ export async function onOrderForNotices(ctx: MutationCtx, before: Doc<"orders"> 
     if (!after || after.transferOrderId) return;
     const was = before ? SERVICE.has(before.status) : false;
     const is = SERVICE.has(after.status);
-    const paid = is && !was;
+    const activated = is && !was;
+    const paymentCompleted = is && after.paymentStatus === "completed" && before?.paymentStatus !== "completed";
     /* An unpaid one too, if the partner made it: its payment link stops.
        Not when it was the partner who cancelled it, from the portal. */
     const dropped = after.status === "cancelled" && before?.status === "pending" && (await author(ctx)).source !== "portal";
     const cancelled = after.status === "cancelled" && (was || dropped);
     const moved = is && was && before!.departureDate !== after.departureDate;
     const driver = is && Boolean(after.motorista?.trim()) && before?.motorista?.trim() !== after.motorista?.trim();
-    if (!paid && !cancelled && !moved && !driver) return;
+    if (!activated && !paymentCompleted && !cancelled && !moved && !driver) return;
 
-    const { outbound } = await legOf(ctx, after);
+    const { outbound, isReturn } = await legOf(ctx, after);
     if (!outbound.partnershipId) return;
-    const org = await readerOf(ctx, outbound.partnershipId);
-    if (!org) return;
+    const reader = await readerOf(ctx, outbound.partnershipId);
+    if (!reader) return;
+    const { org, hotel } = reader;
+    // At a hotel a confirmed service may still be unpaid. Only the
+    // outbound records payment, even if both legs are updated together.
+    const announce = hotel
+      ? !isReturn && (paymentCompleted || (activated && after.paymentStatus === "completed"))
+      : activated;
+    if (!announce && !cancelled && !moved && !driver) return;
     const guest = guestOf(after);
     const trip = `${shortWhen(after.departureDate)} · ${short(after.departure.location)} → ${short(after.arrival.location)}`;
     const made = await ctx.db
       .query("portalBookings")
       .withIndex("by_order", (q) => q.eq("orderId", outbound._id))
       .first();
-    /* Paying a round trip writes both legs and is one piece of news. */
-    if (paid) {
+    // A real payment transition replaces a premature legacy notice so its
+    // timestamp, and hence unread state, reflect the payment itself.
+    if (announce) {
       await writeNotice(ctx, org, {
         key: `paid:${outbound._id}`,
         kind: made ? "paid" : "booking",
         title: made ? `${guest} pagou: reserva confirmada` : `Nova reserva pela sua página: ${guest}`,
         detail: trip,
         orderId: outbound._id,
-      });
+      }, hotel && paymentCompleted);
     }
     if (cancelled && (was || made)) await cancelledNotice(ctx, org, after, guest, trip);
     if (moved) {

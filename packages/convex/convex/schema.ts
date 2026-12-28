@@ -1,3 +1,6 @@
+import { opsTables } from "./lib/opsTables";
+import { planTables } from "./lib/planTables";
+import { salesTables } from "./lib/salesTables";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { vPricingSnapshot } from "./lib/pricingSnapshot";
@@ -57,6 +60,9 @@ export const vQuoteDetails = v.object({
 });
 
 export default defineSchema({
+  ...opsTables,
+  ...planTables,
+  ...salesTables,
   /* The drivers' app and panel. */
   ...driverTables,
   /* The partner portal's activity, reservation emails and first steps. */
