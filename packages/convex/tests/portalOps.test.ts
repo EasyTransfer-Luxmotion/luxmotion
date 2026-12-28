@@ -306,3 +306,128 @@ describe("operação da receção", () => {
     expect((await h.as.query(api.portalOps.day, { day }))?.entries).toEqual([]);
   });
 });
+
+describe("páginas da operação", () => {
+  const page = { page: 0, pageSize: 1 };
+  const minute = Math.floor(now / 60_000);
+
+  test("as tarefas em atraso vêm primeiro e o detalhe continua acessível fora da página", async () => {
+    const h = await hotel();
+    const other = await hotel("Sol");
+    const note = await h.as.mutation(api.portalDesk.addShiftNote, { text: "Nota para a equipa" });
+    const mine = await h.as.mutation(api.portalDesk.addShiftNote, { text: "Bagagem", task: { ...task, assignee: h.id } });
+    const late = await h.as.mutation(api.portalDesk.addShiftNote, {
+      text: "Recolha", task: { ...task, priority: "low", deadline: day + "T00:01" },
+    });
+    const all = { ...page, minute, mine: false };
+    expect(await h.as.query(api.portalOps.shiftPage, all)).toMatchObject({ rows: [{ id: late }], total: 3, pageCount: 3 });
+    expect(await h.as.query(api.portalOps.shiftPage, { ...all, mine: true, page: 5 })).toMatchObject({
+      rows: [{ id: mine, task: { assignee: h.id, version: 1 } }], page: 0, total: 1,
+    });
+    expect(await h.as.query(api.portalOps.shiftPage, { ...all, page: 99 })).toMatchObject({ page: 2, rows: [{ id: note }] });
+    expect(await h.as.query(api.portalOps.summary, { day })).toMatchObject({ pending: 3 });
+    expect(await h.as.query(api.portalOps.shiftDetail, { id: note })).toMatchObject({ text: "Nota para a equipa", task: null });
+    expect(await other.as.query(api.portalOps.shiftDetail, { id: note })).toBeNull();
+    expect(await h.as.query(api.portalOps.shiftDetail, { id: "inválido" })).toBeNull();
+    await h.as.mutation(api.portalDesk.resolveShiftNote, { id: note });
+    expect(await h.as.query(api.portalOps.shiftDetail, { id: note })).toBeNull();
+  });
+
+  test("a atividade permite consultar mais de 100 registos, com totais do dia inteiro", async () => {
+    const h = await hotel();
+    const other = await hotel("Sol");
+    const id = await h.as.mutation(api.portalDesk.addShiftNote, { text: "Primeira nota" });
+    await t.run(async ctx => {
+      for (let i = 1; i <= 105; i++) await ctx.db.insert("portalOpsActivity", {
+        organizacaoId: h.org, partnershipId: h.page, noteId: id, author: h.id, authorName: "Rui", at: now + i, kind: "noteDone",
+      });
+    });
+    await trip(h, day + " 10:45", "Eva", true);
+    const data = await h.as.query(api.portalOps.activityPage, { day, page: 10, pageSize: 10 });
+    expect(data).toMatchObject({ total: 107, page: 10, pageCount: 11, created: 1, finished: 105 });
+    expect(data?.rows).toHaveLength(7);
+    const detail = { id: data!.rows.find(r => r.kind === "noteAdded")!.id };
+    expect(await h.as.query(api.portalOps.activityDetail, detail)).toMatchObject({ text: "Primeira nota" });
+    expect(await other.as.query(api.portalOps.activityDetail, detail)).toBeNull();
+    expect(await h.as.query(api.portalOps.activityPage, { ...page, day: "2026-07-10" })).toMatchObject({ total: 0 });
+    await expect(h.as.query(api.portalOps.summary, { day: "2026-02-31" })).rejects.toThrow(/Data/);
+  });
+
+  test("filtra antes de paginar, agrupa os alertas e revalida o pagamento e o hotel", async () => {
+    const h = await hotel();
+    const other = await hotel("Sol");
+    const id = await trip(h, day + "T00:35", "André", true);
+    await trip(other, day + " 00:25", "Outro hotel");
+    await t.run(async ctx => {
+      await ctx.db.insert("flightChecks", {
+        key: "TP1351@" + day, checkedAt: now, status: "Delayed", arrivesScheduled: day + "T00:30", arrives: day + "T00:55",
+      });
+      await ctx.db.insert("portalNotices", {
+        organizacaoId: h.org, orderId: id, kind: "paid", key: "paid:" + id, at: now, title: "Aviso prematuro",
+      });
+      for (let i = 0; i < 103; i++) await ctx.db.insert("portalNotices", {
+        organizacaoId: h.org, orderId: id, kind: "moved", key: "moved:" + i, at: now + i, title: "Hora " + i,
+      });
+    });
+    const args = { ...page, minute };
+    const recent = await h.as.query(api.portalOps.notificationPage, { ...args, category: "moved", page: 102 });
+    expect(recent).toMatchObject({
+      rows: [{ title: "Hora 0" }], total: 103, counts: { near: 1, payment: 1, moved: 103, flight: 1, all: 106 },
+    });
+    const alerts = await h.as.query(api.portalOps.alertPage, args);
+    expect(alerts).toMatchObject({ total: 1, rows: [{ id, guest: "André", reason: expect.stringMatching(/25 min.*Por pagar.*Falta o telefone/) }] });
+    expect(JSON.stringify({ recent, alerts })).not.toMatch(/Outro hotel|private@|pagamento-privado|prematuro/);
+    await write(db => db.patch(id, { partnershipId: other.page }));
+    expect(await h.as.query(api.portalOps.notificationPage, { ...args, category: "all" })).toMatchObject({ total: 0 });
+    expect(await h.as.query(api.portalOps.alertPage, args)).toMatchObject({ total: 0 });
+  });
+});
+
+test("a escolha do responsável inclui colegas ativos após muitos convites e exclui acessos de eventos", async () => {
+  const h = await hotel();
+  await t.run(async ctx => {
+    for (let i = 0; i < 101; i++) await ctx.db.insert("partnerUsers", {
+      organizacaoId: h.org, email: "convite" + i + "@example.test", name: "Convite", role: "member",
+      status: "invited", invitedBy: "Teste", invitedAt: now,
+    });
+  });
+  const last = await colleague(h.org, "Marta");
+  expect((await h.as.query(api.portalOps.team, {}))?.members.map(m => m.id)).toEqual([h.id, last.id]);
+  const key = await h.as.mutation(api.portalDesk.addShiftNote, { text: "Tarefa", task: { ...task, assignee: last.id } });
+  const args = { minute: Math.floor(now / 60_000), page: 0, pageSize: 10 };
+  expect(await h.as.query(api.portalOps.shiftDetail, { id: key })).toMatchObject({ task: { responsible: "Marta" } });
+  await t.run(ctx => ctx.db.patch(h.org, { segmento: "Weddings" }));
+  expect(await h.as.query(api.portalOps.shiftDetail, { id: key })).toBeNull();
+  expect(await h.as.query(api.portalOps.shiftPage, { ...args, mine: false })).toBeNull();
+  expect(await h.as.query(api.portalOps.summary, { day })).toBeNull();
+  expect(await h.as.query(api.portalOps.activityPage, { day, page: 0, pageSize: 10 })).toBeNull();
+  expect(await h.as.query(api.portalOps.notificationPage, { ...args, category: "all" })).toBeNull();
+  expect(await h.as.query(api.portalOps.alertPage, args)).toBeNull();
+});
+
+test("as páginas usam o relógio de Lisboa e mantêm os contratos antigos ao ultrapassar 100 registos", async () => {
+  const h = await hotel();
+  const id = await trip(h, day + "T00:15", "Helena", true);
+  const apiArgs = { page: 0, pageSize: 20, minute: 0 };
+  const entry = await h.as.query(api.portalOps.activityPage, { day, page: 0, pageSize: 20 });
+  const detail = { id: entry!.rows[0]!.id };
+  expect(await h.as.query(api.portalOps.activityDetail, detail)).toMatchObject({ kind: "booking", orderId: id });
+  await t.run(async ctx => {
+    for (let i = 0; i < 101; i++) await ctx.db.insert("portalNotices", {
+      organizacaoId: h.org, orderId: id, kind: "moved", key: "time:" + i, at: now - i, title: "Recolha " + i,
+    });
+  });
+  const legacy = await h.as.query(api.portalOps.notifications, { day });
+  expect(legacy?.partial).toBe(true);
+  expect(legacy?.rows).toHaveLength(100);
+  const page = await h.as.query(api.portalOps.notificationPage, { ...apiArgs, category: "near" });
+  expect(page).toMatchObject({ total: 1, rows: [{ id, title: "Recolha daqui a 5 min" }], counts: { moved: 101, payment: 1 } });
+  vi.setSystemTime(now + 6 * 60_000);
+  expect(await h.as.query(api.portalOps.notificationPage, { ...apiArgs, category: "near" })).toMatchObject({
+    total: 0, counts: { moved: 101, payment: 0 },
+  });
+  expect(await h.as.query(api.portalOps.alertPage, apiArgs)).toMatchObject({ total: 0 });
+  const other = await hotel("Sol");
+  await write(db => db.patch(id, { partnershipId: other.page }));
+  expect(await h.as.query(api.portalOps.activityDetail, detail)).toBeNull();
+});

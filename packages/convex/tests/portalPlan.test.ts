@@ -74,6 +74,11 @@ describe("hotel planning", () => {
     const agenda = await as.query(api.portalPlan.schedule, { day });
     expect(agenda?.rows.map(r => r.id)).toEqual([first, later]);
     expect(JSON.stringify(agenda)).not.toContain("private@");
+    const page = (n: number) => as.query(api.portalPlan.schedulePage, { day, page: n, pageSize: 1 });
+    expect(await page(0)).toMatchObject({ rows: [{ id: first }], total: 2, page: 0, pageCount: 2 });
+    expect(await page(10)).toMatchObject({ rows: [{ id: later }], total: 2, page: 1, pageCount: 2 });
+    expect(JSON.stringify(await page(0))).not.toContain("private@");
+    await expect(as.query(api.portalPlan.schedulePage, { day, page: 1, pageSize: 0 })).rejects.toThrow(/Página/);
     for (const days of [1, 7, 42]) {
       const result = await as.query(api.portalPlan.calendar, { first: day, days });
       expect(result).toHaveLength(days);
@@ -98,6 +103,94 @@ describe("hotel planning", () => {
     await as.mutation(api.portalPlan.removeRoute, { id });
     expect(await as.query(api.portalPlan.routes, {})).toEqual([]);
   });
+
+  test("favorites page by type and read an off-page detail only in the owning hotel", async () => {
+    const { as } = await hotel("luz");
+    const other = await hotel("areia");
+    const direct = await as.mutation(api.portalPlan.saveRoute, { ...route, name: "Almada" });
+    const stop = { ...from, placeId: "another-stop", main: "Museu" };
+    const via = await as.mutation(api.portalPlan.saveRoute, { ...route, stop });
+    const first = { page: 0, pageSize: 1 };
+    const page = await as.query(api.portalPlan.routesPage, first);
+    expect(page).toMatchObject({ total: 2, pageCount: 2, rows: [{ id: direct }] });
+    expect(page.rows).toHaveLength(1);
+    expect(await as.query(api.portalPlan.routesPage, { ...first, page: 5, withStop: true }))
+      .toMatchObject({ total: 1, page: 0, rows: [{ id: via }] });
+    expect(await as.query(api.portalPlan.route, { id: via })).toEqual({ id: via, ...route, stop });
+    expect(await other.as.query(api.portalPlan.route, { id: via })).toBeNull();
+    expect((await other.as.query(api.portalPlan.routesPage, first)).total).toBe(0);
+  });
+
+  test("group pages retain vehicle indexes, guest numbers and the route across pages", async () => {
+    const { as, trip } = await hotel("onda");
+    const other = await hotel("farol");
+    const routeId = await as.mutation(api.portalPlan.saveRoute, route);
+    const id = await as.mutation(api.portalPlan.createGroup, { ...group, routeId });
+    const next = await as.mutation(api.portalPlan.createGroup, { ...group, day: plusDays(day, 1) });
+    const orderId = await trip(day + " 15:00");
+    await as.mutation(api.portalPlan.associate, { id, orderId, index: 1 });
+    const first = { page: 0, pageSize: 1 };
+    expect(await as.query(api.portalPlan.groupsPage, first)).toMatchObject({ total: 2, rows: [{ id: next }] });
+    expect(await as.query(api.portalPlan.groupsPage, { ...first, day })).toMatchObject({
+      total: 1, rows: [{ id, guests: 3, booked: 1, count: 2 }],
+    });
+    const page = await as.query(api.portalPlan.ridesPage, { ...first, page: 1, id });
+    expect(page).toMatchObject({ total: 2, routeName: route.name, booked: 1, rows: [{ index: 1, trip: { id: orderId } }] });
+    expect(JSON.stringify(page)).not.toContain("private@");
+    expect(JSON.stringify(page)).not.toContain("Rui Vila");
+    expect(page?.rows).toHaveLength(1);
+    const guests = { ...first, id, index: 0, page: 1 };
+    expect(await as.query(api.portalPlan.guestsPage, guests)).toMatchObject({ total: 2, rows: [rides[0]!.guests[1]] });
+    expect(await other.as.query(api.portalPlan.guestsPage, guests)).toBeNull();
+    expect(await other.as.query(api.portalPlan.ridesPage, { ...first, id })).toBeNull();
+    expect((await other.as.query(api.portalPlan.groupsPage, first)).total).toBe(0);
+  });
+
+  test("large group lists navigate in both directions across a day boundary and within a day", async () => {
+    const { as } = await hotel("azulejo");
+    for (let i = 0; i < 201; i++) {
+      await as.mutation(api.portalPlan.createGroup, { ...group, name: "Grupo " + String(i).padStart(3, "0") });
+    }
+    await as.mutation(api.portalPlan.createGroup, { ...group, day: plusDays(day, -1) });
+    const args = { page: 0, pageSize: 20 };
+    const first = await as.query(api.portalPlan.groupsPage, args);
+    expect(first.rows).toHaveLength(20);
+    expect(first.newer).toBe("");
+    const next = await as.query(api.portalPlan.groupsPage, { ...args, anchor: first.older });
+    expect(next.rows.map(r => r.name)).toEqual(["Grupo 000", group.name]);
+    expect(next.older).toBe("");
+    expect(await as.query(api.portalPlan.groupsPage, { ...args, anchor: next.newer, newer: true })).toEqual(first);
+    expect((await as.query(api.portalPlan.groupsPage, { ...args, anchor: first.older, day })).total).toBe(1);
+  });
+
+  test("the booking picker pages eligible trips only, beyond the old daily cutoff", async () => {
+    const { as, trip } = await hotel("duna");
+    const other = await hotel("pinhal");
+    const id = await as.mutation(api.portalPlan.createGroup, group);
+    const args = { id, index: 0, page: 1, pageSize: 1 };
+    const used = await trip(day + " 09:00");
+    await as.mutation(api.portalPlan.associate, { id, index: 1, orderId: used });
+    await trip(day + " 10:00", "cancelled");
+    await other.trip(day + " 13:00");
+    await trip(plusDays(day, 1) + " 15:00");
+    for (let i = 0; i < 120; i++) await trip(day + " 11:00", "paid", 1);
+    await trip(day + "T12:00");
+    const later = await trip(day + " 14:00");
+    const last = await as.query(api.portalPlan.schedulePage, { day, page: 6, pageSize: 20 });
+    expect(last).toMatchObject({ page: 6, total: 123, pageCount: 7 });
+    expect(last?.rows.map(r => r.when)).toEqual([" 11:00", " 12:00", " 14:00"].map(time => day + time));
+    expect(last?.rows.at(-1)?.id).toBe(later);
+    const page = await as.query(api.portalPlan.availablePage, args);
+    expect(page).toMatchObject({ total: 2, rows: [{ id: later }] });
+    expect(JSON.stringify(page)).not.toContain("private@");
+    expect(await other.as.query(api.portalPlan.availablePage, args)).toBeNull();
+    const link = { id, index: 0, orderId: later };
+    expect(await as.query(api.portalPlan.availableTrip, link)).toEqual(page?.rows[0]);
+    expect(await other.as.query(api.portalPlan.availableTrip, link)).toBeNull();
+    await as.mutation(api.portalPlan.associate, link);
+    expect(await as.query(api.portalPlan.availableTrip, link)).toBeNull();
+    expect(await as.query(api.portalPlan.availablePage, args)).toBeNull();
+  }, 20_000);
 
   test("a roster creates no orders, reuses existing bookings once and never exposes other hotels", async () => {
     const { as, trip, orgId } = await hotel("monte");

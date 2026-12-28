@@ -1,15 +1,18 @@
 import { paginationOptsValidator } from "convex/server";
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type ObjectType } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
-import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { mutation } from "./functions";
 import { lisbonDay } from "./lib/automations/format";
-import { guestTrips, visibleTrip } from "./lib/hotelDesk";
+import { guestTrips, roomMatches, visibleTrip } from "./lib/hotelDesk";
 import { facts, isTour, partnerPart } from "./lib/orderFacts";
 import { addMonthsTo } from "./lib/partnerActivity";
 import type { PartnerSource } from "./lib/partnerTables";
-import { directionOf, guestOf, placeOf, portalRowOf } from "./lib/portalTrips";
-import { checkAmount, checkMonth, checkTransfer, clean, guestKey, linksFor, matchesOffer, offerRow, paid, publishedTour, salesHotel, scope, type Hotel } from "./lib/salesData";
+import { directionOf, guestOf, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
+import { checkAmount, checkMonth, checkTransfer, clean, guestKey, linksFor, matchesOffer, monthlyFigures, offerSummary, offerRow, paid, publishedTour, salesHotel, scope, type Hotel } from "./lib/salesData";
+import { matchesSearch, pageArgs, pageOf } from "./lib/list";
+import { legsBetween, plusDays } from "./portalDesk";
 import { lossReason, shareChannel, transferOffer } from "./lib/salesTables";
 
 function goalsFor(ctx: QueryCtx, hotel: Hotel, month: string) {
@@ -56,53 +59,281 @@ export const monthPage = query({
   args: { month: v.string(), page: v.number() },
   handler: async (ctx, { month, page }) => {
     const hotel = await salesHotel(ctx);
+    return paymentPage(ctx, hotel, month, page);
+  },
+});
+
+async function paymentPage(ctx: QueryCtx, hotel: Hotel, month: string, page: number) {
+  checkMonth(month);
+  if (!Number.isSafeInteger(page) || page < 0) throw new ConvexError("Página inválida.");
+  const start = month + "-01";
+  const namespace = ["partnerTrip", hotel.page._id];
+  const bounds = { lower: { key: start, inclusive: true }, upper: { key: addMonthsTo(start, 1), inclusive: false } };
+  const total = await facts.count(ctx, { namespace, bounds });
+  const pages = Math.ceil(total / PAGE_SIZE);
+  const channels = new Map<PartnerSource, Totals>();
+  const team = hotel.user.role === "owner" ? new Map<string, Totals & { name: string }>() : null;
+  const sum = zero();
+  if (page < pages) {
+    const first = await facts.at(ctx, page * PAGE_SIZE, { namespace, bounds });
+    const items = await facts.paginate(ctx, { namespace, pageSize: PAGE_SIZE, bounds: {
+      lower: { key: first.key, id: first.id, inclusive: true }, upper: bounds.upper,
+    } });
+    await Promise.all(items.page.map(async ({ id, sumValue }) => {
+      const trip = await visibleTrip(ctx, hotel, id);
+      if (!trip || !paid(trip) || !trip.order.departureDate.startsWith(month + "-")) return;
+      const state = await ctx.db.query("orderFactState").withIndex("by_order", q => q.eq("orderId", trip.order._id)).first();
+      const part = state?.partner ?? await partnerPart(ctx, trip.order);
+      if (!part || !part.trips || part.page !== hotel.page._id) return;
+      const made = part.source === "portal" ? await portalRowOf(ctx, trip.outbound._id) : null;
+      if (made && (made.organizacaoId !== hotel.org._id || made.partnershipId !== hotel.page._id)) return;
+      const add = (row: Totals) => {
+        row.trips++;
+        if (typeof trip.order.totalAmount === "number" && Number.isFinite(part.amount)) row.revenue = cents(row.revenue + part.amount);
+        else row.unknown++;
+        // partnerTrip is the statement ledger. A legacy order may have
+        // no pricing snapshot, and today's markup can differ from its own.
+        if (Number.isFinite(sumValue)) row.commission = cents(row.commission + sumValue);
+      };
+      add(sum);
+      const channel = channels.get(part.source) ?? zero();
+      add(channel);
+      channels.set(part.source, channel);
+      if (made && team) {
+        const user = team.get(made.userId) ?? { name: made.userName, ...zero() };
+        add(user);
+        team.set(made.userId, user);
+      }
+    }));
+  }
+  return {
+    pages, count: total, sum,
+    channels: Array.from(channels, ([source, values]) => ({ source, ...values })),
+    team: team && Array.from(team, ([id, values]) => ({ id, ...values })),
+  };
+}
+
+const reportArgs = {
+  ...pageArgs, month: v.string(),
+  view: v.union(v.literal("sources"), v.literal("channels"), v.literal("losses"), v.literal("team"), v.literal("total")),
+};
+
+function reportPage(summary: ReturnType<typeof monthlyFigures>, args: ObjectType<typeof reportArgs>) {
+  const { total: figures, sources, channels, losses, team } = summary;
+  if (args.view === "team" && team === null) throw new ConvexError("Só o titular pode consultar a equipa.");
+  const rows = args.view === "sources" ? sources : args.view === "channels" ? channels :
+    args.view === "losses" ? losses : args.view === "team" ? team ?? [] : [];
+  return { ...pageOf<(typeof rows)[number]>(rows, args), figures };
+}
+
+function offersFor(ctx: QueryCtx, hotel: Hotel, month: string) {
+  checkMonth(month);
+  return ctx.db.query("portalSalesOffers").withIndex("by_month", q => q.eq("organizacaoId", hotel.org._id)
+    .eq("partnershipId", hotel.page._id).eq("month", month)).order("desc");
+}
+
+async function shareBatch(ctx: QueryCtx, hotel: Hotel, month: string, cursor: string | null) {
+  const result = await offersFor(ctx, hotel, month).paginate({ numItems: 80, cursor });
+  const shares = await Promise.all(result.page.map(row => offerRow(ctx, hotel, row)));
+  return { summary: offerSummary(shares, hotel.user.role === "owner"), next: result.isDone ? null : result.continueCursor };
+}
+
+// Most months fit in a single reactive query. Bigger months need separate
+// transactions, so the caller gets an explicit signal, never partial totals.
+export const report = query({
+  args: reportArgs,
+  handler: async (ctx, args) => {
+    const hotel = await salesHotel(ctx);
+    const paidPage = await paymentPage(ctx, hotel, args.month, 0);
+    const shares = await shareBatch(ctx, hotel, args.month, null);
+    if (paidPage.pages > 1 || shares.next !== null) return null;
+    return reportPage(monthlyFigures([paidPage], [shares.summary]), args);
+  },
+});
+
+// Read both parts at the same database revision whenever a month fits in
+// one batch. The indexed trip count is captured before filtering paid rows.
+export const reportBatch = internalQuery({
+  args: { month: v.string(), page: v.number(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { month, page, cursor }) => {
+    const hotel = await salesHotel(ctx);
+    const payments = await paymentPage(ctx, hotel, month, page);
+    const shares = page === 0 || cursor !== null ? await shareBatch(ctx, hotel, month, cursor) : null;
+    return { payments, shares };
+  },
+});
+
+type Batch = {
+  payments: Awaited<ReturnType<typeof paymentPage>>;
+  shares: Awaited<ReturnType<typeof shareBatch>> | null;
+};
+
+function batchResult({ payments, shares }: Batch) {
+  // Compare business values, not opaque pagination cursors or query order.
+  const sorted = (rows: object[]) => rows.map(row => JSON.stringify(row)).sort();
+  const summary = shares?.summary;
+  return JSON.stringify([
+    payments.count, payments.sum, sorted(payments.channels), payments.team && sorted(payments.team),
+    !!shares?.next, summary?.counts, summary && sorted(summary.channels),
+    summary && sorted(summary.losses), summary?.team && sorted(summary.team),
+  ]);
+}
+
+async function fullMonth(ctx: ActionCtx, month: string): Promise<ReturnType<typeof monthlyFigures>> {
+  const batches: { cursor: string | null; result: Batch }[] = [];
+  const read = (page: number, cursor: string | null): Promise<Batch> =>
+    ctx.runQuery(internal.portalSales.reportBatch, { month, page, cursor });
+  const changed = () => new ConvexError("As vendas mudaram. Volte a consultar o mês.");
+  let cursor: string | null = null;
+  for (let page = 0; ; page++) {
+    const result = await read(page, cursor);
+    if (page && result.payments.count !== batches[0]!.result.payments.count) throw changed();
+    batches.push({ cursor, result });
+    cursor = result.shares?.next ?? null;
+    if (page + 1 >= result.payments.pages && cursor === null) break;
+  }
+  // An insertion can shift the offset even if the page count stays the
+  // same. Recheck earlier batches for replacements and corrections too.
+  for (let page = batches.length - 2; page >= 0; page--) {
+    const batch = batches[page]!;
+    if (batchResult(batch.result) !== batchResult(await read(page, batch.cursor))) throw changed();
+  }
+  return monthlyFigures(batches.map(b => b.result.payments),
+    batches.flatMap(b => b.result.shares ? [b.result.shares.summary] : []));
+}
+
+export const largeReport = action({
+  args: reportArgs,
+  handler: async (ctx, args): Promise<ReturnType<typeof reportPage>> => reportPage(await fullMonth(ctx, args.month), args),
+});
+
+// Explicit export only. The CSV includes all the groups, regardless of which
+// view or page was visible. The previous month contributes only its totals.
+export const exportReport = action({
+  args: { month: v.string() },
+  handler: async (ctx, { month }) => {
     checkMonth(month);
-    if (!Number.isSafeInteger(page) || page < 0) throw new ConvexError("Página inválida.");
-    const start = month + "-01";
-    const namespace = ["partnerTrip", hotel.page._id];
-    const bounds = { lower: { key: start, inclusive: true }, upper: { key: addMonthsTo(start, 1), inclusive: false } };
-    const total = await facts.count(ctx, { namespace, bounds });
-    const pages = Math.ceil(total / PAGE_SIZE);
-    const channels = new Map<PartnerSource, Totals>();
-    const team = hotel.user.role === "owner" ? new Map<string, Totals & { name: string }>() : null;
-    const sum = zero();
-    if (page < pages) {
-      const first = await facts.at(ctx, page * PAGE_SIZE, { namespace, bounds });
-      const items = await facts.paginate(ctx, { namespace, pageSize: PAGE_SIZE, bounds: {
-        lower: { key: first.key, id: first.id, inclusive: true }, upper: bounds.upper,
-      } });
-      await Promise.all(items.page.map(async ({ id, sumValue }) => {
-        const trip = await visibleTrip(ctx, hotel, id);
-        if (!trip || !paid(trip) || !trip.order.departureDate.startsWith(month + "-")) return;
-        const state = await ctx.db.query("orderFactState").withIndex("by_order", q => q.eq("orderId", trip.order._id)).first();
-        const part = state?.partner ?? await partnerPart(ctx, trip.order);
-        if (!part || !part.trips || part.page !== hotel.page._id) return;
-        const made = part.source === "portal" ? await portalRowOf(ctx, trip.outbound._id) : null;
-        if (made && (made.organizacaoId !== hotel.org._id || made.partnershipId !== hotel.page._id)) return;
-        const add = (row: Totals) => {
-          row.trips++;
-          if (typeof trip.order.totalAmount === "number" && Number.isFinite(part.amount)) row.revenue = cents(row.revenue + part.amount);
-          else row.unknown++;
-          // partnerTrip is the statement ledger. A legacy order may have
-          // no pricing snapshot, and today's markup can differ from its own.
-          if (Number.isFinite(sumValue)) row.commission = cents(row.commission + sumValue);
-        };
-        add(sum);
-        const channel = channels.get(part.source) ?? zero();
-        add(channel);
-        channels.set(part.source, channel);
-        if (made && team) {
-          const user = team.get(made.userId) ?? { name: made.userName, ...zero() };
-          add(user);
-          team.set(made.userId, user);
-        }
-      }));
+    const current = await fullMonth(ctx, month);
+    const previous = await fullMonth(ctx, addMonthsTo(month + "-01", -1).slice(0, 7));
+    return { current, previous: previous.total };
+  },
+});
+
+const proposalFilter = v.union(v.literal("all"), v.literal("open"), v.literal("paid"), v.literal("lost"));
+type ProposalRow = Awaited<ReturnType<typeof offerRow>>;
+function brief(row: ProposalRow) {
+  const { id, guest, sharedAt, channel, converted, loss, by } = row;
+  const services = [row.transfer && (row.transfer.back ? "Ida e regresso" : "Transfer"), ...row.tours.map(t => t.title)];
+  return { id, guest, sharedAt, channel, converted, loss, author: by?.name ?? null, services: services.filter(Boolean).join(" · ") };
+}
+
+export const proposalPage = query({
+  args: { ...pageArgs, month: v.string(), filter: proposalFilter },
+  handler: async (ctx, args) => {
+    const hotel = await salesHotel(ctx);
+    const pageSize = Math.max(1, Math.min(100, Math.floor(args.pageSize)));
+    const wanted = Math.max(0, Math.floor(args.page));
+    let total = 0;
+    // Keep at most one page, including when a stale URL needs the last page.
+    // In the unfiltered list only resolve linked bookings for visible rows.
+    const rows: { offer: Doc<"portalSalesOffers">; row?: ProposalRow }[] = [];
+    for await (const offer of offersFor(ctx, hotel, args.month)) {
+      const row = args.filter === "all" ? undefined : await offerRow(ctx, hotel, offer);
+      if (row && (row.converted ? "paid" : row.loss ? "lost" : "open") !== args.filter) continue;
+      if (Math.floor(total / pageSize) <= wanted) {
+        if (total % pageSize === 0) rows.length = 0;
+        rows.push({ offer, row });
+      }
+      total++;
     }
+    const pageCount = Math.max(1, Math.ceil(total / pageSize));
     return {
-      pages, sum,
-      channels: Array.from(channels, ([source, values]) => ({ source, ...values })),
-      team: team && Array.from(team, ([id, values]) => ({ id, ...values })),
+      total, pageCount, pageSize, page: Math.min(wanted, pageCount - 1),
+      rows: await Promise.all(rows.map(async ({ offer, row }) => brief(row ?? await offerRow(ctx, hotel, offer)))),
     };
+  },
+});
+
+export const detail = query({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    const hotel = await salesHotel(ctx);
+    const key = ctx.db.normalizeId("portalSalesOffers", id);
+    const row = key && await ctx.db.get(key);
+    if (!row || row.organizacaoId !== hotel.org._id || row.partnershipId !== hotel.page._id) return null;
+    return offerRow(ctx, hotel, row);
+  },
+});
+
+export const tourPage = query({
+  args: { ...pageArgs, search: v.string(), route: v.string() },
+  handler: async (ctx, args) => {
+    await salesHotel(ctx);
+    const route = guestKey(args.route.replaceAll("-", " "));
+    const rows = [];
+    for await (const t of ctx.db.query("tours").withIndex("by_status", q => q.eq("status", "published")).order("desc")) {
+      if (!t.isActive || t.isUltraLuxury || !["tours", "experiences", "private"].includes(t.category)) continue;
+      const destination = t.destination.replaceAll("-", " ");
+      if (!matchesSearch(args.search.replaceAll("-", " "), [t.title, destination])) continue;
+      const schedule = await ctx.db.query("tourSchedules").withIndex("by_tour", q => q.eq("tourId", t._id))
+        .filter(q => q.eq(q.field("isActive"), true)).first();
+      if (schedule) rows.push({ title: t.title, slug: t.slug, destination, duration: t.duration ?? null,
+        nearby: !!destination && route.includes(guestKey(destination)), experience: t.category === "experiences" });
+    }
+    rows.sort((a, b) => Number(b.nearby) - Number(a.nearby) || Number(b.experience) - Number(a.experience));
+    return pageOf(rows, args);
+  },
+});
+
+export const bookingPage = query({
+  args: { ...pageArgs, search: v.string() },
+  handler: async (ctx, args) => {
+    const hotel = await salesHotel(ctx);
+    const text = guestKey(args.search);
+    const today = lisbonDay(Date.now());
+    const rows = new Map<string, { order: Doc<"orders">; room: string | null }>();
+    let partial = false;
+    if (!text) {
+      // Suggestions only. Recheck the stay with suggestion() on selection.
+      const ids = await legsBetween(ctx, hotel.page._id, plusDays(today, -7), 52, 300);
+      partial = ids.length === 300;
+      const trips = await Promise.all(ids.map(id => visibleTrip(ctx, hotel, id)));
+      const departures = new Map<string, string>();
+      for (const trip of trips) {
+        if (!trip || directionOf(trip.order) !== "departure" || trip.group === "cancelled") continue;
+        const key = guestKey(guestOf(trip.order));
+        if ((departures.get(key) ?? "") < trip.order.departureDate) departures.set(key, trip.order.departureDate);
+      }
+      const until = plusDays(today, 14);
+      for (const trip of trips) {
+        if (!trip || trip.group === "cancelled") continue;
+        const o = trip.order;
+        if (o.departureDate.slice(0, 10) > until || o.status === "pending" || o.relatedOrderId || o.isRoundTrip ||
+          isTour(o) || directionOf(o) !== "arrival" || !o.departure.placeId || !o.arrival.placeId ||
+          (departures.get(guestKey(guestOf(o))) ?? "") > o.departureDate) continue;
+        rows.set(o._id, { order: o, room: null });
+      }
+    } else {
+      const rooms = await roomMatches(ctx, hotel, text, 100);
+      partial = rooms.length >= 100;
+      for (const hit of rooms) if (hit.order.status !== "cancelled") rows.set(hit.order._id, hit);
+      if (text.length >= 2) {
+        const matches = ctx.db.query("orders").withSearchIndex("search_orders", q => q.search("searchText", text)
+          .eq("partnershipId", hotel.page._id));
+        for await (const order of matches) {
+          if (order.status === "cancelled" || rows.has(order._id)) continue;
+          const trip = await visibleTrip(ctx, hotel, order._id);
+          if (trip && trip.group !== "cancelled") rows.set(order._id, { order, room: null });
+        }
+      }
+    }
+    const items = Array.from(rows.values(), ({ order: o, room }) => ({
+      id: o._id, room, guest: guestOf(o), when: o.departureDate, number: o.orderNumber ?? null,
+      from: placeOf(o.departure), to: placeOf(o.arrival), status: STATUS[o.status] ?? o.status,
+    }));
+    items.sort((a, b) => Number(!!b.room) - Number(!!a.room) ||
+      Number(b.when >= today) - Number(a.when >= today) || (a.when >= today ? 1 : -1) * a.when.localeCompare(b.when));
+    return { ...pageOf(items, args), partial };
   },
 });
 
@@ -179,9 +410,7 @@ export const proposals = query({
   args: { month: v.string(), paginationOpts: paginationOptsValidator },
   handler: async (ctx, { month, paginationOpts }) => {
     const hotel = await salesHotel(ctx);
-    checkMonth(month);
-    const result = await ctx.db.query("portalSalesOffers").withIndex("by_month", q => q.eq("organizacaoId", hotel.org._id)
-      .eq("partnershipId", hotel.page._id).eq("month", month)).order("desc")
+    const result = await offersFor(ctx, hotel, month)
       .paginate({ ...paginationOpts, numItems: Math.min(40, paginationOpts.numItems) });
     return { ...result, page: await Promise.all(result.page.map(row => offerRow(ctx, hotel, row))) };
   },

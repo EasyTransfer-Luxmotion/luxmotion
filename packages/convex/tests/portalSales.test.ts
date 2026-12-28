@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
+import { exportReport } from "../convex/portalSales";
 import { makeTest } from "./convex";
 import { ADMIN, AIRPORT, HOTEL, colleague, partner, trip, writer, type P } from "./partners.fixtures";
 
@@ -43,6 +44,84 @@ async function pending() {
 }
 
 describe("hotel sales", () => {
+  test("filters before paging, clamps stale pages and loads the full detail only by hotel", async () => {
+    const other = await partner(t, "Norte");
+    const member = await colleague(t, hotel.orgId, "membro@example.test");
+    const original = await hotel.as.mutation(sales.recordShare, share);
+    await hotel.as.mutation(sales.setLoss, { id: original.id, version: 1, reason: "price" });
+    vi.setSystemTime(now + 1000);
+    const open = await hotel.as.mutation(sales.recordShare, { ...share, requestId: "example-2" });
+    await other.as.mutation(sales.recordShare, share);
+    const page = { month, page: 0, pageSize: 1, filter: "all" as const };
+    const first = await hotel.as.query(sales.proposalPage, page);
+    expect(first).toMatchObject({ total: 2, pageCount: 2, rows: [{ id: open.id }] });
+    expect(first.rows[0]).not.toHaveProperty("note");
+    expect(await hotel.as.query(sales.proposalPage, { ...page, page: 99 })).toMatchObject({ page: 1, rows: [{ id: original.id }] });
+    expect(await member.query(sales.proposalPage, { ...page, filter: "lost" })).toMatchObject({
+      total: 1, rows: [{ id: original.id, loss: "price", author: null }],
+    });
+    expect(await member.query(sales.detail, { id: original.id })).toMatchObject({ by: null, note: share.note });
+    expect(await other.as.query(sales.detail, { id: original.id })).toBeNull();
+    expect(await hotel.as.query(sales.detail, { id: "invalid" })).toBeNull();
+    expect(await hotel.as.query(sales.proposalPage, { ...page, month: "2026-06" })).toMatchObject({ total: 0 });
+    await expect(t.query(sales.proposalPage, page)).rejects.toThrow(/sessão/);
+  });
+
+  test("the report, state filters and CSV follow payment and cancellation and respect owner visibility", async () => {
+    const member = await colleague(t, hotel.orgId, "membro@example.test");
+    const pendingId = await pending();
+    await hotel.as.mutation(sales.recordShare, { ...share, pendingId });
+    const args = { month, page: 0, pageSize: 1 };
+    const channels = () => hotel.as.query(sales.report, { ...args, view: "channels" });
+    expect(await channels()).toMatchObject({ figures: { shared: 1, converted: 0, lost: 0, trips: 0 } });
+    await writer(t)(db => db.patch(pendingId, { status: "paid", paymentStatus: "completed" }));
+    expect(await channels()).toMatchObject({ rows: [{ channel: "email", converted: 1 }], figures: { commission: 15, revenue: 115 } });
+    expect((await hotel.as.query(sales.proposalPage, { ...args, filter: "paid" })).total).toBe(1);
+    expect(await hotel.as.query(sales.report, { ...args, view: "team" })).toMatchObject({
+      rows: [{ trips: 1, revenue: 115, shared: 1, converted: 1 }],
+    });
+    await expect(member.query(sales.report, { ...args, view: "team" })).rejects.toThrow(/titular/);
+    const csv = await member.action(sales.exportReport, { month });
+    expect(csv.current.team).toBeNull();
+    expect(JSON.stringify(csv)).not.toMatch(/Emma|Boa viagem|Rececionista|Ana Silva|@/);
+    expect(csv.previous.shared).toBe(0);
+    await writer(t)(db => db.patch(pendingId, { status: "cancelled" }));
+    expect(await channels()).toMatchObject({ figures: { converted: 0, lost: 1, revenue: 0 } });
+    expect(await hotel.as.query(sales.report, { ...args, view: "losses" })).toMatchObject({ rows: [{ loss: "cancelled", count: 1 }] });
+    expect((await hotel.as.query(sales.proposalPage, { ...args, filter: "paid" })).total).toBe(0);
+  });
+
+  test("all share batches contribute to the monthly totals and to the owner export", async () => {
+    const member = await colleague(t, hotel.orgId, "membro@example.test");
+    for (let i = 0; i < 85; i++) {
+      const by = i % 2 ? hotel.as : member;
+      await by.mutation(sales.recordShare, { ...share, channel: i % 2 ? "desk" : "email", requestId: "proposal-" + i });
+    }
+    const args = { month, view: "channels" as const, page: 1, pageSize: 1 };
+    expect(await hotel.as.query(sales.report, args)).toBeNull();
+    expect(await hotel.as.action(sales.largeReport, args)).toMatchObject({
+      total: 2, page: 1, rows: [{ channel: "desk", shared: 42 }], figures: { shared: 85, lost: 0, converted: 0 },
+    });
+    const data = await hotel.as.action(sales.exportReport, { month });
+    expect(data.current.channels).toMatchObject([{ shared: 43 }, { shared: 42 }]);
+    expect(data.current.team).toHaveLength(2);
+    expect(data.current.total.shared).toBe(85);
+    expect((await member.action(sales.exportReport, { month })).current.team).toBeNull();
+  });
+
+  test("the booking picker scopes results to this hotel, paginates room matches and skips cancellations", async () => {
+    const id = await pending();
+    await writer(t)(async db => {
+      const row = (await db.query("portalBookings").withIndex("by_order", q => q.eq("orderId", id)).first())!;
+      await db.patch(row._id, { reference: "410" });
+    });
+    const args = { page: 0, pageSize: 1, search: "410" };
+    expect(await hotel.as.query(sales.bookingPage, args)).toMatchObject({ total: 1, rows: [{ id, room: "410" }] });
+    expect((await (await partner(t, "Leste")).as.query(sales.bookingPage, args)).total).toBe(0);
+    await writer(t)(db => db.patch(id, { status: "cancelled" }));
+    expect((await hotel.as.query(sales.bookingPage, args)).total).toBe(0);
+  });
+
   test("only the owner can set goals, by hotel and month, with conflict and amount checks", async () => {
     const member = await colleague(t, hotel.orgId, "membro@example.test");
     const goal = { month, revenue: 800, commission: 93.75, version: 0 };
@@ -245,6 +324,8 @@ describe("hotel sales", () => {
     const tour = { ...share, transfer: undefined, slugs: ["barco"] };
     await expect(hotel.as.mutation(sales.recordShare, tour)).rejects.toThrow(/disponível/);
     await writer(t)(db => db.insert("tourSchedules", { tourId, activeDays: [1], timeSlots: [{ startTime: "10:00" }], isActive: true, createdAt: now, updatedAt: now }));
+    const tours = await hotel.as.query(sales.tourPage, { search: "Bárco", route: "Hotel de Lisboa", page: 0, pageSize: 1 });
+    expect(tours).toMatchObject({ total: 1, rows: [{ slug: "barco", nearby: true }] });
     const { id } = await hotel.as.mutation(sales.recordShare, tour);
     expect(await offers()).toMatchObject([{ tours: [{ slug: "barco", title: "Barco" }] }]);
     vi.setSystemTime(now + 1000);
@@ -263,12 +344,34 @@ describe("hotel sales", () => {
     await trip(t, hotel, "2026-08-01");
     const first = await report();
     const last = await hotel.as.query(sales.monthPage, { month, page: 1 });
+    const data = await hotel.as.action(sales.exportReport, { month });
+    expect(data.current.total).toMatchObject({ trips: 101, revenue: 101 * 115, commission: 101 * 15 });
     expect(first.pages).toBe(2);
     expect(first.sum.trips).toBe(100);
     expect(last.sum.trips).toBe(1);
     expect(first.sum.revenue + last.sum.revenue).toBe(101 * 115);
     expect((await hotel.as.query(sales.monthPage, { month, page: 2 })).sum.trips).toBe(0);
   });
+
+  test("an insert between the first and second batches invalidates an export even with the same page count", async () => {
+    for (let i = 0; i < 101; i++) await trip(t, hotel, day);
+    // Interleave a real write between real transactions, as two receptionists could.
+    let inserted = false;
+    const runQuery = async (...args: Parameters<typeof hotel.as.query>) => {
+      const result = await hotel.as.query(...args);
+      if (!inserted) {
+        inserted = true;
+        await trip(t, hotel, "2026-07-01", { totalAmount: 50 });
+      }
+      return result;
+    };
+    const handler = (exportReport as unknown as {
+      _handler: (ctx: { runQuery: typeof runQuery }, args: { month: string }) => Promise<unknown>;
+    })._handler;
+    await expect(handler({ runQuery }, { month })).rejects.toThrow(/vendas mudaram/);
+    const fresh = await hotel.as.action(sales.exportReport, { month });
+    expect(fresh.current.total).toMatchObject({ trips: 102, revenue: 101 * 115 + 50 });
+  }, 20_000);
 
   test("no anonymous, suspended or wedding access", async () => {
     await expect(t.query(sales.proposals, list)).rejects.toThrow(/sessão/);
