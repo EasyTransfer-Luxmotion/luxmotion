@@ -11,7 +11,9 @@ import { notificar } from "./lib/notificar";
 import { facts, isTour, legOf, normaliseSearch, partnerLegOf } from "./lib/orderFacts";
 import { eventPage, setWedding, tripWedding, weddingDay, weddingInfo, weddingsOn } from "./lib/portalWeddings";
 import { requirePartner } from "./lib/partnerAccess";
-import { DAY_MS, directionOf, driverOf, flightKey, flightOf, guestOf, missingOf, ownTrip, placeOf, portalRowOf, STATUS, wayOf } from "./lib/portalTrips";
+import { guestTrips, hotelOf, marksOf, roomKey, roomMatches, stayOf, visibleTrip } from "./lib/hotelDesk";
+import { commissionOf } from "./lib/partnerCommission";
+import { DAY_MS, directionOf, driverOf, flightKey, flightOf, guestOf, missingOf, ownTrip, payUntilOf, placeOf, portalRowOf, STATUS, wayOf } from "./lib/portalTrips";
 
 /*
  * The partner portal as a front desk uses it (Início, 2026-12-23): who
@@ -121,10 +123,10 @@ export const board = query({
 export const reception = query({
   args: { since: v.number() },
   handler: async (ctx, { since }) => {
-    const p = await requirePartner(ctx);
-    if (!p.profile.hotel || !p.page) return null;
+    const hotel = hotelOf(await requirePartner(ctx));
+    if (!hotel) return null;
     if (!Number.isFinite(since) || !Number.isFinite(new Date(since).getTime())) throw new ConvexError("Data inválida.");
-    const page = p.page;
+    const page = hotel.page;
     const start = lisbonClock(since);
     const today = start.slice(0, 10);
     const tomorrow = plusDays(today, 1);
@@ -147,17 +149,44 @@ export const reception = query({
       .sort((a, b) => a.when.localeCompare(b.when));
     const nextDay = candidates.find(item => item.when.slice(0, 10) >= tomorrow)?.when.slice(0, 10);
     const upcoming = candidates.filter(item => item.when.slice(0, 10) <= (nextDay ?? tomorrow));
-    const rows = [];
+    // Keep an independent look-back so yesterday's unfinished pickups
+    // cannot crowd the next departures out of the forward window.
+    const previous = await Promise.all((["paid", "unpaid"] as const).flatMap(group =>
+      [" ", "T"].map(separator => facts.paginate(ctx, {
+        namespace: ["partnerLeg", page._id, group], order: "desc", pageSize: MAX_DAY + 1,
+        bounds: {
+          lower: { key: today + separator, inclusive: true },
+          upper: { key: start.replace(" ", separator), inclusive: false },
+        },
+      })).concat(facts.paginate(ctx, {
+        namespace: ["partnerLeg", page._id, group], order: "desc", pageSize: MAX_DAY + 1,
+        bounds: dayBounds(plusDays(today, -1)),
+      })),
+    ));
+    const oldest = lisbonClock(since - DAY_MS);
+    const past = previous.flatMap(r => r.page)
+      .map(item => ({ id: item.id, when: String(item.key).replace("T", " ") }))
+      .filter(item => item.when.length >= 16 && item.when >= oldest)
+      .sort((a, b) => b.when.localeCompare(a.when));
+    const rows = [], recent = [];
     const now = Date.now();
-    for (const candidate of upcoming.slice(0, MAX_DAY)) {
+    for (const candidate of [...upcoming.slice(0, MAX_DAY), ...past.slice(0, MAX_DAY)]) {
+      const current = await visibleTrip(ctx, hotel, candidate.id);
+      if (!current || (current.group !== "paid" && current.group !== "unpaid")) continue;
       const row = await deskRow(ctx, page, false, candidate.id, now);
       if (!row) continue;
       const at = lisbonToEpoch(row.when);
-      if (at === null || at < since) continue;
+      if (at === null || at < since - DAY_MS) continue;
+      const stay = await stayOf(ctx, hotel, current.outbound._id);
+      const marks = await marksOf(ctx, hotel, current.order._id);
+      const active = marks?.when === row.when ? marks : null;
       const { id, when, direction, guest, reference, from, to, status, flight, missing } = row;
-      rows.push({ id, when, at, direction, guest, reference, from, to, status, flight, missing });
+      const pickup = { id, when, at, direction, guest, reference, from, to, status, flight, missing,
+        room: stay?.room || null, notified: active?.notified ?? null, handled: active?.handled ?? null };
+      if (at < since) recent.push(pickup);
+      else rows.push(pickup);
     }
-    return { rows, partial: upcoming.length > MAX_DAY };
+    return { rows, recent, partial: upcoming.length > MAX_DAY, pastPartial: past.length > MAX_DAY };
   },
 });
 
@@ -584,22 +613,26 @@ export const find = query({
   handler: async (ctx, { text }) => {
     const p = await requirePartner(ctx);
     const q = normaliseSearch(text).trim();
-    if (!p.page || q.length < 2) return [];
+    if (!p.page || (q.length < 2 && !(p.profile.hotel && /^\d$/.test(q)))) return [];
     const pageId = p.page._id;
-    const hits = await ctx.db
+    const rooms = await roomMatches(ctx, p, q, 30);
+    const room = new Map(rooms.map(r => [r.order._id, r.room]));
+    const hits = q.length < 2 ? [] : await ctx.db
       .query("orders")
       .withSearchIndex("search_orders", (x) => x.search("searchText", q).eq("partnershipId", pageId))
       .take(30);
-    const kept = [];
+    const kept = rooms.map(r => r.order);
     for (const o of hits) {
+      if (room.has(o._id)) continue;
       const leg = await partnerLegOf(ctx, o);
       if (leg?.page === pageId) kept.push(o);
     }
     const today = lisbonDay(Date.now());
     const ahead = kept.filter((o) => o.departureDate >= today).sort((a, b) => a.departureDate.localeCompare(b.departureDate));
     const past = kept.filter((o) => o.departureDate < today).sort((a, b) => b.departureDate.localeCompare(a.departureDate));
-    return [...ahead, ...past].slice(0, 8).map((o) => ({
+    return [...ahead, ...past].sort((a,b) => Number(room.has(b._id)) - Number(room.has(a._id))).slice(0, 8).map((o) => ({
       id: o._id as string,
+      room: room.get(o._id) ?? null,
       guest: guestOf(o),
       number: o.orderNumber ?? null,
       when: o.departureDate,
@@ -722,5 +755,118 @@ export const weddingPlan = query({
     }
     rows.sort((a,b) => a.when.replace("T"," ").localeCompare(b.when.replace("T"," ")));
     return { day, events: events.map(weddingInfo), rows, partial };
+  },
+});
+
+/* These are local reception records. Neither a message nor a change to the
+   transport service is triggered by checking either field. */
+export const markPickup = mutation({
+  args: { id: v.string(), when: v.string(), field: v.union(v.literal("notified"), v.literal("handled")), value: v.boolean() },
+  handler: async (ctx, { id, when, field, value }) => {
+    const hotel = hotelOf(await requirePartner(ctx));
+    const trip = hotel && await visibleTrip(ctx, hotel, id);
+    if (!hotel || !trip || !["paid", "unpaid"].includes(trip.group) || trip.order.departureDate !== when) {
+      throw new ConvexError("Esta recolha já não está disponível neste horário.");
+    }
+    const now = Date.now();
+    const at = lisbonToEpoch(when);
+    if (at === null || (field === "handled" && value && now < at)) throw new ConvexError("A hora da recolha ainda não chegou.");
+    const old = await marksOf(ctx, hotel, trip.order._id);
+    const active = old?.when === when ? old : null;
+    if (Boolean(active?.[field]) === value) return;
+    const marks = { notified: active?.notified, handled: active?.handled };
+    marks[field] = value ? { by: hotel.user.name || "Receção", at: now } : undefined;
+    if (old) await ctx.db.patch(old._id, { when, ...marks });
+    else await ctx.db.insert("portalPickupMarks", {
+      organizacaoId: hotel.org._id, partnershipId: hotel.page._id, orderId: trip.order._id, when, ...marks,
+    });
+  },
+});
+
+export const guestFile = query({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    const hotel = hotelOf(await requirePartner(ctx));
+    const selected = hotel && await visibleTrip(ctx, hotel, id);
+    if (!hotel || !selected) return null;
+    const stay = await stayOf(ctx, hotel, selected.outbound._id);
+    const history = await guestTrips(ctx, hotel, selected.outbound);
+    const trips = history.rows.map(o => ({
+      id: o._id as string, when: o.departureDate, at: lisbonToEpoch(o.departureDate),
+      from: placeOf(o.departure), to: placeOf(o.arrival), flight: o.flightNumber ?? null,
+      status: STATUS[o.status] ?? o.status, paid: o.paymentStatus === "completed",
+    })).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+    return {
+      trips, partial: history.partial, room: stay?.room ?? "", note: stay?.note ?? "",
+      version: stay?.version ?? 0, author: stay?.author ?? null, updatedAt: stay?.updatedAt ?? null,
+    };
+  },
+});
+
+export const saveGuestFile = mutation({
+  args: { id: v.string(), room: v.string(), note: v.string(), version: v.number() },
+  handler: async (ctx, args) => {
+    const hotel = hotelOf(await requirePartner(ctx));
+    const selected = hotel && await visibleTrip(ctx, hotel, args.id);
+    if (!hotel || !selected) throw new ConvexError("A ficha não está disponível.");
+    const room = args.room.trim(), note = args.note.trim();
+    if (room.length > 32 || note.length > 1000) throw new ConvexError("Use até 32 caracteres no quarto e 1000 nas observações.");
+    const old = await stayOf(ctx, hotel, selected.outbound._id);
+    if ((old?.version ?? 0) !== args.version) throw new ConvexError("Outro colega atualizou a ficha. Reveja as alterações antes de guardar.");
+    const fields = { room, roomKey: roomKey(room), note, updatedAt: Date.now(), author: hotel.user.name || "Receção", version: args.version + 1 };
+    if (old) await ctx.db.patch(old._id, fields);
+    else await ctx.db.insert("portalHotelStays", {
+      organizacaoId: hotel.org._id, partnershipId: hotel.page._id, orderId: selected.outbound._id, ...fields,
+    });
+  },
+});
+
+/* One payment per outbound, even if both legs are pending. Guest payment
+   tokens stay in the individual reservation, never in the sales summary. */
+export const paymentOpportunities = query({
+  args: { since: v.number() },
+  handler: async (ctx, { since }) => {
+    const hotel = hotelOf(await requirePartner(ctx));
+    if (!hotel || !Number.isFinite(new Date(since).getTime())) return { items: [], partial: false };
+    const pending = await facts.paginate(ctx, {
+      namespace: ["partnerLeg", hotel.page._id, "unpaid"], order: "asc", pageSize: 101,
+      bounds: { lower: { key: lisbonDay(since), inclusive: true } },
+    });
+    const items = [];
+    const seen = new Set<string>();
+    for (const candidate of pending.page.slice(0, 100)) {
+      const current = await visibleTrip(ctx, hotel, candidate.id);
+      if (!current || current.group !== "unpaid") continue;
+      const o = current.outbound;
+      if (seen.has(o._id) || o.status !== "pending" || o.paymentStatus === "completed") continue;
+      seen.add(o._id);
+      const made = await portalRowOf(ctx, o._id);
+      if (made?.organizacaoId !== hotel.org._id || made.partnershipId !== hotel.page._id) continue;
+      const until = await payUntilOf(ctx, o);
+      if (!until || until <= since) continue;
+      const back = o.relatedOrderId && await visibleTrip(ctx, hotel, o.relatedOrderId);
+      const other = back && back.outbound._id === o._id && back.group === "unpaid" ? back.order : null;
+      const priced = Boolean(o.pricingSnapshot?.legs?.length || (o.precoDeParceiro && o.totalAmount));
+      const commission = priced ? await commissionOf(ctx, o, o, false) + (other ? await commissionOf(ctx, other, o, true) : 0) : null;
+      items.push({ id: o._id as string, guest: guestOf(o), when: o.departureDate, until, commission });
+    }
+    return { items: items.sort((a, b) => a.until - b.until), partial: pending.page.length > 100 };
+  },
+});
+
+export const tourIdeas = query({
+  args: {},
+  handler: async (ctx) => {
+    if (!hotelOf(await requirePartner(ctx))) return [];
+    const published = await ctx.db.query("tours").withIndex("by_status", q => q.eq("status", "published")).order("desc").take(100);
+    const ideas = [];
+    for (const t of published) {
+      if (!t.isActive || t.isUltraLuxury || !["tours", "experiences", "private"].includes(t.category)) continue;
+      const schedule = await ctx.db.query("tourSchedules").withIndex("by_tour", q => q.eq("tourId", t._id))
+        .filter(q => q.eq(q.field("isActive"), true)).first();
+      if (schedule) ideas.push({ title: t.title, slug: t.slug, destination: t.destination, category: t.category, duration: t.duration ?? null });
+      if (ideas.length >= 24) break;
+    }
+    return ideas.sort((a, b) => Number(b.category === "experiences") - Number(a.category === "experiences"));
   },
 });

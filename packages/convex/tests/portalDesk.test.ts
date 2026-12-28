@@ -815,3 +815,98 @@ describe("wedding transfers", () => {
     expect((await admin.query(api.weddingLinks.roster,scope))?.people).toEqual(people)
   })
 });
+
+describe("hotel desk, sales and guest files", () => {
+  const since = Date.parse("2026-12-29T00:00:00Z");
+  const day = "2026-12-29";
+
+  test("late pickups survive midnight, marks can be undone and a change of time resets them without updating an order", async () => {
+    vi.useFakeTimers({ now: since, toFake: ["Date"] });
+    const hotel = await partner("Costa");
+    const as = await signedIn(hotel);
+    const stranger = await signedIn(await partner("Vizinho"));
+    const when = "2026-12-28T23:40";
+    const id = await trip(hotel, day, { departureDate: when });
+    const later = await trip(hotel, day);
+    await trip(hotel, day, { departureDate: "2026-12-28 21:00", status: "completed" });
+    const mark = { id, when, field: "notified" as const, value: true };
+    const screen = () => as.query(api.portalDesk.reception, { since });
+    const original = await t.run(ctx => ctx.db.get(id));
+    await expect(stranger.mutation(api.portalDesk.markPickup, mark)).rejects.toThrow();
+    await expect(as.mutation(api.portalDesk.markPickup, { ...mark, id: later, when: day + " 12:00", field: "handled" })).rejects.toThrow();
+    await as.mutation(api.portalDesk.markPickup, mark);
+    await as.mutation(api.portalDesk.markPickup, { ...mark, field: "handled" });
+    expect((await screen())?.recent).toMatchObject([{ id, notified: { by: "Ana Silva" }, handled: { by: "Ana Silva" } }]);
+    await as.mutation(api.portalDesk.markPickup, { ...mark, field: "handled", value: false });
+    expect((await screen())?.recent[0]?.handled).toBeNull();
+    expect(await t.run(ctx => ctx.db.get(id))).toEqual(original);
+    await write(db => db.patch(id, { departureDate: day + " 00:45" }));
+    expect((await screen())?.rows[0]).toMatchObject({ id, notified: null, handled: null });
+    await expect(as.mutation(api.portalDesk.markPickup, mark)).rejects.toThrow();
+  });
+
+  test("search by room and portal reference is hotel-only and never joins stays by room or shared inbox", async () => {
+    const hotel = await partner("Mar");
+    const as = await signedIn(hotel);
+    const outsider = await signedIn(await partner("Rio"));
+    const id = await madeInPortal(hotel, plusDays(today, 1), "d".repeat(32), {}, "Quarto 214");
+    const other = await trip(hotel, today, { customerName: "Outro hóspede" });
+    await trip(hotel, today, { customerPhone: "+351910000000" });
+    const past = await trip(hotel, plusDays(today,-30), { status: "completed" });
+    const lookup = (text: string) => as.query(api.portalDesk.find, { text });
+    expect((await lookup("214")).map(x => x.id)).toContain(id);
+    const fields = { id, room: " 7 ", note: " Confirmar a saída ", version: 0 };
+    await as.mutation(api.portalDesk.saveGuestFile, fields);
+    await as.mutation(api.portalDesk.saveGuestFile, { ...fields, id: other, note: "Outra reserva" });
+    await expect(as.mutation(api.portalDesk.saveGuestFile, fields)).rejects.toThrow(/colega/);
+    await expect(outsider.mutation(api.portalDesk.saveGuestFile, fields)).rejects.toThrow();
+    expect(await outsider.query(api.portalDesk.guestFile, { id })).toBeNull();
+    expect(await outsider.query(api.portalDesk.find, { text: "7" })).toEqual([]);
+    const file = await as.query(api.portalDesk.guestFile, { id });
+    expect(file).toMatchObject({ room: "7", note: "Confirmar a saída", version: 1 });
+    expect(file?.trips.map(r => r.id)).toEqual([past, id]);
+    expect((await lookup("Quarto 7")).map(r => r.id).sort()).toEqual([other, id].sort());
+    expect((await lookup("7")).length).toBe(2);
+    expect((await as.query(api.portal.trips, { when:"upcoming", page:0, pageSize:10, search:"7" })).total).toBe(2);
+    const screen = await as.query(api.portalDesk.reception, { since: Date.parse(today + "T00:00Z") });
+    expect(screen?.rows.find(r => r.id === id)?.room).toBe("7");
+    expect(JSON.stringify(screen)).not.toContain("Confirmar a saída");
+    expect(JSON.stringify(await t.query(api.portalBooking.payInfo, { token:"d".repeat(32) }))).not.toContain("Confirmar a saída");
+    await write(db => db.patch(hotel.orgId, { segmento: "Weddings" }));
+    expect(await as.query(api.portalDesk.guestFile, { id })).toBeNull();
+    expect(await lookup("7")).toEqual([]);
+    await expect(as.mutation(api.portalDesk.saveGuestFile, { ...fields, version: 1 })).rejects.toThrow();
+    expect((await as.query(api.portalDesk.paymentOpportunities, { since })).items).toEqual([]);
+  });
+
+  test("one payable round trip, no expired links or completed payments, only supported commission estimates", async () => {
+    const hotel = await partner("Sol");
+    const as = await signedIn(hotel);
+    const id = await madeInPortal(hotel, day, "b".repeat(32), { isRoundTrip:true });
+    const back = await trip(hotel, plusDays(day, 1), { status: "pending", paymentStatus: "pending", relatedOrderId:id });
+    await write(db => db.patch(id, { relatedOrderId: back }));
+    await madeInPortal(hotel, day, "c".repeat(32), { departureDate: day + " 00:10" });
+    const unknown = await madeInPortal(hotel, day, "e".repeat(32), { precoDeParceiro: false, departureDate: day + " 16:00" });
+    const payments = () => as.query(api.portalDesk.paymentOpportunities, { since });
+    expect((await payments()).items).toMatchObject([{ id, commission:30 }, { id:unknown, commission:null }]);
+    expect(JSON.stringify(await payments())).not.toContain("b".repeat(32));
+    await write(db => db.patch(id, { status: "paid", paymentStatus: "completed" }));
+    expect((await payments()).items.map(x=>x.id)).toEqual([unknown]);
+  });
+
+  test("ideas are published, scheduled tours and experiences only", async () => {
+    const p = await partner("Serra");
+    const as = await signedIn(p);
+    for (const [slug, status, active] of [["passeio","published",true],["rascunho","draft",true],["sem-hora","published",false]] as const) {
+      await write(async db => {
+        const tourId = await db.insert("tours",{ title:slug, slug, description:"", tourType:"tour", originalLanguage:"pt", category:"experiences",
+          destination:"lisboa", isFeatured:false, isBestSeller:false, isActive:true, status, duration:"2h", groupSize:"2", languages:["pt"], basePrice:50,
+          currency:"EUR", createdAt:since, updatedAt:since });
+        await db.insert("tourSchedules",{ tourId,activeDays:[1],timeSlots:[{startTime:"10:00"}],isActive:active,createdAt:since,updatedAt:since });
+      });
+    }
+    expect(await as.query(api.portalDesk.tourIdeas, {})).toMatchObject([{ slug:"passeio" }]);
+    await write(db => db.patch(p.orgId, { segmento: "Weddings" }));
+    expect(await as.query(api.portalDesk.tourIdeas, {})).toEqual([]);
+  });
+});

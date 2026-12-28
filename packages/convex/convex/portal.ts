@@ -4,6 +4,7 @@ import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { facts, legOf, isTour, normaliseSearch, partnerLegOf, LEAD_TABLES, type LeadTable } from "./lib/orderFacts";
 import { commissionOf } from "./lib/partnerCommission";
+import { roomMatches } from "./lib/hotelDesk";
 import { MIN_PAYOUT, walletOf } from "./lib/partnerWallet";
 import { chargedAmount } from "./lib/chargedAmount";
 import { somarMeses, paraDia } from "./lib/orderLabels";
@@ -270,15 +271,17 @@ export const trips = query({
     const counts = { all: all!, paid: per[0]!, unpaid: per[1]!, done: per[2]!, cancelled: per[3]! };
 
     const text = normaliseSearch(a.search ?? "").trim();
-    if (text.length >= 2) {
+    if (text.length >= 2 || (p.profile.hotel && /^\d$/.test(text))) {
       /* At most SEARCH_LIMIT matches, by relevance, then filtered and put in
          date order here: a guest's name finds a handful of trips. */
-      const hits = await ctx.db
+      const rooms = await roomMatches(ctx, p, text, SEARCH_LIMIT);
+      const hits = text.length < 2 ? [] : await ctx.db
         .query("orders")
         .withSearchIndex("search_orders", (q) => q.search("searchText", text).eq("partnershipId", pageId))
         .take(SEARCH_LIMIT);
       const kept: Doc<"orders">[] = [];
-      for (const o of hits) {
+      const orders = new Map([...rooms.map(r => r.order), ...hits].map(order => [order._id, order]));
+      for (const o of orders.values()) {
         const leg = await partnerLegOf(ctx, o);
         if (!leg || leg.page !== pageId) continue;
         if (status !== "all" && leg.group !== status) continue;
@@ -291,7 +294,7 @@ export const trips = query({
       const pageCount = Math.max(1, Math.ceil(total / pageSize));
       const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
       const slice = kept.slice(page * pageSize, (page + 1) * pageSize);
-      return { rows: await tripRows(ctx, p.page, p.profile.events, slice.map((o) => o._id)), total, page, pageCount, pageSize, approximate: hits.length === SEARCH_LIMIT, counts };
+      return { rows: await tripRows(ctx, p.page, p.profile.events, slice.map((o) => o._id)), total, page, pageCount, pageSize, approximate: hits.length === SEARCH_LIMIT || rooms.length >= SEARCH_LIMIT, counts };
     }
 
     const ns = status === "all" ? ["partnerLeg", pageId] : ["partnerLeg", pageId, status];

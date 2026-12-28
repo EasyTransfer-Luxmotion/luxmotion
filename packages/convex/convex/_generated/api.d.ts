@@ -166,6 +166,7 @@ import type * as lib_permissoes from "../lib/permissoes.js";
 import type * as lib_portalNotices from "../lib/portalNotices.js";
 import type * as lib_portalTrips from "../lib/portalTrips.js";
 import type * as lib_guestList from "../lib/guestList.js";
+import type * as lib_hotelDesk from "../lib/hotelDesk.js";
 import type * as lib_portalWeddings from "../lib/portalWeddings.js";
 import type * as lib_precoTours from "../lib/precoTours.js";
 import type * as lib_precoTransfer from "../lib/precoTransfer.js";
@@ -415,6 +416,7 @@ declare const fullApi: ApiFromModules<{
   "lib/portalNotices": typeof lib_portalNotices;
   "lib/portalTrips": typeof lib_portalTrips;
   "lib/guestList": typeof lib_guestList;
+  "lib/hotelDesk": typeof lib_hotelDesk;
   "lib/portalWeddings": typeof lib_portalWeddings;
   "lib/precoTours": typeof lib_precoTours;
   "lib/precoTransfer": typeof lib_precoTransfer;

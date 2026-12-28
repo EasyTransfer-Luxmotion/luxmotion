@@ -2449,6 +2449,31 @@ export default defineSchema({
     .index("by_order", ["orderId"])
     .index("by_wedding", ["partnershipId", "weddingId"]),
 
+  /* The reception's own marks are per pickup. They never update the order.
+     The guest file belongs to the stay (outbound and return), not the room. */
+  portalPickupMarks: defineTable({
+    organizacaoId: v.id("organizacoes"),
+    partnershipId: v.id("partnerships"),
+    orderId: v.id("orders"),
+    when: v.string(),
+    notified: v.optional(v.object({ by: v.string(), at: v.number() })),
+    handled: v.optional(v.object({ by: v.string(), at: v.number() })),
+  }).index("by_pickup", ["organizacaoId", "partnershipId", "orderId"]),
+
+  portalHotelStays: defineTable({
+    organizacaoId: v.id("organizacoes"),
+    partnershipId: v.id("partnerships"),
+    orderId: v.id("orders"),
+    room: v.string(),
+    roomKey: v.string(),
+    note: v.string(),
+    author: v.string(),
+    updatedAt: v.number(),
+    version: v.number(),
+  })
+    .index("by_stay", ["organizacaoId", "partnershipId", "orderId"])
+    .index("by_room", ["organizacaoId", "partnershipId", "roomKey"]),
+
   /* Open tasks passed between shifts at one hotel. A change of page or
      organisation must never move a team's notes to a different partner. */
   portalShiftNotes: defineTable({
@@ -2485,6 +2510,7 @@ export default defineSchema({
   })
     .index("by_token", ["token"])
     .index("by_order", ["orderId"])
+    .index("by_reference", ["organizacaoId", "partnershipId", "reference"])
     .index("by_organizacao", ["organizacaoId", "createdAt"]),
 
   /* A partner asking, from a booking in the portal, for a change or a
