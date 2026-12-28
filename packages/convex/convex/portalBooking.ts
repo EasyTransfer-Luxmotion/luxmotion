@@ -145,7 +145,7 @@ export const context = internalQuery({
       .withIndex("by_key", (q) => q.eq("key", "global"))
       .first();
     const pricing = await loadPricing(ctx);
-    return { minHours: settings?.minAdvanceBookingHours ?? 2, extraPrices: pricing.config.extras };
+    return { minHours: settings?.minAdvanceBookingHours ?? 2, extraPrices: pricing.config.extras, events: p.profile.events };
   },
 });
 
@@ -539,15 +539,17 @@ export const book = action({
   },
   handler: async (ctx, a): Promise<{ id: string; orderNumber: string; token: string; total: number }> => {
     const { vehicleId, guest, flight, returnFlight, notes, reference, weddingId, seenPrice, ...t } = a;
-    const { minHours } = await ctx.runQuery(internal.portalBooking.context, {});
+    const { minHours, events } = await ctx.runQuery(internal.portalBooking.context, {});
+    if (weddingId && !events) throw new ConvexError("Esta conta não tem acesso aos casamentos.");
+    const person = events ? "convidado" : "hóspede";
     checkTrip(t, minHours);
     const name = guest.name.trim().replace(/\s+/g, " ");
     const email = guest.email.trim().toLowerCase();
     const phone = guest.phone.trim();
     const nif = guest.nif?.replace(/\s+/g, "").slice(0, 20) || undefined;
-    if (name.length < 2) throw new ConvexError("Escreva o nome do hóspede.");
-    if (!EMAIL.test(email)) throw new ConvexError("O email do hóspede não parece certo. É para lá que vai a confirmação.");
-    if (phone.replace(/\D/g, "").length < 8) throw new ConvexError("Escreva o telemóvel do hóspede, com o indicativo. É por lá que o motorista fala com ele.");
+    if (name.length < 2) throw new ConvexError(`Escreva o nome do ${person}.`);
+    if (!EMAIL.test(email)) throw new ConvexError(`O email do ${person} não parece certo. É para lá que vai a confirmação.`);
+    if (phone.replace(/\D/g, "").length < 8) throw new ConvexError(`Escreva o telemóvel do ${person}, com o indicativo. É por lá que o motorista fala com ele.`);
     const r = await resolveTrip(t);
     /* From the airport the flight lands; any other way, it leaves. */
     const lands = eAeroporto(placeArg(r.from));

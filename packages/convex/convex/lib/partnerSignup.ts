@@ -13,7 +13,7 @@ import { createInvite } from "./partnerInvites";
 
 /* As the site's form words them: the segment is read out of this text
    (lib/funis.ts, segmentoDoTipo). */
-export const SIGNUP_TYPES = { hotel: "Hotel ou alojamento", agency: "Agência de viagens", wedding: "Quinta ou espaço de eventos", restaurant: "Restaurante", other: "Outro" } as const;
+export const SIGNUP_TYPES = { hotel: "Hotel ou alojamento", wedding: "Quinta ou espaço de eventos" } as const;
 export type SignupType = keyof typeof SIGNUP_TYPES;
 
 /* A Portuguese tax number is checked; a foreign one stays as written. */

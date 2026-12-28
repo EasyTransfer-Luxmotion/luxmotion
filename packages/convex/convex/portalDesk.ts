@@ -37,7 +37,7 @@ const dayBounds = (from: string, days = 1) => ({ lower: { key: from, inclusive: 
 
 /* ─── A row ────────────────────────────────────────────────────────── */
 
-async function deskRow(ctx: QueryCtx, page: Doc<"partnerships">, id: string, now: number) {
+async function deskRow(ctx: QueryCtx, page: Doc<"partnerships">, events: boolean, id: string, now: number) {
   const o = await ctx.db.get(id as Id<"orders">);
   if (!o) return null;
   const { isReturn, outbound } = await legOf(ctx, o);
@@ -53,7 +53,7 @@ async function deskRow(ctx: QueryCtx, page: Doc<"partnerships">, id: string, now
     direction,
     tour: isTour(o),
     guest: guestOf(o),
-    wedding: await tripWedding(ctx, page._id, outbound._id),
+    wedding: events ? await tripWedding(ctx, page._id, outbound._id) : null,
     reference: made?.reference ?? null,
     when: o.departureDate,
     from: placeOf(o.departure),
@@ -103,7 +103,7 @@ export const board = query({
     );
     const rows: DeskRow[] = [];
     for (const id of await legsBetween(ctx, pageId, day, 1, MAX_DAY)) {
-      const r = await deskRow(ctx, p.page, id, now);
+      const r = await deskRow(ctx, p.page, p.profile.events, id, now);
       if (r) rows.push(r);
     }
     rows.sort((a, b) => (a.when < b.when ? -1 : a.when > b.when ? 1 : 0));
@@ -135,7 +135,7 @@ export const attention = query({
 
     const items = [];
     for (const id of await legsBetween(ctx, pageId, today, LOOK_AHEAD_DAYS, LOOK_AHEAD_MAX)) {
-      const r = await deskRow(ctx, p.page, id, now);
+      const r = await deskRow(ctx, p.page, p.profile.events, id, now);
       if (!r || !r.missing.length || r.status === STATUS.completed) continue;
       const at = lisbonToEpoch(r.when);
       /* A pickup that has passed can't be fixed any more. */
@@ -448,7 +448,7 @@ export const prefill = query({
         language: outbound.language ?? "en",
         nif: made ? (outbound.customerNif ?? "") : "",
       },
-      wedding: await tripWedding(ctx, p.page._id, outbound._id),
+      wedding: p.profile.events ? await tripWedding(ctx, p.page._id, outbound._id) : null,
       reference: made?.reference ?? "",
     };
   },
@@ -523,11 +523,12 @@ export const notices = query({
   args: {},
   handler: async (ctx) => {
     const p = await requirePartner(ctx);
-    const rows = await ctx.db
+    const recent = await ctx.db
       .query("portalNotices")
       .withIndex("by_organizacao", (q) => q.eq("organizacaoId", p.org._id))
       .order("desc")
       .take(20);
+    const rows = p.profile.hotel ? recent : recent.filter((n) => n.screen !== "emails");
     const seen = p.user.noticesSeenAt ?? 0;
     return {
       unread: rows.filter((n) => n.at > seen).length,

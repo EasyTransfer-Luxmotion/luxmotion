@@ -4,7 +4,7 @@ import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { paraDia } from "./lib/orderLabels";
 import { fingerprint, missingFrom } from "./lib/otaMail";
-import { newInviteToken, requirePartner } from "./lib/partnerAccess";
+import { newInviteToken, profileOf, requirePartner } from "./lib/partnerAccess";
 import { addDays } from "./lib/partnerActivity";
 import { vMailFields, vMailSource, type MailFields } from "./lib/partnerTables";
 import { writeNotice } from "./lib/portalNotices";
@@ -37,12 +37,18 @@ const inboxOf = (ctx: QueryCtx | MutationCtx, org: Id<"organizacoes">) =>
     .withIndex("by_organizacao", (q) => q.eq("organizacaoId", org))
     .first();
 
+async function requireReception(ctx: QueryCtx | MutationCtx, role?: "owner") {
+  const p = await requirePartner(ctx, role);
+  if (!p.profile.hotel) throw new ConvexError("A caixa de reservas por email só está disponível para a receção.");
+  return p;
+}
+
 /* ─── The address ──────────────────────────────────────────────────── */
 
 export const address = query({
   args: {},
   handler: async (ctx) => {
-    const p = await requirePartner(ctx);
+    const p = await requireReception(ctx);
     const inbox = await inboxOf(ctx, p.org._id);
     return {
       /* False where no domain receives email: the screen says so. */
@@ -57,7 +63,7 @@ export const address = query({
 export const openAddress = mutation({
   args: {},
   handler: async (ctx) => {
-    const p = await requirePartner(ctx);
+    const p = await requireReception(ctx);
     if (!domainOf()) throw new ConvexError("A receção de emails ainda não está ligada. Fale com a EasyTransfer.");
     if (await inboxOf(ctx, p.org._id)) return;
     await ctx.db.insert("partnerInboxes", { organizacaoId: p.org._id, token: newInviteToken(), createdAt: Date.now(), createdBy: p.user.name || p.user.email });
@@ -69,7 +75,7 @@ export const openAddress = mutation({
 export const renewAddress = mutation({
   args: {},
   handler: async (ctx) => {
-    const p = await requirePartner(ctx, "owner");
+    const p = await requireReception(ctx, "owner");
     const inbox = await inboxOf(ctx, p.org._id);
     if (!inbox) throw new ConvexError("Ainda não há endereço para trocar.");
     await ctx.db.patch(inbox._id, { token: newInviteToken(), createdAt: Date.now(), createdBy: p.user.name || p.user.email, lastAt: undefined });
@@ -99,7 +105,7 @@ const rowOf = (m: Doc<"partnerMails">) => ({
 export const list = query({
   args: { group: vGroup, page: v.number(), pageSize: v.number() },
   handler: async (ctx, a) => {
-    const p = await requirePartner(ctx);
+    const p = await requireReception(ctx);
     const pageSize = Math.min(Math.max(1, Math.floor(a.pageSize)), 50);
     const all = await Promise.all(
       (["open", "booked", "closed"] as const).map((group) =>
@@ -126,7 +132,7 @@ export const list = query({
 export const waiting = query({
   args: {},
   handler: async (ctx) => {
-    const p = await requirePartner(ctx);
+    const p = await requireReception(ctx);
     const rows = await ctx.db
       .query("partnerMails")
       .withIndex("by_group", (q) => q.eq("organizacaoId", p.org._id).eq("group", "open"))
@@ -144,7 +150,7 @@ async function ownMail(ctx: QueryCtx | MutationCtx, org: Id<"organizacoes">, id:
 export const detail = query({
   args: { id: v.string() },
   handler: async (ctx, { id }) => {
-    const p = await requirePartner(ctx);
+    const p = await requireReception(ctx);
     const m = await ownMail(ctx, p.org._id, id);
     if (!m) return null;
     const text = await ctx.db
@@ -158,7 +164,7 @@ export const detail = query({
 export const setAside = mutation({
   args: { id: v.string(), aside: v.boolean() },
   handler: async (ctx, { id, aside }) => {
-    const p = await requirePartner(ctx);
+    const p = await requireReception(ctx);
     const m = await ownMail(ctx, p.org._id, id);
     if (!m) throw new ConvexError("Este email já não existe.");
     if (m.group === "booked") {
@@ -175,7 +181,7 @@ export const setAside = mutation({
 export const markBooked = mutation({
   args: { id: v.string(), orderId: v.string() },
   handler: async (ctx, a) => {
-    const p = await requirePartner(ctx);
+    const p = await requireReception(ctx);
     const m = await ownMail(ctx, p.org._id, a.id);
     if (!m || !p.page) throw new ConvexError("Este email já não existe.");
     const order = await ownTrip(ctx as unknown as QueryCtx, p.page, a.orderId);
@@ -211,6 +217,9 @@ export const receive = internalMutation({
       .first();
     const org = inbox ? await ctx.db.get(inbox.organizacaoId) : null;
     if (!inbox || !org?.carteira || org.carteira.estado === "suspensa" || org.carteira.estado === "terminada") return "refused";
+    // A previous address must stop accepting drafts after a change of category.
+    const page = org.carteira.partnershipId ? await ctx.db.get(org.carteira.partnershipId) : null;
+    if (!profileOf(org.segmento, page?.landingTemplate).hotel) return "refused";
     const mine = org._id;
     const seen = await ctx.db
       .query("partnerMailReceipts")

@@ -78,7 +78,7 @@ export const summary = query({
    until the end or its own limit. */
 const EXPORT_PAGE = 200;
 
-async function exportRows(ctx: QueryCtx, page: Doc<"partnerships">, from: string, to: string, cursor: string | undefined, keep?: { source?: PartnerSource; kind?: PartnerKind }) {
+async function exportRows(ctx: QueryCtx, page: Doc<"partnerships">, events: boolean, from: string, to: string, cursor: string | undefined, keep?: { source?: PartnerSource; kind?: PartnerKind }) {
   const r = await facts.paginate(ctx, {
     namespace: ["partnerTrip", page._id],
     order: "asc",
@@ -96,7 +96,7 @@ async function exportRows(ctx: QueryCtx, page: Doc<"partnerships">, from: string
     );
     ids = ids.filter((_, i) => (!keep.source || parts[i]?.source === keep.source) && (!keep.kind || parts[i]?.kind === keep.kind));
   }
-  return { rows: await tripRows(ctx, page, ids), cursor: r.isDone ? null : r.cursor };
+  return { rows: await tripRows(ctx, page, events, ids), cursor: r.isDone ? null : r.cursor };
 }
 
 export const exportPage = query({
@@ -105,7 +105,7 @@ export const exportPage = query({
     const p = await requirePartner(ctx);
     period(a.from, a.to);
     if (!p.page) return { rows: [], cursor: null };
-    return await exportRows(ctx, p.page, a.from, a.to, a.cursor, a);
+    return await exportRows(ctx, p.page, p.profile.events, a.from, a.to, a.cursor, a);
   },
 });
 

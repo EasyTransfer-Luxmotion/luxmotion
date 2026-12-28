@@ -31,6 +31,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+test("a former reception address refuses new mail when the CRM switches to events", async () => {
+  const token = await tokenOf(a);
+  await writer(t)((db) => db.patch(a.orgId, { segmento: "Weddings" }));
+  expect(await send(token, "Reserva", "Reserva 34")).toBe("refused");
+  await expect(a.as.query(api.portalInbox.waiting, {})).rejects.toThrow(/receção/);
+  expect(await t.run((ctx) => ctx.db.query("partnerMails").collect())).toEqual([]);
+});
+
 async function tokenOf(p: P) {
   await p.as.mutation(api.portalInbox.openAddress, {});
   const { address } = await p.as.query(api.portalInbox.address, {});

@@ -421,6 +421,40 @@ describe("wedding transfers", () => {
     await write(db => db.patch(p.pageId, {landingTemplate: "wedding-whitelabel"}));
     return p;
   }
+  test("a change of category closes the previous area's routes and preserves its data", async () => {
+    const p = await venue("Jardins");
+    const as = await signedIn(p);
+    const weddingId = await event(p, "Ana e Rui", today);
+    const id = await trip(p, today);
+    await as.mutation(api.portalDesk.assignWedding, { id, weddingId, expected: null });
+    const token = await as.mutation(internal.weddingLinks.create, {
+      weddingId, title: "Ana e Rui",
+      venue: { text: HOTEL.location, placeId: HOTEL.placeId, lat: HOTEL.lat, lng: HOTEL.lng },
+    });
+    const inbox = () => as.query(api.portalInbox.address, {});
+    await expect(inbox()).rejects.toThrow(/receção/);
+    await expect(as.mutation(api.portalInbox.openAddress, {})).rejects.toThrow(/receção/);
+    const admin = t.withIdentity(ident(ADMIN));
+    const category = (segmento: string) => admin.mutation(api.contactos.guardarOrganizacao, {
+      id: p.orgId, nome: p.name, etiquetas: [], segmento,
+    });
+    await expect(category("Outro")).rejects.toThrow(/Hotelaria/);
+    await category("Hotelaria");
+    expect(await admin.query(api.contactos.ficha, { tipo: "organizacoes", id: p.orgId })).toMatchObject({ perfilPortal: "hotel" });
+    expect((await as.query(api.portal.me, {})).profile).toEqual({ profile: "hotel", hotel: true, events: false });
+    expect(await inbox()).toMatchObject({ isOwner: true });
+    expect((await as.query(api.portal.leads, { page: 0, pageSize: 10 })).rows).toEqual([]);
+    expect((await as.query(api.portal.trip, { id }))?.wedding).toBeNull();
+    expect((await as.query(api.portalDesk.board, { day: today, first: today }))?.rows[0]?.wedding).toBeNull();
+    await expect(as.query(api.portalDesk.weddingPlan, { weddingId })).rejects.toThrow(/casamentos/);
+    await expect(as.mutation(api.portalDesk.assignWedding, { id, weddingId: null, expected: weddingId })).rejects.toThrow(/casamentos/);
+    await expect(as.query(api.weddingLinks.mine, { weddingId })).rejects.toThrow(/casamentos/);
+    expect(await t.query(api.weddingLinks.invitation, { token })).toBeNull();
+    await category("Weddings");
+    expect(await admin.query(api.contactos.ficha, { tipo: "organizacoes", id: p.orgId })).toMatchObject({ perfilPortal: "wedding" });
+    expect((await as.query(api.portal.trip, { id }))?.wedding?.id).toBe(weddingId);
+    await expect(inbox()).rejects.toThrow(/receção/);
+  });
   test("same names, same day, two date formats and a separate unassigned list", async () => {
     const p = await venue("Quinta");
     const as = await signedIn(p);

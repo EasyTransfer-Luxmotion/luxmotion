@@ -16,6 +16,7 @@ import {
   requirePartner,
   newInviteToken,
   partnerOpen,
+  profileOf,
   agreementOf,
 } from "./lib/partnerAccess";
 import {
@@ -53,8 +54,7 @@ async function adminEvent(
   if (
     !org ||
     !partnerOpen(org) ||
-    (org.segmento !== "Weddings" &&
-      page.landingTemplate !== "wedding-whitelabel")
+    !profileOf(org.segmento, page.landingTemplate).events
   )
     return null;
   const agreement = await agreementOf(ctx, org);

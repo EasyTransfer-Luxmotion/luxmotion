@@ -115,7 +115,21 @@ const MESSAGES: Record<Exclude<PartnerAccessState, "ok">, string> = {
   suspended: "A parceria está suspensa. Fale com a EasyTransfer.",
 };
 
-export type Partner = { user: Doc<"partnerUsers">; org: Doc<"organizacoes">; page: Doc<"partnerships"> | null };
+/* The CRM segment wins. Only organisations created before segment selection
+   may inherit their portal from the page. A transfer page is a reception. */
+export function profileOf(segment?: string, template?: string) {
+  const events = segment === "Weddings" || (!segment && template === "wedding-whitelabel");
+  return events
+    ? ({ profile: "wedding", hotel: false, events: true } as const)
+    : ({ profile: "hotel", hotel: true, events: false } as const);
+}
+
+export type Partner = {
+  user: Doc<"partnerUsers">;
+  org: Doc<"organizacoes">;
+  page: Doc<"partnerships"> | null;
+  profile: ReturnType<typeof profileOf>;
+};
 
 /* Every portal function starts here. role «owner»: managing the team,
    the payout details and asking to be paid. */
@@ -123,7 +137,7 @@ export async function requirePartner(ctx: Ctx, role?: "owner"): Promise<Partner>
   const a = await readPartnerAccess(ctx);
   if (a.state !== "ok") throw new ConvexError(MESSAGES[a.state]);
   if (role === "owner" && a.user!.role !== "owner") throw new ConvexError("Só o titular da conta pode fazer isto. Peça-lhe a ele.");
-  return { user: a.user!, org: a.org!, page: a.page };
+  return { user: a.user!, org: a.org!, page: a.page, profile: profileOf(a.org!.segmento, a.page?.landingTemplate) };
 }
 
 /* A random invitation token: 32 hex characters. */

@@ -10,6 +10,7 @@ import { local } from "./inicio";
 import { facts } from "./lib/orderFacts";
 import { mergedPage } from "./lib/orderList";
 import { welcomeSignup } from "./lib/partnerSignup";
+import { profileOf } from "./lib/partnerAccess";
 import { contactSortKey, rotuloDaOrigem, type ContactSort } from "./lib/contactFacts";
 
 /*
@@ -421,6 +422,7 @@ export const ficha = query({
       return {
         tipo,
         organizacao: { ...semFaturacao(o, verFaturacao), id: o._id as string },
+        perfilPortal: o.carteira && !o.motorista ? profileOf(o.segmento, pagina?.landingTemplate).profile : null,
         grupo: grupo ? { id: grupo._id as string, nome: grupo.nome } : null,
         estabelecimentos: estabelecimentos.map((e) => ({ id: e._id as string, nome: e.nome, localidade: e.localidade ?? null })),
         pessoas: pessoas.map((p) => ({ id: p._id as string, nome: p.nome, funcao: p.funcao ?? null, email: p.email ?? null, telefone: p.telefone ?? null })),
@@ -528,7 +530,12 @@ export const guardarOrganizacao = mutation({
       atualizadoEm: Date.now(),
     };
     if (a.id) {
-      if (!(await ctx.db.get(a.id))) throw new ConvexError("Esta organização já não existe.");
+      const current = await ctx.db.get(a.id);
+      if (!current) throw new ConvexError("Esta organização já não existe.");
+      if (current.carteira && !current.motorista && dados.segmento !== current.segmento &&
+          dados.segmento !== "Hotelaria" && dados.segmento !== "Weddings") {
+        throw new ConvexError("Escolha Hotelaria e alojamento ou Casamentos e eventos para o portal.");
+      }
       await ctx.db.patch(a.id, dados);
       return a.id;
     }

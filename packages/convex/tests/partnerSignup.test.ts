@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
-import { profileOf } from "../convex/portal";
+import { profileOf } from "../convex/lib/partnerAccess";
 import { makeTest } from "./convex";
 import { ADMIN, ident, partner, writer } from "./partners.fixtures";
 
@@ -98,14 +98,14 @@ describe("the request", () => {
 });
 
 describe("the approval", () => {
-  test("the portal combines the business segment with the public page", () => {
-    expect(profileOf("Hotelaria", "transfer")).toEqual({ profile: "hotel", hotel: true, events: false });
-    expect(profileOf("Weddings", "transfer").events).toBe(true);
-    expect(profileOf("Hotelaria", "wedding-whitelabel")).toEqual({ profile: "hotel", hotel: true, events: true });
-    expect(profileOf(undefined, "wedding-whitelabel").profile).toBe("wedding");
-    expect(profileOf("Agências e operadores").profile).toBe("agency");
-    expect(profileOf("Restauração").profile).toBe("restaurant");
-    expect(profileOf().profile).toBe("other");
+  test("the CRM chooses exactly one portal, even if the public template disagrees", () => {
+    const reception = { profile: "hotel", hotel: true, events: false };
+    const venue = { profile: "wedding", hotel: false, events: true };
+    for (const template of [undefined, "transfer", "whitelabel", "wedding-whitelabel"]) {
+      expect(profileOf("Hotelaria", template)).toEqual(reception);
+      expect(profileOf("Weddings", template)).toEqual(venue);
+      expect(profileOf(undefined, template)).toEqual(template === "wedding-whitelabel" ? venue : reception);
+    }
   });
   test("commercial approval creates an invitation with a signature gate even without a landing page", async () => {
     vi.stubEnv("PARTNER_SIGNING_REQUIRED", undefined);

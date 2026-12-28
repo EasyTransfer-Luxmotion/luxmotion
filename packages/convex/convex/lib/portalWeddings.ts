@@ -1,14 +1,14 @@
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx, MutationCtx } from "../_generated/server";
-import { agreementOf, partnerOpen, type Partner } from "./partnerAccess";
+import { agreementOf, partnerOpen, profileOf, type Partner } from "./partnerAccess";
 
 type Reader = Pick<QueryCtx, "db">;
 type PageId = Id<"partnerships">;
 type Wedding = Doc<"weddingQuoteSubmissions">;
 
 export function eventPage(p: Partner) {
-  if (!p.page || (p.org.segmento !== "Weddings" && p.page.landingTemplate !== "wedding-whitelabel")) {
+  if (!p.page || !p.profile.events) {
     throw new ConvexError("Esta conta não tem acesso aos casamentos.");
   }
   return p.page;
@@ -136,7 +136,7 @@ export async function accessibleWedding(ctx: QueryCtx | MutationCtx, link: Doc<"
     !partnerOpen(org) ||
     org.carteira?.partnershipId !== page._id ||
     wedding?.partnershipId !== page._id ||
-    (org.segmento !== "Weddings" && page.landingTemplate !== "wedding-whitelabel")
+    !profileOf(org.segmento, page.landingTemplate).events
   )
     return null;
   const agreement = await agreementOf(ctx, org);

@@ -14,7 +14,7 @@ import { notificar } from "./lib/notificar";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { PARTNER_SOURCES, type PartnerSource } from "./lib/partnerTables";
 import { tripWedding, weddingDay } from "./lib/portalWeddings";
-import { agreementOf, readPartnerAccess, requirePartner } from "./lib/partnerAccess";
+import { agreementOf, profileOf, readPartnerAccess, requirePartner } from "./lib/partnerAccess";
 import { createInvite, inviteLink, portfolioListOf } from "./lib/partnerInvites";
 import { directionOf, driverOf, flightOf, guestOf, missingOf, ownTrip, payUntilOf, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
 
@@ -58,15 +58,6 @@ const LEAD_STATUS: Record<string, string> = {
   approved: "Aceite",
   rejected: "Recusado",
 };
-
-/* The commercial segment and the public page can supply different
-   capabilities. A hotel can also have a wedding quotation page. */
-export function profileOf(segment?: string, template?: string) {
-  const events = segment === "Weddings" || template === "wedding-whitelabel";
-  const hotel = segment === "Hotelaria";
-  const profile = hotel ? "hotel" : events ? "wedding" : segment === "Agências e operadores" ? "agency" : segment === "Restauração" ? "restaurant" : "other";
-  return { profile, events, hotel };
-}
 
 /* ─── Who is signed in ─────────────────────────────────────────────── */
 
@@ -163,7 +154,7 @@ export const callerPartner = internalQuery({
 
 /* ─── Início ───────────────────────────────────────────────────────── */
 
-export async function tripRows(ctx: QueryCtx, page: Doc<"partnerships">, ids: string[]) {
+export async function tripRows(ctx: QueryCtx, page: Doc<"partnerships">, events: boolean, ids: string[]) {
   const docs = (await Promise.all(ids.map((id) => ctx.db.get(id as Id<"orders">)))).filter((o): o is Doc<"orders"> => o !== null);
   const rows = [];
   for (const o of docs) {
@@ -176,7 +167,7 @@ export async function tripRows(ctx: QueryCtx, page: Doc<"partnerships">, ids: st
       leg: o.isRoundTrip || o.relatedOrderId ? (isReturn ? "Volta" : "Ida") : null,
       kind: isTour(o) ? "Tour ou evento" : "Transfer",
       guest: guestOf(o),
-      wedding: await tripWedding(ctx, page._id, outbound._id),
+      wedding: events ? await tripWedding(ctx, page._id, outbound._id) : null,
       reference: (await portalRowOf(ctx, outbound._id))?.reference ?? null,
       direction: directionOf(o),
       driverName: o.motorista?.trim() || null,
@@ -215,7 +206,7 @@ export const overview = query({
       facts.countBatch(ctx, byCreation(out)),
       facts.sumBatch(ctx, byCreation(out)),
       facts.sumBatch(ctx, byCreation(ret)),
-      facts.countBatch(ctx, byCreation(leads)),
+      p.profile.events ? facts.countBatch(ctx, byCreation(leads)) : [],
       facts.sumBatch(ctx, byTrip),
     ]);
     /* Paid trips and the portal bookings still waiting for the guest to pay:
@@ -231,11 +222,11 @@ export const overview = query({
       month: current,
       bookings: nOut[last]!,
       sales: cents(sOut[last]! + sRet[last]!),
-      leads: nLeads[last]!,
+      leads: nLeads[last] ?? 0,
       commission: cents(sCommission[last]!),
       months,
       series: months.map((m, i) => ({ month: m, bookings: nOut[i]!, sales: cents(sOut[i]! + sRet[i]!), commission: cents(sCommission[i]!) })),
-      upcoming: await tripRows(ctx, p.page, next.page.map((i) => i.id)),
+      upcoming: await tripRows(ctx, p.page, p.profile.events, next.page.map((i) => i.id)),
       /* What can be collected now: the number a partner acts on (Comissões). */
       toCollect: (await walletOf(ctx, p.org, p.page)).available,
     };
@@ -300,7 +291,7 @@ export const trips = query({
       const pageCount = Math.max(1, Math.ceil(total / pageSize));
       const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
       const slice = kept.slice(page * pageSize, (page + 1) * pageSize);
-      return { rows: await tripRows(ctx, p.page, slice.map((o) => o._id)), total, page, pageCount, pageSize, approximate: hits.length === SEARCH_LIMIT, counts };
+      return { rows: await tripRows(ctx, p.page, p.profile.events, slice.map((o) => o._id)), total, page, pageCount, pageSize, approximate: hits.length === SEARCH_LIMIT, counts };
     }
 
     const ns = status === "all" ? ["partnerLeg", pageId] : ["partnerLeg", pageId, status];
@@ -318,7 +309,7 @@ export const trips = query({
       pageSize,
       bounds: order === "asc" ? { lower: edge } : { lower: undefined, upper: edge },
     });
-    return { rows: await tripRows(ctx, p.page, r.page.map((i) => i.id)), total, page, pageCount, pageSize, approximate: false, counts };
+    return { rows: await tripRows(ctx, p.page, p.profile.events, r.page.map((i) => i.id)), total, page, pageCount, pageSize, approximate: false, counts };
   },
 });
 
@@ -329,7 +320,7 @@ export const trip = query({
     const p = await requirePartner(ctx);
     const oid = ctx.db.normalizeId("orders", id);
     if (!p.page || !oid) return null;
-    const [row] = await tripRows(ctx, p.page, [oid]);
+    const [row] = await tripRows(ctx, p.page, p.profile.events, [oid]);
     if (!row) return null;
     const o = (await ctx.db.get(oid))!;
     const { isReturn, outbound } = await legOf(ctx, o);
@@ -434,7 +425,7 @@ export const leads = query({
     const pageSize = Math.min(Math.max(1, Math.floor(a.pageSize)), 50);
     const noCounts = { all: 0, porTratar: 0, emCurso: 0, fechados: 0 };
     const empty = { rows: [], total: 0, page: 0, pageCount: 1, pageSize, counts: noCounts };
-    if (!p.page) return empty;
+    if (!p.page || !p.profile.events) return empty;
     const pageId = p.page._id;
     const groups = ["porTratar", "emCurso", "fechados"] as const;
     const [all, ...per] = await facts.countBatch(ctx, [{ namespace: ["partnerLead", pageId] }, ...groups.map((g) => ({ namespace: ["partnerLead", pageId, "g", g] }))]);
@@ -529,7 +520,7 @@ export const statement = query({
     const page = Math.min(Math.max(0, Math.floor(a.page)), pageCount - 1);
     const start = await facts.at(ctx, page * pageSize, { namespace: ns, bounds });
     const r = await facts.paginate(ctx, { namespace: ns, order: "asc", pageSize, bounds: { lower: { key: start.key, id: start.id, inclusive: true }, upper: bounds.upper } });
-    return { month, rows: await tripRows(ctx, p.page, r.page.map((i) => i.id)), total, commission: cents(sum), page, pageCount, pageSize };
+    return { month, rows: await tripRows(ctx, p.page, p.profile.events, r.page.map((i) => i.id)), total, commission: cents(sum), page, pageCount, pageSize };
   },
 });
 
@@ -547,7 +538,7 @@ export const statementExport = query({
     const ns = ["partnerTrip", p.page._id];
     const bounds = { lower: { key: `${month}-01`, inclusive: true }, upper: { key: `${somarMeses(month, 1)}-01`, inclusive: false } };
     const r = await facts.paginate(ctx, { namespace: ns, order: "asc", pageSize: EXPORT_LIMIT, bounds });
-    return { month, rows: await tripRows(ctx, p.page, r.page.map((i) => i.id)), partial: !r.isDone };
+    return { month, rows: await tripRows(ctx, p.page, p.profile.events, r.page.map((i) => i.id)), partial: !r.isDone };
   },
 });
 
@@ -731,7 +722,7 @@ export const cancelUnpaid = mutation({
       .withIndex("by_order", (q) => q.eq("orderId", o._id))
       .first();
     if (!made) throw new ConvexError("Só se cancelam aqui as reservas feitas no portal. Para esta, peça o cancelamento.");
-    if (o.paymentStatus === "completed") throw new ConvexError("O hóspede já pagou: peça o cancelamento à EasyTransfer.");
+    if (o.paymentStatus === "completed") throw new ConvexError("A reserva já foi paga. Peça o cancelamento à EasyTransfer.");
     if (o.status !== "pending") throw new ConvexError("Esta reserva já não está à espera de pagamento.");
     for (const leg of [o, o.relatedOrderId ? await ctx.db.get(o.relatedOrderId) : null]) {
       if (leg && leg.status !== "cancelled") await ctx.db.patch(leg._id, { status: "cancelled" });
@@ -741,7 +732,7 @@ export const cancelUnpaid = mutation({
       organizacaoId: p.org._id,
       partnershipId: p.page._id,
       kind: "cancel",
-      message: "Cancelada no portal antes de o hóspede pagar.",
+      message: "Cancelada no portal antes do pagamento.",
       userId: p.user._id,
       userName: p.user.name,
       createdAt: Date.now(),
