@@ -72,7 +72,7 @@ export const pageDomain = query({
       host: row.host, id: String(row._id), checkedAt: row.checkedAt ?? null, retry: !!row.retry,
       state: row.state === "active" && !activeHost(row) ? "support" as const : row.state,
       checking: !!row.checkingAt && row.checkingAt > Date.now() - LOCK,
-      proof: own ? ownership(row.host, row.proof) : null,
+      proof: own ? { ...ownership(row.host, row.proof), valid: row.claimed && row.state !== "ownership" } : null,
       records: own ? row.records : [],
     };
   },
@@ -87,10 +87,12 @@ export const setPageDomain = mutation({
     const existing = await domainOf(ctx, p.org._id, p.page._id);
     if (existing) throw new ConvexError("Já existe uma configuração. Desligue-a antes de mudar de domínio.");
     // Unverified requests cannot reserve a name against its real owner.
-    if (await claimed(ctx, host)) throw new ConvexError("Este endereço já está associado. Contacte a LuxMotion.");
-    await ctx.db.insert("partnerDomains", {
+    if (await claimed(ctx, host)) throw new ConvexError("Este endereço já está associado. Escolha um subdomínio livre.");
+    const id = await ctx.db.insert("partnerDomains", {
       host, org: p.org._id, page: p.page._id, proof: newInviteToken(), claimed: false, state: "ownership", records: [],
     });
+    // The owner can close the portal immediately. A manual check supersedes this one.
+    await ctx.scheduler.runAfter(MINUTE, internal.portal.domainTask, { id, run: 0, refresh: true });
     await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "domain", label: "Domínio solicitado", after: host }]);
   },
 });
@@ -136,19 +138,6 @@ export const removePageDomain = mutation({
   },
 });
 
-// An operator may supply an ID created with the Railway CLI when the project's
-// credentials can read domains but lack the permission to add one. Binding
-// still requires the same ownership, service, environment, port and TLS checks.
-export const attachSiteDomain = internalMutation({
-  args: { host: v.string(), railwayId: v.string() },
-  handler: async (ctx, args) => {
-    const row = await claimed(ctx, hostname(args.host));
-    if (!row || row.railwayId || row.state !== "support" || row.checkingAt || !args.railwayId.trim()) throw new Error("No matching verified request");
-    await ctx.db.patch(row._id, { manual: true, railwayId: args.railwayId.trim() });
-    await startCheck(ctx, row._id);
-  },
-});
-
 const task = { id: v.id("partnerDomains"), run: v.number() };
 export const domainTask = internalMutation({
   args: { ...task, refresh: v.optional(v.boolean()), claim: v.optional(v.boolean()) },
@@ -156,7 +145,7 @@ export const domainTask = internalMutation({
     const row = await ctx.db.get(id);
     if (!row) return null;
     if (refresh) {
-      if (row.checkedAt !== run || (row.checkingAt && row.checkingAt > Date.now() - LOCK)) return null;
+      if ((row.checkedAt ?? 0) !== run || (row.checkingAt && row.checkingAt > Date.now() - LOCK)) return null;
       await startCheck(ctx, id);
       return null;
     }
@@ -181,12 +170,11 @@ export const finishDomain = internalMutation({
       checkingAt: undefined, checkedAt: now, retry, state: next, railwayId: railwayId ?? row.railwayId,
       records: records ?? row.records, expiresAt: retry ? row.expiresAt : next === "active" ? now + 24 * HOUR : undefined,
     });
-    if (state === "support") await notificar(ctx, { chave: "site-domain:" + row._id, tipo: "aviso",
-      titulo: "Verificar o domínio do parceiro", detalhe: row.host, href: "/partnerships?parceria=" + row.page });
-    if (row.claimed || retry) {
-      const wait = retry ? HOUR : next === "active" ? 6 * HOUR : now - row._creationTime < 72 * HOUR ? 15 * MINUTE : 6 * HOUR;
-      await ctx.scheduler.runAfter(wait, internal.portal.domainTask, { id, run: now, refresh: true });
-    }
+    // Recheck the proof as well as the provider. Neither phase needs staff approval.
+    const age = now - row._creationTime;
+    const wait = retry ? HOUR : next === "active" || age >= 72 * HOUR ? 6 * HOUR
+      : age < HOUR ? 5 * MINUTE : 15 * MINUTE;
+    await ctx.scheduler.runAfter(wait, internal.portal.domainTask, { id, run: now, refresh: true });
   },
 });
 

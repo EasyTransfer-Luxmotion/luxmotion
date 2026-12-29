@@ -30,6 +30,7 @@ beforeEach(async () => {
       return Response.json({ Status: 0, Answer: [{ name: name + ".", type: 16, data: '"' + txt + '"' }] });
     }
     expect(url).toBe("https://backboard.railway.com/graphql/v2");
+    expect(new Headers(init.headers).get("Project-Access-Token")).toBe("test-token");
     const { query, variables } = JSON.parse(String(init.body));
     const key = query.includes("customDomainCreate") ? "customDomainCreate" : query.includes("customDomainDelete") ? "customDomainDelete" : "customDomain";
     calls.push(key);
@@ -39,7 +40,7 @@ beforeEach(async () => {
     const valid = phase !== "dns";
     const domain = { ...provider, serviceId: phase === "wrongService" ? "dashboard" : provider.serviceId,
       id: "site-domain", domain: host, status: {
-        verified: valid, verificationDnsHost: "_railway-verify." + host, verificationToken: "railway-verify=code",
+        verified: valid, verificationDnsHost: "_railway-verify.transfers", verificationToken: "railway-verify=code",
         dnsRecords: [{ fqdn: host, recordType: "DNS_RECORD_TYPE_CNAME", requiredValue: "example.up.railway.app",
           status: valid ? "DNS_RECORD_STATUS_PROPAGATED" : "DNS_RECORD_STATUS_REQUIRES_UPDATE" }],
         certificateStatus: "CERTIFICATE_STATUS_TYPE_" + (phase === "active" ? "VALID" : phase === "failed" ? "ISSUE_FAILED" : "ISSUING"),
@@ -140,6 +141,54 @@ test("an unverified request cannot squat on the domain of a wedding partner, or 
   expect(await route()).toBeNull();
 });
 
+test("the owner only adds DNS records, with no manual check or operator binding", async () => {
+  const advance = async (ms: number) => {
+    await vi.advanceTimersByTimeAsync(ms + 5);
+    await t.finishInProgressScheduledFunctions();
+  };
+  const setup = await start();
+  await advance(60000);
+  expect((await read())?.checkedAt).toBeTruthy();
+  expect(calls).toEqual([]);
+  txt = setup.proof!.value;
+  await advance(5 * 60000);
+  expect((await read())?.records.map(r => r.name)).toEqual([host, "_railway-verify." + host]);
+  expect(await route()).toBeNull();
+  phase = "https";
+  await advance(5 * 60000);
+  expect((await read())?.state).toBe("https");
+  phase = "active";
+  await advance(5 * 60000);
+  expect((await route())?.slug).toBe(hotel.slug);
+  expect(calls).toEqual(["customDomainCreate", "customDomain", "customDomain"]);
+});
+
+test("the pending request resumes when the environment connection becomes available", async () => {
+  const setup = await start();
+  txt = setup.proof!.value;
+  vi.stubEnv("PARTNER_DOMAINS_TOKEN", undefined);
+  await vi.advanceTimersByTimeAsync(60005);
+  await t.finishInProgressScheduledFunctions();
+  expect(await read()).toMatchObject({ state: "support", checking: false, retry: true, proof: { valid: true } });
+  expect(calls).toEqual([]);
+  expect(await route()).toBeNull();
+  vi.stubEnv("PARTNER_DOMAINS_TOKEN", "test-token");
+  await vi.advanceTimersByTimeAsync(3600005);
+  await t.finishInProgressScheduledFunctions();
+  expect(calls).toEqual(["customDomainCreate"]);
+  expect((await read())?.state).toBe("dns");
+});
+
+test("cancelling while waiting for the first TXT never provisions a domain", async () => {
+  const setup = await start();
+  await hotel.as.mutation(portal.removePageDomain, { id: setup.id });
+  txt = setup.proof!.value;
+  await vi.advanceTimersByTimeAsync(900000);
+  await t.finishInProgressScheduledFunctions();
+  expect(calls).toEqual([]);
+  expect(await read()).toBeNull();
+});
+
 test("scheduled revalidation, proof loss and stale checks never restore a withdrawn host", async () => {
   const setup = await start();
   txt = setup.proof!.value;
@@ -185,9 +234,7 @@ test("provider failure, wrong target and failed HTTPS never publish or leak cred
   expect((await check()).state).toBe("support");
   expect(await route()).toBeNull();
   phase = "failed";
-  await t.mutation(internal.portal.attachSiteDomain, { host, railwayId: "site-domain" });
-  await run();
-  expect((await read())?.state).toBe("support");
+  expect((await check()).state).toBe("support");
   expect(await route()).toBeNull();
   phase = "active";
   expect((await check()).state).toBe("active");

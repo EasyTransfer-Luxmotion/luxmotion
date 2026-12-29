@@ -69,17 +69,21 @@ export async function providerDomain(host: string, id?: string): Promise<Domain>
   return result;
 }
 
-export function recordsOf({ status }: Domain): Pick<Doc<"partnerDomains">, "records" | "state"> {
+export function recordsOf({ status, domain }: Domain): Pick<Doc<"partnerDomains">, "records" | "state"> {
   const records = status.dnsRecords.map(row => ({
     type: row.recordType.replace(/^DNS_RECORD_TYPE_/, ""), name: row.fqdn.replace(/\.$/, ""), value: row.requiredValue,
     valid: ["DNS_RECORD_STATUS_PROPAGATED", "VALID"].includes(row.status),
   }));
   if (status.verificationToken && status.verificationDnsHost) {
-    records.push({ type: "TXT", name: status.verificationDnsHost.replace(/\.$/, ""),
+    // Railway returns a zone-relative name for the TXT (e.g. _railway-verify.dev).
+    // Copy buttons in the portal always use fully qualified names, also for apexes.
+    const label = status.verificationDnsHost.split(".")[0];
+    if (label !== "_railway-verify") throw new Error("Unrecognised verification name");
+    records.push({ type: "TXT", name: label + "." + domain,
       value: "railway-verify=" + status.verificationToken.replace(/^(railway-verify=)+/, ""), valid: status.verified });
   }
   const certificate = status.certificateStatus;
-  const ready = records.some(r => r.type === "CNAME" || r.type === "A") && records.every(r => r.valid) && status.verified;
+  const ready = records.some(r => r.name === domain && (r.type === "CNAME" || r.type === "A")) && records.every(r => r.valid) && status.verified;
   const state = !ready ? "dns" : ["ISSUED", "CERTIFICATE_STATUS_TYPE_VALID"].includes(certificate) ? "active"
     : certificate?.endsWith("FAILED") ? "support" : "https";
   return { records, state };

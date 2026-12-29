@@ -1042,5 +1042,5 @@ export const setUserBlocked = mutation({
 
 export {
   domainRoute, pageDomain, setPageDomain, checkPageDomain, removePageDomain,
-  attachSiteDomain, domainTask, finishDomain, verifyDomain, releaseDomain, domainCleanupAlert,
+  domainTask, finishDomain, verifyDomain, releaseDomain, domainCleanupAlert,
 } from "./lib/partnerDomains";
