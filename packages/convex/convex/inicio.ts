@@ -1,8 +1,13 @@
-import { v } from "convex/values";
-import { query } from "./_generated/server";
+import { ConvexError, v } from "convex/values";
+import { query, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { facts } from "./lib/orderFacts";
+import { facts, isTour, type FactKey } from "./lib/orderFacts";
 import { lerAcesso, permite, temCapacidade } from "./lib/admin";
+import { lisbonClock, lisbonToEpoch } from "./lib/automations/format";
+import { pageArgs, pageBounds } from "./lib/list";
+import { addDays, validDay } from "./lib/partnerActivity";
+import type { Perna } from "./lib/saidas";
+import { carsOf } from "./lib/serviceCars";
 
 /*
  * O Início do dashboard: os serviços de um dia, por hora.
@@ -32,6 +37,25 @@ import { ESTADOS_DE_SERVICO, METODOS, SEM_METODO, SEM_PARCEIRO, deIndice, indice
 /* Um dia com mais do que isto já não cabe numa lista para ler de relance; a
    lista de Reservas continua a ter tudo. */
 const MAXIMO = 200;
+
+function serviceFields(o: Doc<"orders">, other: Doc<"orders"> | null) {
+  const leg: "ida" | "regresso" | null = other ? (o._creationTime > other._creationTime ? "regresso" : "ida") : null;
+  return {
+    _id: o._id,
+    orderNumber: o.orderNumber ?? "",
+    hora: o.departureDate.slice(11, 16) || null,
+    cliente: o.passengerName?.trim() || o.customerName?.trim() || other?.customerName?.trim() || null,
+    origem: local(o.departure),
+    destino: local(o.arrival),
+    passageiros: o.passengers,
+    veiculo: o.vehicleName ?? other?.vehicleName ?? null,
+    voo: o.flightNumber ?? null,
+    status: o.status,
+    paymentStatus: o.paymentStatus ?? null,
+    perna: leg,
+    tour: isTour(o),
+  };
+}
 
 export const servicos = query({
   /* AAAA-MM-DD em Lisboa, vindo do browser (ver contadores.porTratar). */
@@ -66,32 +90,219 @@ export const servicos = query({
 
     const linhas = doDia.map((o) => {
       const outra = relacionadas.get(o._id) ?? null;
-      const perna: "ida" | "regresso" | null = outra
-        ? o._creationTime > outra._creationTime
-          ? "regresso"
-          : "ida"
-        : null;
       return {
         /* Escolhido no quadro das Reservas (funis.atribuirMotorista). O Início
            marca os serviços do dia que ainda não o têm. */
         motorista: o.motorista?.trim() || outra?.motorista?.trim() || null,
-        _id: o._id,
-        orderNumber: o.orderNumber ?? "",
-        hora: o.departureDate.slice(11, 16) || null,
-        cliente: o.passengerName?.trim() || o.customerName?.trim() || outra?.customerName?.trim() || null,
-        origem: local(o.departure),
-        destino: local(o.arrival),
-        passageiros: o.passengers,
-        veiculo: o.vehicleName ?? outra?.vehicleName ?? null,
-        voo: o.flightNumber ?? null,
-        status: o.status,
-        paymentStatus: o.paymentStatus ?? null,
-        perna,
-        tour: Boolean(o.tourBookingId) || (o.orderNumber ?? "").startsWith("TB"),
+        ...serviceFields(o, outra),
       };
     });
     linhas.sort((a, b) => (a.hora ?? "99").localeCompare(b.hora ?? "99"));
     return { linhas, mais: n > MAXIMO };
+  },
+});
+
+const serviceRange = (from: string, to: string) => ({
+  namespace: ["trip", "reservas"],
+  bounds: { lower: { key: from, inclusive: true }, upper: { key: to, inclusive: false } },
+});
+type ServiceRange = ReturnType<typeof serviceRange>;
+
+async function serviceKeys(ctx: QueryCtx, range: ServiceRange, skip: number, size: number) {
+  if (size <= 0) return [];
+  const first = skip ? await facts.at(ctx, skip, range) : null;
+  const lower = first ? { key: first.key, id: first.id, inclusive: true } : range.bounds.lower;
+  const { page } = await facts.paginate(ctx, {
+    namespace: range.namespace, bounds: { lower, upper: range.bounds.upper }, order: "asc", pageSize: size,
+  });
+  return page;
+}
+
+type ServiceKey = {
+  key: FactKey;
+  id: string;
+  event?: { order: Doc<"orders">; leg: Perna };
+};
+
+// Break clock ties exactly as the index does within each range. Tours
+// without a time come last, even when merging in timed event departures.
+function byTime(a: ServiceKey, b: ServiceKey) {
+  const time = (String(a.key).slice(11, 16) || "99").localeCompare(String(b.key).slice(11, 16) || "99");
+  return time || (a.key < b.key ? -1 : a.key > b.key ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+// The trip index sorts " 18:00" before "T08:00". Find how many keys to skip
+// in each range by clock, without walking earlier pages.
+async function spaceOffset(ctx: QueryCtx, space: ServiceRange, iso: ServiceRange, spaceCount: number, isoCount: number, skip: number) {
+  let low = Math.max(0, skip - isoCount);
+  let high = Math.min(skip, spaceCount);
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    const [nextSpace, lastIso] = await facts.atBatch(ctx, [
+      { ...space, offset: mid }, { ...iso, offset: skip - mid - 1 },
+    ]);
+    if (byTime(nextSpace!, lastIso!) <= 0) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+// A paid shared event creates one order dated on its first leg. The return
+// can be a week later. A booked departure cannot change its time, so its
+// index also finds returns whose mirror order is outside the requested week.
+// Bound both sides of the lookup. Even a small departure can accumulate
+// abandoned checkouts; a booking on two departures costs two index reads.
+const MAX_DEPARTURES = 256;
+const MAX_BOOKING_READS = 1000;
+const MAX_RECOVERY_PER_DAY = 64;
+
+async function eventServices(ctx: QueryCtx, week: string[], selected: number, indexedCounts: number[]) {
+  const counts = indexedCounts.slice();
+  const start = lisbonToEpoch(week[0]! + " 00:00")!;
+  const end = lisbonToEpoch(week[6]! + " 23:59")! + 60_000;
+  const departures = await ctx.db.query("eventDepartures")
+    .withIndex("by_partida", q => q.gte("partida", start).lt("partida", end))
+    .take(MAX_DEPARTURES + 1);
+  let partial = departures.length > MAX_DEPARTURES;
+  let remaining = MAX_BOOKING_READS;
+  const bookings = new Set<Id<"tourBookings">>();
+  for (const departure of departures.slice(0, MAX_DEPARTURES)) {
+    const byDeparture = departure.sentido === "ida"
+      ? ctx.db.query("tourBookings").withIndex("by_saida_ida", q => q.eq("saidaIdaId", departure._id))
+      : ctx.db.query("tourBookings").withIndex("by_saida_regresso", q => q.eq("saidaRegressoId", departure._id));
+    const batch = await byDeparture.take(remaining + 1);
+    for (const booking of batch.slice(0, remaining)) {
+      if (booking.status !== "draft" && booking.status !== "pending") bookings.add(booking._id);
+    }
+    if (batch.length > remaining) {
+      partial = true;
+      break;
+    }
+    remaining -= batch.length;
+  }
+
+  const mirrorsByDay = week.map(() => new Map<string, ServiceKey>());
+  const legs: ServiceKey[] = [];
+  const clocks = new Map<number, string>();
+  const include = (order: Doc<"orders"> | null) => {
+    if (!order?.pernas?.length || !ESTADOS_DE_SERVICO.has(order.status)) return;
+    // Replace the mirror once, even for a return-only booking or two legs
+    // on the same day. Routes and times are the snapshots sold to the guest.
+    const index = week.indexOf(order.departureDate.slice(0, 10));
+    if (index >= 0) {
+      const mirrors = mirrorsByDay[index]!;
+      if (mirrors.has(order._id)) return;
+      mirrors.set(order._id, { key: order.departureDate, id: order._id });
+      counts[index] = counts[index]! - 1;
+    }
+    for (const leg of order.pernas) {
+      const key = clocks.get(leg.partida) ?? lisbonClock(leg.partida);
+      clocks.set(leg.partida, key);
+      const date = key.slice(0, 10);
+      const position = week.indexOf(date);
+      if (position >= 0) counts[position] = counts[position]! + 1;
+      if (position === selected) legs.push({ key, id: order._id, event: { order, leg } });
+    }
+  };
+  // Keep the number of concurrent indexed lookups bounded too.
+  const ids = [...bookings];
+  for (let i = 0; i < ids.length; i += 64) {
+    const orders = await Promise.all(ids.slice(i, i + 64).map(id =>
+      ctx.db.query("orders").withIndex("by_tour_booking", q => q.eq("tourBookingId", id)).first(),
+    ));
+    orders.forEach(include);
+  }
+  if (partial) {
+    // Paid event mirrors have a date but no clock. Recover a bounded batch
+    // before paging so an early pickup cannot follow a later transfer.
+    // Use the same days on every request: a return may depend on yesterday's
+    // mirror, and switching tabs must not change the week's counts.
+    for (const [i, date] of week.entries()) {
+      const known = mirrorsByDay[i]!;
+      if (indexedCounts[i]! <= known.size) continue;
+      const keys = await serviceKeys(ctx, serviceRange(date, date + " "), 0, known.size + MAX_RECOVERY_PER_DAY);
+      const missing = keys.filter(k => !known.has(k.id)).slice(0, MAX_RECOVERY_PER_DAY);
+      const orders = await Promise.all(missing.map(k => ctx.db.get(k.id as Id<"orders">)));
+      orders.forEach(include);
+    }
+  }
+  const departureStates = new Map(departures.map(d => [d._id, d.estado]));
+  return { counts, mirrors: mirrorsByDay[selected]!, legs, partial, departureStates };
+}
+
+export const agenda = query({
+  args: { start: v.string(), day: v.string(), ...pageArgs },
+  handler: async (ctx, { start, day, page, pageSize }) => {
+    if (!permite(await lerAcesso(ctx), "reservas")) return null;
+    if (!validDay(start) || !validDay(addDays(start, 6))) throw new ConvexError("Data de início inválida.");
+    const week = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+    const index = week.indexOf(day);
+    if (index < 0) throw new ConvexError("Data inválida. Escolha um dos sete dias da agenda.");
+    if (!Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+      throw new ConvexError("Página inválida.");
+    }
+
+    const space = serviceRange(day + " ", day + "T");
+    const iso = serviceRange(day + "T", day + "\uffff");
+    const [spaceCount = 0, isoCount = 0, ...indexedCounts] = await facts.countBatch(ctx, [
+      space, iso, ...week.map(d => serviceRange(d, d + "\uffff")),
+    ]);
+    const { counts, mirrors, legs, partial: limited, departureStates } = await eventServices(ctx, week, index, indexedCounts);
+    const bounds = pageBounds(counts[index]!, { page, pageSize });
+    const offset = bounds.page * pageSize;
+    // Each inserted leg can shift the page one key earlier, each removed
+    // mirror one later. Fetch only that window of keys, even on deep pages.
+    const from = Math.max(0, offset - legs.length);
+    const size = offset + pageSize + mirrors.size - from;
+    const timed = spaceCount + isoCount;
+    const skip = Math.min(from, timed);
+    const skipSpace = await spaceOffset(ctx, space, iso, spaceCount, isoCount, skip);
+    const skipIso = skip - skipSpace;
+    const spaceKeys = await serviceKeys(ctx, space, skipSpace, Math.min(size, spaceCount - skipSpace));
+    const isoKeys = await serviceKeys(ctx, iso, skipIso, Math.min(size, isoCount - skipIso));
+    const keys = [...spaceKeys, ...isoKeys].sort(byTime).slice(0, size);
+    if (keys.length < size && timed < indexedCounts[index]!) {
+      keys.push(...await serviceKeys(ctx, serviceRange(day, day + " "), from - skip, size - keys.length));
+    }
+    // Earlier mirrors no longer occupy a slot in the skipped prefix.
+    const removedBefore = from ? [...mirrors.values()].filter(m => byTime(m, keys[0]!) < 0).length : 0;
+    const startAt = offset - from + removedBefore;
+    const merged: ServiceKey[] = [...keys.filter(k => !mirrors.has(k.id)), ...legs].sort(byTime);
+    let partial = limited;
+    const rows = await Promise.all(merged.slice(startAt, startAt + pageSize).map(async ({ id, event }) => {
+      const order = event?.order ?? await ctx.db.get(id as Id<"orders">);
+      if (!order || !ESTADOS_DE_SERVICO.has(order.status)) return null;
+      if (!event && !order.departureDate.startsWith(day)) return null;
+      let leg = event?.leg;
+      if (!leg && order.pernas?.length) {
+        // A departure outside the weekly read budget still has a mirror
+        // slot. Fill just that slot, never borrowing a different day's leg.
+        partial = true;
+        leg = order.pernas.find(p => paraDia(p.partida) === day);
+        if (!leg) return null;
+      }
+      // The order keeps the route sold, but cancellation lives on the
+      // departure. Recovered legs may be outside the weekly index window.
+      const departureCancelled = leg &&
+        (departureStates.get(leg.saidaId) ?? (await ctx.db.get(leg.saidaId))?.estado) === "cancelada";
+      const other = order.relatedOrderId ? await ctx.db.get(order.relatedOrderId) : null;
+      const cars = carsOf(order);
+      const fields = serviceFields(order, other);
+      const outbound = other && !fields.tour && fields.perna === "regresso" ? carsOf(other) : null;
+      const differs = outbound && (outbound.length !== cars.length || cars.some((car, i) => car.driver !== outbound[i]?.driver));
+      return {
+        ...fields,
+        ...(leg && {
+          perna: leg.sentido, hora: lisbonClock(leg.partida).slice(11, 16), origem: leg.origem, destino: leg.destino,
+        }),
+        ...(departureCancelled && { departureCancelled: true as const }),
+        ...(differs && { differsFromOutbound: true as const }),
+        motorista: cars[0]!.driver,
+        cars: cars.length,
+        unassigned: departureCancelled ? 0 : cars.filter(car => !car.driver).length,
+      };
+    }));
+    return { counts, ...bounds, rows: rows.filter(row => row !== null), partial: partial || rows.includes(null) };
   },
 });
 

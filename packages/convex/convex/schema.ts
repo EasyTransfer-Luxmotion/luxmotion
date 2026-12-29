@@ -1214,7 +1214,9 @@ export default defineSchema({
     estado: v.union(v.literal("aberta"), v.literal("fechada"), v.literal("cancelada")),
     criadaEm: v.number(),
     actualizadaEm: v.number(),
-  }).index("by_event", ["eventId", "partida"]),
+  })
+    .index("by_event", ["eventId", "partida"])
+    .index("by_partida", ["partida"]),
 
   eventTranslations: defineTable({
     eventId: v.id("events"),
