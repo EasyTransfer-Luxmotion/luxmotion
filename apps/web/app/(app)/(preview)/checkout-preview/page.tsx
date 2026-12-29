@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import dynamic from "next/dynamic";
+import { resolvePartnershipLandingTemplate } from "@/lib/partnership-landing-templates";
 import { DynamicThemeProvider, defaultTheme, ThemeConfig } from "@/components/dynamic-theme-provider";
 import { CheckoutHeader } from "@/components/customizable-checkout/checkout-header";
 import { TrustBanner } from "@/components/customizable-checkout/trust-banner";
@@ -12,6 +15,8 @@ import { ExperiencesStepPreview } from "@/components/customizable-checkout/exper
 import { OrderSummarySidebarPreview, OrderSummaryMobilePreview } from "@/components/customizable-checkout/order-summary-preview";
 import { CheckoutFooter } from "@/components/customizable-checkout/checkout-footer";
 import type { NearbyTour } from "@/components/checkout/experiences-step";
+
+const LuxMotionPreview = dynamic(() => import("./luxmotion-preview"), { ssr: false });
 
 const MOCK_VEHICLES = [
   {
@@ -85,6 +90,13 @@ const CUSTOMIZATION_STEPS = [
 ];
 
 export default function CheckoutPreviewPage() {
+  return <React.Suspense fallback={null}><CheckoutPreviewContent /></React.Suspense>;
+}
+
+function CheckoutPreviewContent() {
+  const params = useSearchParams();
+  const readOnly = params.get("readonly") === "1";
+  const template = resolvePartnershipLandingTemplate(params.get("template"));
   const [theme, setTheme] = useState<ThemeConfig>(defaultTheme);
   const [isPreviewMode, setIsPreviewMode] = useState(false);
   const [currentStep, setCurrentStep] = useState(1);
@@ -96,6 +108,7 @@ export default function CheckoutPreviewPage() {
     setIsPreviewMode(window.self !== window.top);
 
     const handleMessage = (event: MessageEvent) => {
+      if (event.source !== window.parent || !event.data) return;
       if (event.data.type === "UPDATE_THEME") {
         setTheme(event.data.theme);
         if (event.data.logoUrl !== undefined) {
@@ -111,14 +124,15 @@ export default function CheckoutPreviewPage() {
     };
 
     window.addEventListener("message", handleMessage);
-    window.parent.postMessage({ type: "PREVIEW_READY", customizationSteps: CUSTOMIZATION_STEPS }, "*");
+    window.parent.postMessage({ type: "PREVIEW_READY", readOnly, customizationSteps: CUSTOMIZATION_STEPS }, "*");
 
     return () => window.removeEventListener("message", handleMessage);
-  }, []);
+  }, [readOnly]);
 
   useEffect(() => {
     setCurrentStep(1);
-  }, [customizationStep]);
+    if (readOnly) window.scrollTo(0, 0);
+  }, [customizationStep, readOnly]);
 
   const handleStepClick = (step: number) => {
     setCurrentStep(step);
@@ -131,7 +145,15 @@ export default function CheckoutPreviewPage() {
   const hasToursStep = customizationStep >= 3;
   const previewHeaderStep = customizationStep <= 2 ? 1 : customizationStep - 1;
 
-  return (
+  if (readOnly && template !== "transfer") {
+    return (
+      <div inert>
+        <LuxMotionPreview step={customizationStep} logoUrl={logoUrl} vehicles={MOCK_VEHICLES} tours={MOCK_NEARBY_TOURS} />
+      </div>
+    );
+  }
+
+  const checkout = (
     <DynamicThemeProvider theme={theme} isPreviewMode={isPreviewMode} logoUrl={logoUrl}>
       <div className="min-h-screen flex flex-col" style={{ backgroundColor: "var(--theme-checkout-page-bg, #F5F5F5)" }}>
         <CheckoutHeader
@@ -266,4 +288,5 @@ export default function CheckoutPreviewPage() {
       </div>
     </DynamicThemeProvider>
   );
+  return readOnly ? <div inert>{checkout}</div> : checkout;
 }

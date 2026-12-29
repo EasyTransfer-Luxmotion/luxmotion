@@ -431,7 +431,7 @@ interface VehicleSelectionStepProps {
   isRoundTrip: boolean
 }
 
-function VehicleSelectionStep({
+export function VehicleSelectionStep({
   vehicles,
   isLoading,
   selectedVehicle,

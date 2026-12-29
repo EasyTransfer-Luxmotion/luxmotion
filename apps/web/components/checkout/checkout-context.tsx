@@ -298,6 +298,38 @@ interface CheckoutContextValue {
 
 const CheckoutContext = createContext<CheckoutContextValue | null>(null)
 
+// A preview never hydrates or persists a customer's checkout in sessionStorage.
+export function CheckoutPreviewProvider({ children, step, vehicle }: {
+  children: ReactNode
+  step: number
+  vehicle: Vehicle | null
+}) {
+  const noop = () => {}
+  const value: CheckoutContextValue = {
+    isHydrated: true,
+    state: {
+      ...initialState,
+      currentStep: Math.max(1, step - 1),
+      showTransferForm: step === 2,
+      hasNearbyTours: true,
+      nearbyToursLoaded: true,
+      selectedVehicle: vehicle,
+      transfer: {
+        ...initialTransferState,
+        fromLocation: "Aeroporto de Lisboa",
+        toLocation: "Praça do Comércio, Lisboa",
+        adults: 2,
+        passengers: 2,
+      },
+    },
+    setStep: noop, setSelectedVehicle: noop, setShowTransferForm: noop, updateTransfer: noop,
+    setOrder: noop, updateDistance: noop, addExperience: noop, removeExperience: noop,
+    updatePassenger: noop, updatePayment: noop, setTip: noop, resetCheckout: noop,
+    submitCheckout: noop, setUpgradeMode: noop, setNearbyTours: noop,
+  }
+  return <CheckoutContext.Provider value={value}>{children}</CheckoutContext.Provider>
+}
+
 function serializeState(state: CheckoutState): string {
   return JSON.stringify(state, function (key, value) {
     if (this[key] instanceof Date && Number.isFinite(this[key].getTime())) {

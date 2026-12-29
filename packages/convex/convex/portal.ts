@@ -804,11 +804,18 @@ export const pageInfo = query({
     const p = await requirePartner(ctx);
     if (!p.page) return null;
     const content = (p.page.content ?? {}) as { seoTitle?: string; seoDescription?: string };
+    const theme = p.page.theme ?? {};
     return {
       version: p.page.updatedAt ?? p.page._creationTime,
       name: p.page.name,
       slug: p.page.slug,
       template: p.page.landingTemplate ?? "transfer",
+      // Only the visual settings of the signed-in partner. savePage cannot edit them.
+      theme: {
+        colors: theme.colors ?? {},
+        ...(typeof theme.borderRadius === "number" && { borderRadius: theme.borderRadius }),
+        ...(theme.themeMode && { themeMode: theme.themeMode }),
+      },
       published: p.page.status !== "inactive",
       logo: p.page.logoId ?? null,
       logoUrl: await urlDaImagem(ctx, p.page.logoId),

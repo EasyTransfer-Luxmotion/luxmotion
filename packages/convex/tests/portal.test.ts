@@ -409,6 +409,21 @@ describe("changes show in the dashboard, marked as the portal's", () => {
     expect(history!.rows.some((r) => r.kind === "ficha")).toBe(true);
   });
 
+  test("the preview follows the signed-in partner and only includes the visual theme", async () => {
+    const a = await partner("Hotel A");
+    const b = await partner("Hotel B");
+    const theme = { colors: { primary: "#492948" }, themeMode: "light", borderRadius: 12 };
+    await t.run(async ({ db }) => {
+      await db.patch(a.pageId, { theme: { ...theme, services: ["transfers"] }, landingTemplate: "whitelabel" });
+      await db.patch(b.pageId, { theme: { colors: { primary: "#F00" } } });
+    });
+    const as = await signedIn(a.orgId, "ana@hotel-a.test");
+    const page = await as.query(api.portal.pageInfo, {});
+    expect(page?.template).toBe("whitelabel");
+    expect(page?.theme).toEqual(theme);
+    await expect(t.query(api.portal.pageInfo, {})).rejects.toThrow();
+  });
+
   test("the page: brand only", async () => {
     const a = await partner("Hotel A");
     const as = await signedIn(a.orgId, "ana@hotel-a.test");

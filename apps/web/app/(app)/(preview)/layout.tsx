@@ -2,12 +2,8 @@ import "@workspace/ui/globals.css"
 import { Providers } from "@/components/providers"
 import { getLocale, getMessages, getTimeZone } from "next-intl/server"
 import { ConvexClientProvider } from "@/components/providers/convex-client-provider"
-import { geistMono, interSans } from "@/app/fonts"
+import { cormorantTitle, geistMono, montserrat, poppinsSans } from "@/app/fonts"
 import { createNoIndexMetadata } from "@/lib/seo"
-
-const fontSans = interSans
-
-const fontMono = geistMono
 
 export const metadata = createNoIndexMetadata("Preview")
 
@@ -21,7 +17,7 @@ export default async function PreviewLayout({
   const timeZone = await getTimeZone()
 
   return (
-    <html lang={locale} suppressHydrationWarning className={`${fontSans.variable} ${fontMono.variable}`}>
+    <html lang={locale} suppressHydrationWarning className={`${poppinsSans.variable} ${geistMono.variable} ${cormorantTitle.variable} ${montserrat.variable}`}>
       <body className="antialiased font-sans">
         <ConvexClientProvider>
           <Providers locale={locale} messages={messages as Record<string, unknown>} timeZone={timeZone}>

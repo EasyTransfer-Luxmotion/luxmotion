@@ -105,6 +105,17 @@ export default async function middleware(req: NextRequest) {
     return NextResponse.redirect(`${DASHBOARD_URL}${destino}${query ? `?${query}` : ''}`, 308);
   }
 
+  // Match the link chosen in the portal without changing the visitor's language cookie.
+  if ((pathname === "/partnership-preview" || pathname === "/checkout-preview") && req.nextUrl.searchParams.get("readonly") === "1") {
+    const lang = req.nextUrl.searchParams.get("lang");
+    const locale = routing.locales.find(value => value === lang);
+    if (locale) {
+      const headers = new Headers(req.headers);
+      headers.set("X-NEXT-INTL-LOCALE", locale);
+      return marcar(NextResponse.next({ request: { headers } }));
+    }
+  }
+
   /* A layout does not get the query, and the language of the widget comes in
      it: this is how <html lang> knows. */
   if (WIDGET.test(pathname)) {

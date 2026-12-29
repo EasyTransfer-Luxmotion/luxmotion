@@ -14,6 +14,7 @@ import {
 
 function PartnershipPreviewContent() {
   const searchParams = useSearchParams();
+  const readOnly = searchParams.get("readonly") === "1";
   const [theme, setTheme] = useState<ThemeConfig>(defaultTheme);
   const [logoUrl, setLogoUrl] = useState<string | null>(null);
   const [heroImageUrl, setHeroImageUrl] = useState<string | null>(null);
@@ -34,7 +35,7 @@ function PartnershipPreviewContent() {
     setIsPreviewMode(window.self !== window.top);
 
     const handleMessage = (event: MessageEvent) => {
-      if (event.data.type === "UPDATE_THEME") {
+      if (event.source === window.parent && event.data?.type === "UPDATE_THEME") {
         if (event.data.theme) {
           setTheme(event.data.theme);
         }
@@ -56,12 +57,12 @@ function PartnershipPreviewContent() {
     };
 
     window.addEventListener("message", handleMessage);
-    window.parent.postMessage({ type: "PREVIEW_READY" }, "*");
+    window.parent.postMessage({ type: "PREVIEW_READY", readOnly }, "*");
 
     return () => window.removeEventListener("message", handleMessage);
-  }, []);
+  }, [readOnly]);
 
-  return (
+  const landing = (
     <PartnershipLanding
       template={landingTemplate}
       theme={theme}
@@ -71,6 +72,9 @@ function PartnershipPreviewContent() {
       isPreviewMode={isPreviewMode}
     />
   );
+  // Keep the dashboard's colour picker interactive. In the partner portal
+  // even a wedding quote or an external link must only be a visual sample.
+  return readOnly ? <div inert>{landing}</div> : landing;
 }
 
 export default function PartnershipPreviewPage() {
