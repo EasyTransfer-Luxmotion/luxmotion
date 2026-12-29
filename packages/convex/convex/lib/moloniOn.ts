@@ -327,6 +327,10 @@ const numberOf = (d: DocRead) => `${d.documentSetName}/${d.number ?? "rascunho"}
 
 type Kind = DocumentKind;
 const OPS: Record<Kind, { create: string; insert: string; update: string; updateInput: string; del: string; read: string; pdf: string; token: string; mail: string }> = {
+  invoice: {
+    create: "invoiceCreate", insert: "InvoiceInsert", update: "invoiceUpdate", updateInput: "InvoiceUpdate",
+    del: "invoiceDelete", read: "invoice", pdf: "invoiceGetPDF", token: "invoiceGetPDFToken", mail: "invoiceSendMail",
+  },
   invoiceReceipt: {
     create: "invoiceReceiptCreate",
     insert: "InvoiceReceiptInsert",
@@ -360,11 +364,11 @@ async function createAndClose(kind: Kind, data: Record<string, unknown>, expecte
     `mutation($companyId: Int!, $data: ${o.insert}!) { ${o.create}(companyId: $companyId, data: $data) { ${ERR} data { ${DOC_FIELDS} } } }`,
     { companyId, data: { ...data, status: 0 } },
   );
-  const draft = unwrap(c[o.create], kind === "creditNote" ? "Nota de crédito" : "Fatura-recibo");
-  if (Math.abs(cents(draft.totalValue) - cents(expected)) > 0.01) {
+  const draft = unwrap(c[o.create], kind === "creditNote" ? "Nota de crédito" : kind === "invoice" ? "Fatura" : "Fatura-recibo");
+  if (Math.abs(cents(draft.totalValue) - cents(expected)) > (kind === "invoice" ? 0 : 0.01)) {
     throw new MoloniError(
       0,
-      `O Moloni ON calculou ${draft.totalValue.toFixed(2)} € e foram pagos ${expected.toFixed(2)} €: o documento ficou em rascunho no Moloni ON (${draft.documentSetName}) para corrigir ou apagar.`,
+      `O Moloni ON calculou ${draft.totalValue.toFixed(2)} € e eram esperados ${expected.toFixed(2)} €: o documento ficou em rascunho no Moloni ON (${draft.documentSetName}) para corrigir ou apagar.`,
     );
   }
   const u = await gql<Record<string, Op<DocRead>>>(
@@ -377,27 +381,32 @@ async function createAndClose(kind: Kind, data: Record<string, unknown>, expecte
 /* An invoice-receipt already made for this booking (not voided). A retry
    after a crash between Moloni's answer and ours finds it here instead of
    invoicing twice. */
-async function findInvoiceReceipt(reference: string): Promise<(DocRead & { status: number; ourReference?: string | null }) | null> {
-  const d = await gql<{ invoiceReceipts: Op<(DocRead & { status: number; ourReference?: string | null })[]> }>(
-    `query($companyId: Int!, $options: InvoiceReceiptOptions) { invoiceReceipts(companyId: $companyId, options: $options) { ${ERR} data { ${DOC_FIELDS} status ourReference } } }`,
+async function findInvoice(reference: string, kind: "invoice" | "invoiceReceipt"): Promise<(DocRead & { status: number; ourReference?: string | null }) | null> {
+  const collection = kind + "s";
+  const options = kind === "invoice" ? "InvoiceOptions" : "InvoiceReceiptOptions";
+  const d = await gql<Record<string, Op<(DocRead & { status: number; ourReference?: string | null })[]>>>(
+    `query($companyId: Int!, $options: ${options}) { ${collection}(companyId: $companyId, options: $options) { ${ERR} data { ${DOC_FIELDS} status ourReference } } }`,
     {
       companyId: moloniCompanyId(),
       options: { search: { field: "ourReference", value: reference }, filter: [{ field: "nullified", comparison: "eq", value: "0" }], pagination: { page: 1, qty: 20 } },
     },
   );
-  return unwrap(d.invoiceReceipts, "Faturas-recibo").find((x) => x.ourReference === reference) ?? null;
+  return unwrap(d[collection], kind === "invoice" ? "Faturas" : "Faturas-recibo").find((x) => x.ourReference === reference) ?? null;
 }
 
 export async function issueInvoiceReceipt(input: InvoiceInput): Promise<IssuedDocument> {
+  return issueSale("invoiceReceipt", input);
+}
+async function issueSale(kind: "invoice" | "invoiceReceipt", input: InvoiceInput): Promise<IssuedDocument> {
   if (!input.lines.length) throw new MoloniError(0, "A reserva não tem nada para faturar.");
   const total = cents(input.lines.reduce((t, l) => t + l.gross, 0));
   if (total <= 0) throw new MoloniError(0, "A reserva tem total zero: não há nada para faturar.");
-  const existing = await findInvoiceReceipt(input.reference.slice(0, 60));
+  const existing = await findInvoice(input.reference.slice(0, 60), kind);
   if (existing?.status === STATUS_CLOSED) {
     return { documentId: existing.documentId, number: numberOf(existing), total: existing.totalValue, customerId: existing.customerId ?? 0 };
   }
   if (existing) {
-    throw new MoloniError(0, `Já há uma fatura-recibo em rascunho no Moloni ON para esta reserva (${existing.documentSetName}): feche-a ou apague-a lá e tente outra vez.`);
+    throw new MoloniError(0, `Já há um documento em rascunho no Moloni ON para esta reserva (${existing.documentSetName}): feche-a ou apague-a lá e tente outra vez.`);
   }
   const customer = await customerId(input.customer);
   const products = [];
@@ -415,7 +424,7 @@ export async function issueInvoiceReceipt(input: InvoiceInput): Promise<IssuedDo
   }
   const now = Date.now();
   const doc = await createAndClose(
-    "invoiceReceipt",
+    kind,
     {
       documentSetId: await documentSetId(),
       date: stamp(now),
@@ -423,7 +432,8 @@ export async function issueInvoiceReceipt(input: InvoiceInput): Promise<IssuedDo
       ourReference: input.reference.slice(0, 60),
       ...(input.notes ? { notes: input.notes.slice(0, 500) } : {}),
       products,
-      payments: [{ paymentMethodId: await paymentMethodId(input.paymentMethod), date: stamp(Math.min(input.paidAt, now)), value: total }],
+      ...(kind === "invoice" ? { expirationDate: stamp(now) } :
+        { payments: [{ paymentMethodId: await paymentMethodId(input.paymentMethod), date: stamp(Math.min(input.paidAt, now)), value: total }] }),
     },
     total,
   );
@@ -506,6 +516,7 @@ export const moloniOnProvider: InvoicingProvider = {
   prepare: async () => {},
   checkConnection,
   /* Moloni ON does not email on closing: invoicing.email sends it after. */
+  issueInvoice: input => issueSale("invoice", { ...input, paidAt: 0 }),
   issueInvoiceReceipt: (input) => issueInvoiceReceipt(input),
   issueCreditNote: (invoiceDocumentId, reason) => issueCreditNote(invoiceDocumentId, reason),
   documentPdf,

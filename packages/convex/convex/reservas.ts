@@ -59,7 +59,8 @@ type Vista = keyof typeof VISTAS;
  * Paga → Confirmada → Concluída, cancelar enquanto não está feita, e desfazer
  * o último passo quando foi engano.
  */
-function destinos(o: Pick<Doc<"orders">, "status" | "paymentStatus">): Estado[] {
+function destinos(o: Pick<Doc<"orders">, "status" | "paymentStatus" | "agencyMonthId">): Estado[] {
+  if (o.agencyMonthId) return o.status === "confirmed" ? ["completed", "cancelled"] : o.status === "completed" ? ["confirmed"] : [];
   const paga = o.paymentStatus === "completed";
   switch (o.status) {
     case "draft":
@@ -80,7 +81,8 @@ function destinos(o: Pick<Doc<"orders">, "status" | "paymentStatus">): Estado[] 
   }
 }
 
-function podeConfirmarPagamento(o: Pick<Doc<"orders">, "status" | "paymentStatus">): boolean {
+function podeConfirmarPagamento(o: Pick<Doc<"orders">, "status" | "paymentStatus" | "agencyMonthId">): boolean {
+  if (o.agencyMonthId) return false;
   /* Os rascunhos ficam de fora: são carrinhos, muitas vezes sem cliente. */
   /* Concluded too: the second half of a wedding is paid after the day, and
      the trip concludes by itself the morning after (tripCompletion.ts). */
@@ -248,7 +250,7 @@ const ROTULO: Record<Estado, string> = {
  * preço de cada um). Pela forma do nome e não por uma lista, para um campo
  * de preço novo não escapar.
  */
-const DE_VALOR = /^(price|prices|amount|total|subtotal|fee|fees|cost|surcharge|discount|tip|tax|commission|valor|preco|pricingWarning|pricingSnapshot)|(Price|Amount|Total|Fee|Fees|Cost|Surcharge|Discount|Tip|Tax|Commission)/;
+const DE_VALOR = /^(agencyRetail|price|prices|amount|total|subtotal|fee|fees|cost|surcharge|discount|tip|tax|commission|valor|preco|pricingWarning|pricingSnapshot)|(Price|Amount|Total|Fee|Fees|Cost|Surcharge|Discount|Tip|Tax|Commission)/;
 function semValores<T>(x: T): T {
   if (Array.isArray(x)) return x.map(semValores) as T;
   if (x && typeof x === "object") {
@@ -286,6 +288,7 @@ export const detalhe = query({
     if (!o) return { encontrada: false as const };
 
     const outra = o.relatedOrderId ? await ctx.db.get(o.relatedOrderId) : null;
+    const bill = o.agencyMonthId ? await ctx.db.get(o.agencyMonthId) : null;
     const [pagamentos, registo, extras] = await Promise.all([
       ctx.db
         .query("transactions")
@@ -307,6 +310,10 @@ export const detalhe = query({
     return {
       encontrada: true as const,
       valores,
+      faturacaoMensal: bill && valores && o.status !== "cancelled" ? {
+        estado: bill.state, numero: bill.number,
+        href: permite(acesso, "parcerias") ? "/parceiros/empresas/" + bill.orgId + "?ver=configuracao&opcao=agencia&mes=" + bill.month : null,
+      } : null,
       reserva: {
         ...(valores ? o : semValores(o)),
         /* O que só a ida tem, numa volta: o contacto (o checkout gravava-o
@@ -350,7 +357,7 @@ export const detalhe = query({
          "pagamentos". O servidor recusa na mesma, mas um botão que dá erro
          não serve a ninguém. */
       accoes: {
-        estados: podeMexer ? destinos(o).map((para) => ({ para, rotulo: ROTULO[para] })) : [],
+        estados: podeMexer && (!bill || bill.state === "open") ? destinos(o).map((para) => ({ para, rotulo: ROTULO[para] })) : [],
         confirmarPagamento: podeMexer && confirmaPagamentos && podeConfirmarPagamento(o),
         carros: podeMexer && podeMudarCarros(o),
         dividir: podeMexer && confirmaPagamentos && podeDividir(o),
@@ -622,7 +629,7 @@ export const definirCarros = mutation({
 });
 
 /* A wedding confirmed before the halves existed, still to pay. */
-function podeDividir(o: Pick<Doc<"orders">, "tipoServico" | "installments" | "paymentStatus" | "status" | "totalAmount" | "relatedOrderId">): boolean {
+function podeDividir(o: Pick<Doc<"orders">, "tipoServico" | "installments" | "paymentStatus" | "status" | "totalAmount" | "relatedOrderId" | "agencyMonthId">): boolean {
   return o.tipoServico === "casamento" && !o.installments && !o.relatedOrderId && (o.totalAmount ?? 0) > 0 && podeConfirmarPagamento(o);
 }
 

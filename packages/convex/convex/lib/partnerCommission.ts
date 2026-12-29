@@ -25,11 +25,16 @@ type Reader = { db: GenericDatabaseReader<DataModel> };
 
 const cents = (n: number) => Math.round(n * 100) / 100;
 
+type Leg = { price: number; channel: number };
+export const marginOf = (leg: Leg) => leg.channel > 0 ? leg.price - leg.price / leg.channel : 0;
+export const totalMargin = (legs: Leg[]) => cents(legs.reduce((sum, leg) => sum + marginOf(leg), 0));
+
 export async function commissionOf(ctx: Reader, o: Doc<"orders">, outbound: Doc<"orders">, isReturn: boolean): Promise<number> {
+  if (outbound.agencyMonthId || o.agencyMonthId) return 0; // The agency already retained the margin.
   const legs = outbound.pricingSnapshot?.legs;
   if (legs?.length) {
     if (isReturn) return 0;
-    return cents(legs.reduce((sum, l) => sum + (l.channel > 0 ? l.price - l.price / l.channel : 0), 0));
+    return totalMargin(legs);
   }
   if (outbound.precoDeParceiro !== true || !outbound.partnershipId) return 0;
   const page = await ctx.db.get(outbound.partnershipId);

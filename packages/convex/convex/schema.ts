@@ -1,4 +1,5 @@
 import { opsTables } from "./lib/opsTables";
+import { agencyTables } from "./lib/agencyTables";
 import { planTables } from "./lib/planTables";
 import { salesTables } from "./lib/salesTables";
 import { defineSchema, defineTable } from "convex/server";
@@ -62,6 +63,7 @@ export const vQuoteDetails = v.object({
 export default defineSchema({
   ...opsTables,
   ...planTables,
+  ...agencyTables,
   ...salesTables,
   /* The drivers' app and panel. */
   ...driverTables,
@@ -250,6 +252,8 @@ export default defineSchema({
     passengerWhatsapp: v.optional(v.string()),
     passengerRelationship: v.optional(v.string()),
 
+    agencyMonthId: v.optional(v.id("agencyMonths")),
+    agencyRetail: v.optional(v.number()),
     // Payment
     // Existing legacy codes plus the actual method returned by signed Stripe webhooks.
     paymentMethod: v.optional(v.string()),
@@ -416,6 +420,7 @@ export default defineSchema({
     .searchIndex("search_orders", { searchField: "searchText", filterFields: ["status", "partnershipId"] })
     .index("by_status", ["status"])
     .index("by_payment_status", ["paymentStatus"])
+    .index("by_agency_month", ["agencyMonthId", "departureDate"])
     .index("by_origem_orcamento", ["origemOrcamento.negocioId"])
     .index("by_order_number", ["orderNumber"])
     /* Contador "hoje" da sidebar: departureDate começa por AAAA-MM-DD, por

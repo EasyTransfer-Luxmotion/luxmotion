@@ -482,8 +482,8 @@ const numberOf = (d: DocRead) => {
 
 const getOne = async (documentId: number) => write<DocRead>("documents/getOne", { document_id: documentId }, "Documento", "document_id");
 
-const ENDPOINT: Record<DocumentKind, string> = { invoiceReceipt: "invoiceReceipts", creditNote: "creditNotes" };
-const LABEL: Record<DocumentKind, string> = { invoiceReceipt: "Fatura-recibo", creditNote: "Nota de crédito" };
+const ENDPOINT: Record<DocumentKind, string> = { invoice: "invoices", invoiceReceipt: "invoiceReceipts", creditNote: "creditNotes" };
+const LABEL: Record<DocumentKind, string> = { invoice: "Fatura", invoiceReceipt: "Fatura-recibo", creditNote: "Nota de crédito" };
 
 /* Create as a draft, compare the total, close (emailing it when asked).
    A total that does not match leaves the draft in Moloni and fails here. */
@@ -496,7 +496,7 @@ async function createAndClose(
 ): Promise<DocRead> {
   const { document_id } = await write<{ document_id: number }>(`${ENDPOINT[kind]}/insert`, { ...data, status: STATUS_DRAFT }, LABEL[kind], "document_id");
   const draft = await getOne(document_id);
-  if (Math.abs(cents(Number(draft.net_value)) - cents(expected)) > 0.01) {
+  if (Math.abs(cents(Number(draft.net_value)) - cents(expected)) > (kind === "invoice" ? 0 : 0.01)) {
     throw new MoloniClassicError(
       0,
       `O Moloni calculou ${Number(draft.net_value).toFixed(2)} € e eram ${expected.toFixed(2)} €: o documento ficou em rascunho no Moloni para corrigir ou apagar.`,
@@ -520,8 +520,8 @@ async function createAndClose(
 /* An invoice-receipt already made for this booking. A retry after a crash
    between Moloni's answer and ours finds it here instead of invoicing
    twice. */
-async function findInvoiceReceipt(reference: string): Promise<{ document_id: number; status: number } | null> {
-  const rows = asList(await call<{ document_id: number; our_reference?: string; status: number }[]>("invoiceReceipts/getAll", { our_reference: reference, qty: 50 }, "Faturas-recibo"));
+async function findInvoice(reference: string, kind: "invoice" | "invoiceReceipt"): Promise<{ document_id: number; status: number } | null> {
+  const rows = asList(await call<{ document_id: number; our_reference?: string; status: number }[]>(ENDPOINT[kind] + "/getAll", { our_reference: reference, qty: 50 }, LABEL[kind]));
   return rows.find((x) => x.our_reference === reference && (Number(x.status) === STATUS_CLOSED || Number(x.status) === STATUS_DRAFT)) ?? null;
 }
 
@@ -534,13 +534,16 @@ const issued = (d: DocRead, emailTo: Recipient | undefined): IssuedDocument => (
 });
 
 export async function issueInvoiceReceipt(input: InvoiceInput, emailTo?: Recipient): Promise<IssuedDocument> {
+  return issueSale("invoiceReceipt", input, emailTo);
+}
+async function issueSale(kind: "invoice" | "invoiceReceipt", input: InvoiceInput, emailTo?: Recipient): Promise<IssuedDocument> {
   if (!input.lines.length) throw new MoloniClassicError(0, "A reserva não tem nada para faturar.");
   const total = cents(input.lines.reduce((t, l) => t + l.gross, 0));
   if (total <= 0) throw new MoloniClassicError(0, "A reserva tem total zero: não há nada para faturar.");
   const reference = input.reference.slice(0, 60);
-  const existing = await findInvoiceReceipt(reference);
+  const existing = await findInvoice(reference, kind);
   if (existing && Number(existing.status) === STATUS_CLOSED) return issued(await getOne(Number(existing.document_id)), undefined);
-  if (existing) throw new MoloniClassicError(0, "Já há uma fatura-recibo em rascunho no Moloni para esta reserva: feche-a ou apague-a lá e tente outra vez.");
+  if (existing) throw new MoloniClassicError(0, "Já há um documento em rascunho no Moloni para esta reserva: feche-a ou apague-a lá e tente outra vez.");
   const customer = await customerId(input.customer);
   const products = [];
   for (const [i, l] of input.lines.entries()) {
@@ -559,7 +562,7 @@ export async function issueInvoiceReceipt(input: InvoiceInput, emailTo?: Recipie
   const now = Date.now();
   const today = lisbon(now).day;
   const doc = await createAndClose(
-    "invoiceReceipt",
+    kind,
     {
       date: today,
       expiration_date: today,
@@ -568,7 +571,7 @@ export async function issueInvoiceReceipt(input: InvoiceInput, emailTo?: Recipie
       our_reference: reference,
       ...(input.notes ? { notes: input.notes.slice(0, 500) } : {}),
       products,
-      payments: [{ payment_method_id: await paymentMethodId(input.paymentMethod), date: lisbon(Math.min(input.paidAt, now)).stamp, value: total, notes: "" }],
+      ...(kind === "invoice" ? {} : { payments: [{ payment_method_id: await paymentMethodId(input.paymentMethod), date: lisbon(Math.min(input.paidAt, now)).stamp, value: total, notes: "" }] }),
     },
     total,
     emailTo,
@@ -634,7 +637,7 @@ export async function documentPdf(kind: DocumentKind, documentId: number): Promi
     /* «%PDF»: until it is generated, the page answers with HTML. */
     if (bytes && bytes.byteLength > 4 && new TextDecoder().decode(bytes.slice(0, 4)) === "%PDF") {
       const named = /filename="?([^";]+)"?/i.exec(r.headers.get("content-disposition") ?? "")?.[1];
-      return { bytes, filename: named || `${kind === "creditNote" ? "nota-de-credito" : "fatura-recibo"}-${documentId}.pdf` };
+      return { bytes, filename: named || `${kind === "creditNote" ? "nota-de-credito" : kind === "invoice" ? "fatura" : "fatura-recibo"}-${documentId}.pdf` };
     }
     await new Promise((res) => setTimeout(res, 1500));
   }
@@ -656,7 +659,7 @@ export async function sendDocument(kind: DocumentKind, documentId: number, to: R
   const pdf = await documentPdf(kind, documentId);
   const r = await sendEmail({
     to: [to.email],
-    subject: kind === "creditNote" ? "Nota de crédito · Credit note" : "Fatura-recibo · Invoice-receipt",
+    subject: kind === "creditNote" ? "Nota de crédito · Credit note" : kind === "invoice" ? "Fatura · Invoice" : "Fatura-recibo · Invoice-receipt",
     text: message,
     html: `<p>${escapeHtml(message).replace(/\n/g, "<br>")}</p>`,
     attachments: [{ filename: pdf.filename, content: base64(pdf.bytes) }],
@@ -672,6 +675,7 @@ export const moloniProvider: InvoicingProvider = {
   configured: moloniConfigured,
   prepare: (ctx) => prepare(ctx),
   checkConnection,
+  issueInvoice: input => issueSale("invoice", { ...input, paidAt: 0 }),
   issueInvoiceReceipt,
   issueCreditNote,
   documentPdf,

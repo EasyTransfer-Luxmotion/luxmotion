@@ -331,3 +331,27 @@ describe("«Ligar ao Moloni»", () => {
     expect(await linkRow()).not.toBeNull();
   });
 });
+
+test.each(["moloni", "moloniOn"] as const)("agency invoice through %s has no receipt or payment, retries reuse its reference", async provider => {
+  setEnv(ON_ENV);
+  const bill = await t.run(async ctx => {
+    const orgId = await ctx.db.insert("organizacoes", { nome: "Rotas", nomeNormalizado: "rotas", etiquetas: [], criadoEm: 1, atualizadoEm: 1 });
+    const pageId = await ctx.db.insert("partnerships", { name: "Rotas", slug: "rotas", status: "active", theme: {} });
+    const customer = { name: "Rotas", email: "finance@rotas.test", nif: "501964843" };
+    const accountId = await ctx.db.insert("agencyAccounts", { orgId, pageId, limit: 50000, used: 4920, version: 1, customer });
+    return ctx.db.insert("agencyMonths", { orgId, pageId, accountId, month: "2026-01", customer, count: 2, outstanding: 0,
+      ready: true, simulated: false, state: "issuing", total: 4920, claimedAt: 1, provider });
+  });
+  const issue = async (claimedAt: number) => {
+    await t.action(internal.agencyBilling.issue, { id: bill, claimedAt });
+    return await t.run(ctx => ctx.db.get(bill));
+  };
+  const doc = await issue(1);
+  expect(doc, doc?.error).toMatchObject({ state: "issued", total: 4920 });
+  await t.run(ctx => ctx.db.patch(bill, { state: "issuing", claimedAt: 2, number: undefined, documentId: undefined }));
+  expect(await issue(2)).toMatchObject({ state: "issued", documentId: doc?.documentId, number: doc?.number });
+  const docs = [...classic.docs, ...on.docs];
+  expect(docs.map(x => x.kind)).toEqual(["invoice"]);
+  expect(docs[0]?.payments).toBeUndefined();
+  expect(on.mails).toHaveLength(0);
+});

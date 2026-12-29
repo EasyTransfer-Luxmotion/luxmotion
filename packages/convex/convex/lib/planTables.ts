@@ -7,8 +7,10 @@ const place = v.object({
   kind: v.union(v.literal("airport"), v.literal("hotel"), v.literal("station"), v.literal("address")),
 });
 export const planRoute = { from: place, to: place, stop: v.optional(place) };
+export const sailing = v.object({ ship: v.string(), arrival: v.string(), departure: v.string() });
 export const portCall = v.object({
   ship: v.string(), terminal: v.string(), arrival: v.string(), allAboard: v.string(),
+  lisbonDeparture: v.optional(v.string()),
 });
 export const planRide = v.object({
   day: v.optional(v.string()),
@@ -18,6 +20,9 @@ export const planRide = v.object({
 });
 
 export const planTables = {
+  lisbonSchedules: defineTable({
+    attemptedAt: v.number(), fetchedAt: v.optional(v.number()), failed: v.boolean(), calls: v.array(sailing),
+  }),
   // Reusable places only. No passenger details, quote, order or payment link.
   portalPlanRoutes: defineTable({ ...hotel, ...planRoute, name: v.string(), key: v.string() })
     .index("by_route", ["organizacaoId", "partnershipId", "key"]),

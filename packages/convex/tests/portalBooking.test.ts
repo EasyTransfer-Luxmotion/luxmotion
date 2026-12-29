@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { triggers } from "../convex/lib/triggers";
+import { colleague } from "./partners.fixtures";
 import { makeTest } from "./convex";
 
 /*
@@ -275,4 +276,129 @@ test("one wedding for both legs including a return on another day, private and a
   expect(JSON.stringify(await t.query(api.portalBooking.payInfo,{token:created.token}))).not.toContain("Inês e Miguel");
   await as.mutation(api.portalDesk.assignWedding,{id:back.id,weddingId:null,expected:weddingId});
   expect((await as.query(api.portal.trip,{id:created.id}))?.wedding).toBeNull();
+});
+
+describe("agency monthly invoicing", () => {
+  beforeEach(() => {
+    vi.stubEnv("INTEGRATIONS_SIMULATED", "true");
+    vi.useFakeTimers({ now: Date.parse("2027-01-21T11:00Z") });
+  });
+  afterEach(() => vi.useRealTimers());
+  async function setup() {
+    const { pageId, orgId } = await partner("Rotas");
+    const as = await signedIn(orgId, "ana@rotas.test");
+    await write(db => db.patch(orgId, { segmento: "Agências de viagens", nif: "501964843", email: "finance@rotas.test" }));
+    const target = { id: orgId, pageId };
+    const admin = t.withIdentity(ident(ADMIN));
+    const customer = { name: "Rotas", nif: "501964843", email: "finance@rotas.test" };
+    const args = { target, customer, version: 0, limit: 500, markup: 20, previous: 15 };
+    const car = await sedan();
+    const params = { month: "2027-01", page: 0, pageSize: 1 };
+    const statement = () => as.query(api.agencyBilling.statement, params);
+    return { as, admin, target, args, car, statement, params };
+  }
+  test("the admin alone grants credit and sets the price, suspended or changed details cannot draw on it", async () => {
+    const { as, admin, args, car, statement, target } = await setup();
+    await expect(as.mutation(api.agencyBilling.configure, args)).rejects.toThrow();
+    expect((await as.query(api.portalBooking.form, {})).creditAvailable).toBeNull();
+    await expect(admin.mutation(api.agencyBilling.configure, { ...args, customer: null })).rejects.toThrow(/mudaram/);
+    await admin.mutation(api.agencyBilling.configure, args);
+    await expect(admin.mutation(api.agencyBilling.configure, args)).rejects.toThrow(/mudaram/);
+    const quote = (await cars(as))[0]!;
+    expect(quote.car).toBeCloseTo(58.8);
+    expect(quote.commission).toBeCloseTo(9.8);
+    expect(await statement()).toMatchObject({ enabled: true, markup: 20, limit: 500, used: 0 });
+    const data = trip(car, await quoted(as));
+    await expect(as.mutation(internal.portalBooking.save, { ...data, monthlyNet: 1 })).rejects.toThrow(/líquido/);
+    await write(db => db.patch(target.id, { email: "other@example.test" }));
+    await expect(as.mutation(internal.portalBooking.save, { ...data, monthlyNet: 50 })).rejects.toThrow(/crédito/);
+    expect((await statement()).total).toBe(0);
+  });
+  test("agency staff can quote but cannot spend the credit or access finance statements", async () => {
+    const { admin, args, car, target, params } = await setup();
+    await admin.mutation(api.agencyBilling.configure, args);
+    const member = await colleague(t, target.id, "member@rotas.test");
+    expect((await member.query(api.portalBooking.form, {})).creditAvailable).toBeNull();
+    await expect(member.query(api.agencyBilling.statement, params)).rejects.toThrow(/titular/);
+    const retail = await quoted(member);
+    const booking = { ...trip(car, retail), monthlyNet: retail - (await cars(member))[0]!.commission };
+    await expect(member.mutation(internal.portalBooking.save, booking)).rejects.toThrow(/crédito/);
+    const summary = await admin.query(api.agencyBilling.statement, { ...params, target });
+    expect(summary).toMatchObject({ enabled: true, markup: 20, used: 0, bill: null });
+    await admin.mutation(api.agencyBilling.configure, { ...args, previous: 20, markup: null, version: 1, limit: 0 });
+    expect(await admin.query(api.agencyBilling.statement, { ...params, target })).toMatchObject({ enabled: false, markup: null });
+  });
+  test("a test booking can never be issued against a live provider after a mode change", async () => {
+    const { as, admin, args, car, target, statement } = await setup();
+    await admin.mutation(api.agencyBilling.configure, args);
+    const retail = await quoted(as);
+    await as.mutation(internal.portalBooking.save, { ...trip(car, retail), monthlyNet: retail - (await cars(as))[0]!.commission });
+    vi.setSystemTime(new Date("2027-02-01T10:00:00Z"));
+    await t.mutation(internal.tripCompletion.completePastTrips, {});
+    vi.stubEnv("INTEGRATIONS_SIMULATED", "false");
+    await t.mutation(internal.agencyBilling.closeMonths, {});
+    const bill = (await statement()).bill!;
+    expect(bill.state).toBe("failed");
+    expect(bill.error).toBeUndefined();
+    vi.stubEnv("INTEGRATIONS_SIMULATED", "true");
+    await admin.mutation(api.agencyBilling.retry, { target, id: bill.id });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect((await statement()).bill?.number).toMatch(/^SIM-/);
+    await expect(admin.mutation(api.agencyBilling.retry, { target, id: bill.id })).rejects.toThrow();
+  });
+  test("net credit is atomic and counted once, cancellation restores capacity and payment cannot be taken from the guest", async () => {
+    const { as, admin, args, car, statement } = await setup();
+    await admin.mutation(api.agencyBilling.configure, { ...args, limit: 51 });
+    const retail = await quoted(as);
+    const net = retail - (await cars(as))[0]!.commission;
+    const data = { ...trip(car, retail), monthlyNet: net };
+    const first = await as.mutation(internal.portalBooking.save, data);
+    expect(first).toMatchObject({ monthly: true, total: net, token: "" });
+    const details = await admin.query(api.reservas.detalhe, { numero: first.orderNumber });
+    expect(details).toMatchObject({ faturacaoMensal: { estado: "open" }, accoes: { confirmarPagamento: false } });
+    await expect(as.mutation(internal.portalBooking.save, data)).rejects.toThrow(/crédito/);
+    const row = (await t.run(ctx => ctx.db.query("portalBookings").unique()))!;
+    expect(await t.query(internal.portalBooking.payTarget, { token: row.token })).toBeNull();
+    expect(await as.query(api.portal.trip, { id: first.id })).toMatchObject({ canIssueVoucher: true, guestToken: null, payToken: null });
+    expect((await as.query(api.portal.wallet, {})).earning).toBe(0);
+    expect(await statement()).toMatchObject({ used: net, total: 1, rows: [{ total: net, retail }] });
+    await expect(write(db => db.patch(row.orderId, { paymentStatus: "completed" }))).rejects.toThrow(/mensal/);
+    await write(db => db.patch(row.orderId, { status: "cancelled" }));
+    expect(await statement()).toMatchObject({ used: 0, total: 0, bill: null });
+    const passenger = await as.mutation(internal.portalBooking.save, trip(car, await quoted(as)));
+    expect(passenger.token).toHaveLength(32);
+    expect((await statement()).used).toBe(0);
+  });
+  test("monthly close waits for all journeys, separates legs in different months and never issues twice", async () => {
+    const { as, admin, args, car, statement, target } = await setup();
+    await admin.mutation(api.agencyBilling.configure, args);
+    const opts = { returnDate: "2027-02-02 12:00" };
+    const q = (await cars(as, opts))[0]!;
+    const total = await quoted(as, opts);
+    await as.mutation(internal.portalBooking.save, { ...trip(car, total, opts), monthlyNet: total - q.commission });
+    const row = (await t.run(ctx => ctx.db.query("portalBookings").unique()))!;
+    const close = async () => { await t.mutation(internal.agencyBilling.closeMonths, {}); await t.finishAllScheduledFunctions(vi.runAllTimers); };
+    vi.setSystemTime(new Date("2027-02-01T10:00:00Z"));
+    await close();
+    expect((await statement()).bill?.state).toBe("open");
+    expect(await t.mutation(internal.tripCompletion.completePastTrips, {})).toMatchObject({ completed: 1 });
+    expect((await t.run(ctx => ctx.db.get(row.orderId)))?.status).toBe("completed");
+    await close();
+    const b = (await statement()).bill!;
+    expect(b.state).toBe("issued");
+    expect(b.number).toMatch(/^SIM-/);
+    await close();
+    expect((await statement()).bill?.number).toBe(b.number);
+    expect((await t.run(ctx => ctx.db.query("invoices").collect())).length).toBe(0);
+    const pdf = await as.action(api.agencyBilling.pdf, { id: b.id });
+    expect(pdf.bytes.byteLength).toBeGreaterThan(50);
+    const stranger = await partner("Outro");
+    await expect((await signedIn(stranger.orgId, "outro@example.test")).action(api.agencyBilling.pdf, { id: b.id })).rejects.toThrow();
+    const payment = { id: b.id, target, reference: "TRF-45" };
+    await expect(as.mutation(api.agencyBilling.markPaid, payment)).rejects.toThrow();
+    await admin.mutation(api.agencyBilling.markPaid, payment);
+    await expect(write(db => db.patch(row.orderId, { status: "cancelled" }))).rejects.toThrow(/fechado/);
+    await expect(admin.mutation(api.agencyBilling.markPaid, payment)).rejects.toThrow();
+    expect((await statement()).used).toBeCloseTo(total - q.commission - b.amount);
+  });
 });

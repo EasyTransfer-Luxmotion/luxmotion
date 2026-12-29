@@ -469,6 +469,7 @@ export const settingsOf = query({
     const goals = planning && values ? await goalsFor(ctx, p, a.month) : null;
     return {
       edit, values, payments: edit && values && temCapacidade(access, "pagamentos"),
+      agency: values && profileOf(org.segmento, page.landingTemplate).profile === "agency",
       hotel, planning, slug: page.slug, name: page.name, contactEmail: page.contactEmail ?? "",
       published: page.status !== "inactive", open: partnerOpen(org),
       logoUrl: await urlDaImagem(ctx, page.logoId), heroUrl: await urlDaImagem(ctx, page.heroImageId),

@@ -7,13 +7,13 @@ import { eAeroporto } from "./aeroportos";
 import { lisbonClock, lisbonToEpoch } from "./automations/format";
 import { drivingRoute, placeDetails, type Place } from "./googleMaps";
 
-export type Booked = { id: string; orderNumber: string; token: string; total: number };
+export type Booked = { id: string; orderNumber: string; token: string; total: number; monthly?: boolean };
 
 // The form and quote are the normal checkout's. For a group the *transaction*
 // that calls portalBooking.save must also claim the car. Only the server can
 // supply the resolved places, distance and flight info to that transaction.
 export const bookingInput = v.object({
-  ...vTrip, vehicleId: v.id("vehicles"), seenPrice: v.number(), guest: vGuest,
+  ...vTrip, vehicleId: v.id("vehicles"), seenPrice: v.number(), monthlyNet: v.optional(v.number()), guest: vGuest,
   flight: v.optional(v.string()), returnFlight: v.optional(v.string()),
   notes: v.optional(v.string()), reference: v.optional(v.string()),
 });

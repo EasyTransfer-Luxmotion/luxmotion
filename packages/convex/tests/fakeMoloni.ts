@@ -11,7 +11,7 @@ const API = "https://api.molonion.pt/v1";
 /* ─── Moloni ON (GraphQL) ─────────────────────────────────────────── */
 
 type Line = { documentProductId: number; productId: number; name: string; summary?: string; price: number; qty: number; taxes: { taxId: number }[]; relatedDocumentId?: number; relatedDocumentProductId?: number };
-type Doc = { kind: "invoiceReceipt" | "creditNote"; documentId: number; number: number | null; status: number; customerId: number; totalValue: number; ourReference?: string; products: Line[]; payments?: unknown[]; relatedWith?: { relatedDocumentId: number; value: number }[]; notes?: string };
+type Doc = { kind: "invoice" | "invoiceReceipt" | "creditNote"; documentId: number; number: number | null; status: number; customerId: number; totalValue: number; ourReference?: string; products: Line[]; payments?: unknown[]; relatedWith?: { relatedDocumentId: number; value: number }[]; notes?: string };
 
 export function fakeMoloniOn() {
   const TAX: Record<number, number> = { 106: 6, 123: 23 };
@@ -64,11 +64,13 @@ export function fakeMoloniOn() {
         customers.push(c);
         return ok({ customerId: c.customerId });
       }
+      case "invoices":
       case "invoiceReceipts":
-        return ok(docs.filter((d) => d.kind === "invoiceReceipt" && d.ourReference === v.options.search.value).map(read));
+        return ok(docs.filter((d) => d.kind + "s" === op && d.ourReference === v.options.search.value).map(read));
+      case "invoiceCreate":
       case "invoiceReceiptCreate":
       case "creditNoteCreate": {
-        const kind = op === "creditNoteCreate" ? "creditNote" : "invoiceReceipt";
+        const kind = op === "creditNoteCreate" ? "creditNote" : op === "invoiceCreate" ? "invoice" : "invoiceReceipt";
         const lines: Line[] = v.data.products.map((p: Omit<Line, "documentProductId">, i: number) => ({ ...p, documentProductId: 7000 + docs.length * 10 + i }));
         const d: Doc = {
           kind,
@@ -86,6 +88,7 @@ export function fakeMoloniOn() {
         docs.push(d);
         return ok(read(d));
       }
+      case "invoiceUpdate":
       case "invoiceReceiptUpdate":
       case "creditNoteUpdate": {
         const d = docs.find((x) => x.documentId === v.data.documentId)!;
@@ -164,7 +167,7 @@ type ClassicLine = {
   origin_id?: number;
 };
 type ClassicDoc = {
-  kind: "invoiceReceipt" | "creditNote";
+  kind: "invoice" | "invoiceReceipt" | "creditNote";
   document_id: number;
   number: number;
   status: number;
@@ -252,13 +255,15 @@ export function fakeMoloniClassic() {
         customers.push(c);
         return { valid: 1, customer_id: c.customer_id };
       }
+      case "invoices/getAll":
       case "invoiceReceipts/getAll":
-        return docs.filter((d) => d.kind === "invoiceReceipt" && d.our_reference === b.our_reference).map(read);
+        return docs.filter((d) => d.kind + "s/getAll" === action && d.our_reference === b.our_reference).map(read);
+      case "invoices/insert":
       case "invoiceReceipts/insert":
       case "creditNotes/insert": {
         const lines = linesOf(b.products ?? [], 9000 + docs.length * 10);
         const d: ClassicDoc = {
-          kind: action.startsWith("credit") ? "creditNote" : "invoiceReceipt",
+          kind: action.startsWith("credit") ? "creditNote" : action === "invoices/insert" ? "invoice" : "invoiceReceipt",
           document_id: 400 + docs.length,
           number: 0,
           status: Number(b.status),
@@ -274,6 +279,7 @@ export function fakeMoloniClassic() {
         docs.push(d);
         return { valid: 1, document_id: d.document_id };
       }
+      case "invoices/update":
       case "invoiceReceipts/update":
       case "creditNotes/update": {
         const d = docs.find((x) => x.document_id === Number(b.document_id))!;

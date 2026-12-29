@@ -162,6 +162,7 @@ export async function queueInvoice(
   rootId: Id<"orders">,
   opts: { automatic: boolean; by?: string; provider: ProviderKey },
 ): Promise<Id<"invoices"> | null> {
+  if ((await ctx.db.get(rootId))?.agencyMonthId) return null;
   const all = await ctx.db
     .query("invoices")
     .withIndex("by_order", (q) => q.eq("orderId", rootId))
@@ -199,7 +200,7 @@ export async function queueInvoice(
 
 /* From the orders trigger: the payment came in on this order. */
 export async function onOrderPaid(ctx: MutationCtx, before: Doc<"orders"> | null, after: Doc<"orders"> | null) {
-  if (!after || after.paymentStatus !== "completed" || before?.paymentStatus === "completed") return;
+  if (!after || after.agencyMonthId || after.paymentStatus !== "completed" || before?.paymentStatus === "completed") return;
   /* Paid after being cancelled (payments.ts): it is to be given back, or the
      booking opened again and invoiced by hand. */
   if (after.status === "cancelled") return;

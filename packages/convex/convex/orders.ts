@@ -1039,6 +1039,7 @@ export const startPaymentAction = action({
     }
     /* Paying again a booking already paid opened a second Stripe session the
        customer could also pay. */
+    if (order.agencyMonthId) throw new ConvexError("A reserva é faturada à agência.");
     if (order.paymentStatus === "completed") {
       throw new ConvexError("Esta reserva já está paga. Não é preciso pagar outra vez.");
     }

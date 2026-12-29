@@ -502,6 +502,9 @@ export const guardar = mutation({
       const outra = await slugOcupado(ctx, slug, id);
       if (outra) erros.slug = `Já é o endereço de "${outra.name}".`;
     }
+    if (dados.markup !== undefined && dados.markup !== (p.priceMarkupPercent ?? null)) {
+      await exigirAdmin(ctx, "parcerias", "editar", "valores");
+    }
     if (typeof dados.markup === "number" && !(Number.isFinite(dados.markup) && dados.markup >= -50 && dados.markup <= 100)) {
       erros.markup = "Entre −50% e +100%.";
     }

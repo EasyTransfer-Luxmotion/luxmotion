@@ -28,12 +28,13 @@ function withSimulation(p: InvoicingProvider): InvoicingProvider {
   return {
     ...p,
     prepare: (ctx) => (simulated() ? Promise.resolve() : p.prepare(ctx)),
+    issueInvoice: async input => simulated() ? fake(Math.round(input.lines.reduce((t, l) => t + l.gross, 0) * 100) / 100) : p.issueInvoice(input),
     issueInvoiceReceipt: async (input, emailTo) =>
       simulated() ? fake(Math.round(input.lines.reduce((t, l) => t + l.gross, 0) * 100) / 100, emailTo) : p.issueInvoiceReceipt(input, emailTo),
     issueCreditNote: async (id, reason, emailTo) => (simulated() ? fake(0, emailTo) : p.issueCreditNote(id, reason, emailTo)),
     documentPdf: async (kind, id) =>
       isSimulatedId(id)
-        ? { bytes: simulatedPdf(kind === "creditNote" ? "Nota de credito" : "Fatura-recibo"), filename: `${kind === "creditNote" ? "nota-de-credito" : "fatura-recibo"}-simulada.pdf` }
+        ? { bytes: simulatedPdf(kind === "creditNote" ? "Nota de credito" : kind === "invoice" ? "Fatura" : "Fatura-recibo"), filename: `${kind === "creditNote" ? "nota-de-credito" : kind === "invoice" ? "fatura" : "fatura-recibo"}-simulada.pdf` }
         : p.documentPdf(kind, id),
     sendDocument: async (kind, id, to, message) => (simulated() || isSimulatedId(id) ? undefined : p.sendDocument(kind, id, to, message)),
   };

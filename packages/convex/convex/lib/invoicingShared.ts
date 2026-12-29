@@ -8,7 +8,7 @@
 import type { ActionCtx } from "../_generated/server";
 
 export type ProviderKey = "moloni" | "moloniOn";
-export type DocumentKind = "invoiceReceipt" | "creditNote";
+export type DocumentKind = "invoiceReceipt" | "creditNote" | "invoice";
 
 /* One reusable service per kind of line («LUX-TRANSFER», «LUX-EXPERIENCIA»):
    neither program has free-text lines, and plans cap the number of
@@ -55,6 +55,7 @@ export interface InvoicingProvider {
      needs from the database (the classic Moloni's tokens). */
   prepare(ctx: ActionCtx): Promise<void>;
   checkConnection(ctx: ActionCtx): Promise<{ ok: boolean; detail: string }>;
+  issueInvoice(input: Omit<InvoiceInput, "paymentMethod" | "paidAt">): Promise<IssuedDocument>;
   issueInvoiceReceipt(input: InvoiceInput, emailTo?: Recipient): Promise<IssuedDocument>;
   /* The whole invoice, credited. */
   issueCreditNote(invoiceDocumentId: number, reason: string, emailTo?: Recipient): Promise<IssuedDocument>;

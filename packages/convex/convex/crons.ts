@@ -111,4 +111,6 @@ crons.weekly("drivers payouts", { dayOfWeek: "monday", hourUTC: 5, minuteUTC: 30
 // list to review; those older than 180 days are deleted.
 crons.daily("partner reservation emails", { hourUTC: 2, minuteUTC: 20 }, internal.portalInbox.nightly, {});
 
+crons.hourly("Lisbon Cruise Port", { minuteUTC: 11 }, internal.portSchedule.refresh, {});
+crons.daily("Agency monthly invoices", { hourUTC: 5, minuteUTC: 30 }, internal.agencyBilling.closeMonths, {});
 export default crons;

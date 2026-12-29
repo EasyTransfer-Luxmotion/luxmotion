@@ -1,6 +1,7 @@
 import { Triggers } from "convex-helpers/server/triggers";
 import { onCardChange, onContactChange, onOrderForContacts, onOrgChange } from "./contactFacts";
 import { sincronizarCandidatura } from "./candidaturasContactos";
+import { syncCredit } from "./agencyCredit";
 import { onOrderPaid } from "./invoicing";
 import { onCardStage, onOrderChange, onPersonChange } from "./automations/engine";
 import { onRunChange } from "./automations/counts";
@@ -24,6 +25,7 @@ export const triggers = new Triggers<DataModel>();
 
 triggers.register("orders", async (ctx, change) => {
   const o = change.newDoc;
+  await syncCredit(ctx, change.oldDoc, o);
   /* The search text, on the order itself. Through innerDb so this patch does
      not fire the trigger again. */
   if (o) {

@@ -1,4 +1,6 @@
 import { ConvexError, v, type Infer } from "convex/values";
+import { marginOf, totalMargin } from "./lib/partnerCommission";
+import { centsOf, creditOf, openMonth } from "./lib/agencyCredit";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -30,7 +32,9 @@ import { fillFlight } from "./portalDesk";
  * measures the road (lib/googleMaps.ts), prices it like the partner's
  * checkout (vehicles.quotedCars, the partner's factor, the extras of
  * Preços) and saves an ordinary order of the partner's page, at the
- * partner's price, waiting for payment.
+ * partner's price, waiting for payment. An approved agency can instead
+ * confirm a transfer on its monthly account. It retains the quoted margin
+ * and owes the net for each leg, with no passenger payment link.
  *
  * The guest pays through a link of the portal (partners…/pagar/<token>):
  * every opening makes a fresh Stripe session, because a session dies after
@@ -161,8 +165,10 @@ export const form = query({
       .withIndex("by_key", (q) => q.eq("key", "global"))
       .first();
     const pricing = await loadPricing(ctx);
+    const credit = await creditOf(ctx, p);
     const address = [p.org.morada, p.org.localidade].filter((x): x is string => Boolean(x?.trim())).join(", ");
     return {
+      creditAvailable: credit ? Math.max(0, credit.limit - credit.used) / 100 : null,
       minHours: settings?.minAdvanceBookingHours ?? 2,
       extraPrices: pricing.config.extras,
       options: Object.entries(OPTIONS).map(([code, o]) => ({ code, ...o })),
@@ -437,7 +443,7 @@ export const cars = internalQuery({
         bags: c.maxLuggage,
         imageUrl: c.imageUrl,
         car: c.price,
-        commission: Math.round(c.legs.reduce((s, l) => s + (l.channel > 0 ? l.price - l.price / l.channel : 0), 0) * 100) / 100,
+        commission: totalMargin(c.legs),
       }));
   },
 });
@@ -536,9 +542,10 @@ export const book = action({
        the pickup nears, a change in Preços), the booking is refused and the
        new price shown, rather than charge the guest another number. */
     seenPrice: v.number(),
+    monthlyNet: v.optional(v.number()),
   },
-  handler: async (ctx, a): Promise<{ id: string; orderNumber: string; token: string; total: number }> => {
-    const { vehicleId, guest, flight, returnFlight, notes, reference, weddingId, seenPrice, ...t } = a;
+  handler: async (ctx, a): Promise<{ id: string; orderNumber: string; token: string; total: number; monthly?: boolean }> => {
+    const { vehicleId, guest, flight, returnFlight, notes, reference, weddingId, seenPrice, monthlyNet, ...t } = a;
     const { minHours, events } = await ctx.runQuery(internal.portalBooking.context, {});
     if (weddingId && !events) throw new ConvexError("Esta conta não tem acesso aos casamentos.");
     const person = events ? "convidado" : "hóspede";
@@ -571,7 +578,7 @@ export const book = action({
       notes: notes?.trim().slice(0, 1000) || undefined,
       weddingId,
       reference: reference?.trim().slice(0, 60) || undefined,
-      seenPrice,
+      seenPrice, monthlyNet,
     });
   },
 });
@@ -598,6 +605,7 @@ const saveArgs = v.object({
   reference: v.optional(v.string()),
   weddingId: v.optional(v.string()),
   seenPrice: v.number(),
+  monthlyNet: v.optional(v.number()),
 });
 
 // Reuse the caller's authenticated transaction so a group cannot claim a
@@ -731,6 +739,30 @@ export async function saveBooking(ctx: MutationCtx, a: Infer<typeof saveArgs>) {
   });
   /* The outbound carries the extras, the options and the experiences,
      like the checkout's: the return leg is only its car. */
+  if (a.monthlyNet !== undefined) {
+    const account = await creditOf(ctx, p);
+    if (!account) throw new ConvexError("Esta conta não tem crédito autorizado para faturação mensal.");
+    if (picked.length) throw new ConvexError("Reserve as experiências com pagamento pelo passageiro.");
+    // Split in cents so the legs add up to the exact net shown in the quote.
+    if (pricedLegs.length !== legs) throw new ConvexError("Não foi possível confirmar o preço de cada viagem.");
+    const retained = centsOf(totalMargin(pricedLegs));
+    const net = centsOf(total) - retained;
+    if (retained < 0 || !Number.isSafeInteger(net) || net <= 0 || net !== centsOf(a.monthlyNet) || centsOf(a.seenPrice) !== centsOf(total)) {
+      throw new ConvexError("O preço líquido mudou ou não admite crédito. Confirme a cotação.");
+    }
+    const backNet = returnId && pricedLegs[1] ? centsOf(backAmount) - centsOf(marginOf(pricedLegs[1])) : 0;
+    const charge = async (id: Id<"orders">, date: string, value: number, retail: number, index: number) => {
+      const agencyMonthId = await openMonth(ctx, account, date);
+      await ctx.db.patch(id, {
+        ...legFields(pricedLegs[index], value / 100), agencyMonthId, agencyRetail: retail,
+        status: "confirmed", paymentStatus: undefined, paymentMethod: "agencyMonthly",
+        ...(index === 0 && { pricingSnapshot: priced.snapshot }),
+      });
+    };
+    await charge(outboundId, t.date, net - backNet, money(total - backAmount), 0);
+    if (returnId && t.returnDate) await charge(returnId, t.returnDate, backNet, backAmount, 1);
+    return { id: outboundId as string, orderNumber: stamp, token: "", total: net / 100, monthly: true };
+  }
   await ctx.db.patch(outboundId, { ...legFields(pricedLegs[0], money(total - backAmount)), pricingSnapshot: priced.snapshot });
   if (returnId) await ctx.db.patch(returnId, legFields(pricedLegs[1], backAmount));
 
@@ -752,7 +784,7 @@ export const recent = query({
     const out = [];
     for (const b of mine) {
       const o = await ctx.db.get(b.orderId);
-      if (!o) continue;
+      if (!o || o.agencyMonthId) continue;
       out.push({
         token: b.token,
         number: o.orderNumber ?? null,
@@ -788,7 +820,7 @@ async function byToken(ctx: QueryCtx, token: string) {
     .unique();
   if (!b) return null;
   const o = await ctx.db.get(b.orderId);
-  return o ? { b, o } : null;
+  return o && !o.agencyMonthId ? { b, o } : null;
 }
 
 /* A leg as the guest's page shows it: live flight, and the driver with the

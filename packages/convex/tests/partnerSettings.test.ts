@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { api } from "../convex/_generated/api";
+import { api, internal } from "../convex/_generated/api";
+import { fetchCalls, parseCalls } from "../convex/lib/lisbonSchedule";
 import { makeTest } from "./convex";
 import { ADMIN, colleague, ident, partner, trip, writer, type P } from "./partners.fixtures";
 
@@ -171,4 +172,53 @@ test("associating existing orders observes the ship window and the circuit stage
   await expect(hotel.as.mutation(api.portalPlan.associate, { id: circuit, index: 1, orderId: late })).rejects.toThrow();
   const next = await trip(t, hotel, "2027-05-02");
   await hotel.as.mutation(api.portalPlan.associate, { id: circuit, index: 1, orderId: next });
+});
+
+test("linked calls respect the partner's cutoff, handle changes and leave existing trips alone", async () => {
+  const { as } = hotel, day = group.day;
+  const query = () => as.query(api.portSchedule.day, { day });
+  await expect(query()).rejects.toThrow(/cruzeiros/);
+  await writer(t)(db => db.patch(hotel.orgId, { segmento: "Cruzeiros" }));
+  const attemptedAt = Date.now();
+  const sailing = { ship: "Aurora", arrival: day + " 08:00", departure: day + " 18:00" };
+  const overnight = { ship: "Mar Azul", arrival: "2027-04-30 20:00", departure: day + " 10:00" };
+  await writer(t)(db => db.insert("lisbonSchedules", { attemptedAt, fetchedAt: attemptedAt, failed: false, calls: [sailing, overnight] }));
+  expect(await as.mutation(api.portSchedule.sync, {})).toBe(false);
+  expect((await query()).calls[1]?.start).toBe("00:00");
+  const previous = { ...portCall, lisbonDeparture: sailing.departure };
+  const create = (overrides = {}) => as.mutation(api.portalPlan.createGroup, { ...group, rides: [ride, { ...ride, guests: [{name:"João Reis", room:"A"}] }], portCall: { ...previous, ...overrides } });
+  await expect(create({ allAboard: "18:01" })).rejects.toThrow(/partida/);
+  await expect(create({ arrival: "07:59" })).rejects.toThrow(/agenda/);
+  const id = await create();
+  const read = () => as.query(api.portalPlan.ridesPage, { id, page: 0, pageSize: 10 });
+  const when = day + " 16:00";
+  const first = await trip(t, hotel, day, { departureDate: when, routeDurationMinutes: 30 });
+  await as.mutation(api.portalPlan.associate, { id, index: 0, orderId: first });
+  const next = { ...previous, lisbonDeparture: day + " 16:45", allAboard: "16:15" };
+  await t.mutation(internal.portSchedule.store, { attemptedAt, calls: [{...sailing, departure: next.lisbonDeparture}] });
+  expect((await read())?.schedule?.changed).toBe(true);
+  const second = await trip(t, hotel, day);
+  await expect(as.mutation(api.portalPlan.associate, { id, index: 1, orderId: second })).rejects.toThrow(/escala/);
+  await as.mutation(api.portalPlan.reviseCall, { id, previous, next });
+  await expect(as.mutation(api.portalPlan.reviseCall, { id, previous, next })).rejects.toThrow(/mudou/);
+  const result = await read();
+  expect(result?.schedule?.changed).toBe(false);
+  expect(result?.portCall?.allAboard).toBe("16:15");
+  expect(result?.rows[0]?.trip).toMatchObject({ when, outsideCall: true });
+  await t.mutation(internal.portSchedule.store, { attemptedAt: attemptedAt - 1, calls: [sailing] });
+  expect((await read())?.schedule?.changed).toBe(false);
+  await t.mutation(internal.portSchedule.store, { attemptedAt });
+  expect(await query()).toMatchObject({ stale: true, calls: [{ departure: next.lisbonDeparture }] });
+  await as.mutation(api.portalPlan.reviseCall, { id, previous: next, next: portCall });
+  expect((await read())?.schedule).toBeNull();
+  await as.mutation(api.portalPlan.associate, { id, index: 1, orderId: second });
+});
+
+test("Lisbon schedule rejects incomplete pages and invalid calendar days", async () => {
+  const row = '<div class="schedule-item-row"><div class="eta"><div>Chegada</div>1 May 2027 | 08:00</div><div class="etd"><div>Partida</div>2 May 2027 | 09:00</div><div class="shipname"><div>Navio</div>Sol &amp; Mar</div></div>';
+  expect(parseCalls(row)).toEqual([{ship:"Sol & Mar", arrival:"2027-05-01 08:00", departure:"2027-05-02 09:00"}]);
+  expect(() => parseCalls(row.replace("1 May", "31 Feb"))).toThrow();
+  vi.stubGlobal("fetch", async () => new Response('<div data-total="2">' + row));
+  try { await expect(fetchCalls()).rejects.toThrow(/incompleta/); }
+  finally { vi.unstubAllGlobals(); }
 });

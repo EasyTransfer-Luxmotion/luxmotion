@@ -375,7 +375,9 @@ export const trip = query({
       ...row,
       requests: requests.map((r) => ({ kind: r.kind, message: r.message, by: r.userName, at: r.createdAt, done: r.done ?? false, answer: r.answer ?? null, outcome: r.outcome ?? null, answeredAt: r.answeredAt ?? null })),
       /* An unpaid portal booking is the partner's to drop: no money moved. */
-      canIssueVoucher: isTravel(p.profile.profile) && outbound.paymentStatus === "completed" &&
+      monthly: Boolean(o.agencyMonthId),
+      retail: o.agencyRetail,
+      canIssueVoucher: isTravel(p.profile.profile) && (outbound.paymentStatus === "completed" || !!outbound.agencyMonthId) &&
         (o.status === "paid" || o.status === "confirmed") && outbound.status !== "cancelled",
       canCancel: Boolean(portal) && outbound.status === "pending" && outbound.paymentStatus !== "completed",
       canRequest: outbound.status !== "cancelled" && outbound.status !== "completed" && outbound.status !== "draft",
@@ -408,7 +410,7 @@ export const trip = query({
       payUntil: portal && outbound.status === "pending" ? await payUntilOf(ctx, outbound) : null,
       /* The guest's page also after paying: it shows the trip, the flight
          and the driver (portalBooking.payInfo). */
-      guestToken: portal && outbound.status !== "cancelled" ? portal.token : null,
+      guestToken: portal && !outbound.agencyMonthId && outbound.status !== "cancelled" ? portal.token : null,
       guestEmail: portal ? (outbound.customerEmail ?? null) : null,
       guestPhone: portal ? (outbound.passengerWhatsapp ?? outbound.customerPhone ?? null) : null,
       guestLanguage: portal ? (outbound.language ?? null) : null,

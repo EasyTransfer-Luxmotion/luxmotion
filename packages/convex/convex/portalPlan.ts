@@ -15,6 +15,7 @@ import { planRide, planRoute, portCall } from "./lib/planTables";
 import { bookingInput, prepareBooking, resolvedBooking, validateBooking, type Booked } from "./lib/planBooking";
 import { directionOf, guestOf, missingOf, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
 import { saveBooking } from "./portalBooking";
+import { scheduleDay } from "./portSchedule";
 import { legsBetween, plusDays } from "./portalDesk";
 
 type Hotel = NonNullable<ReturnType<typeof plannerOf>>;
@@ -277,7 +278,17 @@ export const removeRoute = mutation({
 // A saved group is only a passenger list. It creates neither orders nor links.
 type PortCall = Infer<typeof portCall>;
 
-function checkedCall(profile: string, value?: PortCall) {
+async function scheduleChange(ctx: QueryCtx, group: Doc<"portalPlanGroups">) {
+  const call = group.portCall;
+  if (!call?.lisbonDeparture) return null;
+  const data = await scheduleDay(ctx, group.day);
+  const ships = data.calls.filter(c => c.ship === call.ship);
+  const latest = ships.find(c => c.start === call.arrival && c.departure === call.lisbonDeparture) ?? (ships.length === 1 ? ships[0] : undefined);
+  if (!latest || data.stale) return { changed: true, latest: null, fetchedAt: data.fetchedAt };
+  return { changed: latest.start !== call.arrival || latest.departure !== call.lisbonDeparture, latest, fetchedAt: data.fetchedAt };
+}
+
+async function checkedCall(ctx: QueryCtx, profile: string, day: string, value?: PortCall): Promise<PortCall | undefined> {
   if (profile !== "cruise") {
     if (value) throw new ConvexError("A escala só está disponível para cruzeiros.");
     return;
@@ -288,6 +299,13 @@ function checkedCall(profile: string, value?: PortCall) {
   const { arrival, allAboard } = value;
   if (!validTime(arrival) || !validTime(allAboard) || allAboard <= arrival) {
     throw new ConvexError("O limite de embarque tem de ser posterior à chegada, no mesmo dia.");
+  }
+  if (value.lisbonDeparture !== undefined) {
+    const data = await scheduleDay(ctx, day);
+    const latest = data.calls.find(c => c.ship === ship && c.start === arrival && c.departure === value.lisbonDeparture);
+    if (!latest || data.stale) throw new ConvexError("A agenda mudou ou está desatualizada. Volte a escolher o navio ou confirme os horários manualmente.");
+    if (day + " " + allAboard > latest.departure) throw new ConvexError("O limite de embarque não pode ser posterior à partida do navio.");
+    return { ship, terminal, arrival, allAboard, lisbonDeparture: latest.departure };
   }
   return { ship, terminal, arrival, allAboard };
 }
@@ -325,7 +343,7 @@ export const createGroup = mutation({
     const h = await desk(ctx);
     const name = title(args.name), key = normaliseSearch(name), day = args.day;
     checkDay(day);
-    const call = checkedCall(h.profile.profile, args.portCall);
+    const call = await checkedCall(ctx, h.profile.profile, day, args.portCall);
     const rides = roster(args.rides, day, h.profile.profile, call);
     const routeId = args.routeId && ctx.db.normalizeId("portalPlanRoutes", args.routeId);
     const route = routeId && await ctx.db.get(routeId);
@@ -335,7 +353,7 @@ export const createGroup = mutation({
     if (current) {
       if (current.routeId === (routeId || undefined) && current.portCall?.ship === call?.ship &&
         current.portCall?.terminal === call?.terminal && current.portCall?.arrival === call?.arrival &&
-        current.portCall?.allAboard === call?.allAboard &&
+        current.portCall?.allAboard === call?.allAboard && current.portCall?.lisbonDeparture === call?.lisbonDeparture &&
         JSON.stringify(roster(current.rides, day, h.profile.profile, call)) === JSON.stringify(rides)) return current._id;
       throw new ConvexError("Já existe um grupo com este nome nesse dia. Consulte-o antes de continuar.");
     }
@@ -346,6 +364,7 @@ export const createGroup = mutation({
 async function groupInfo(ctx: QueryCtx, h: Hotel, g: Doc<"portalPlanGroups">) {
   return {
     id: g._id as string, name: g.name, day: g.day, portCall: g.portCall, count: g.rides.length,
+    review: !!(await scheduleChange(ctx, g))?.changed,
     guests: g.rides.reduce((n, r) => n + r.guests.length, 0), booked: (await activeLinks(ctx, h, g)).length,
   };
 }
@@ -414,12 +433,21 @@ export const groupsPage = query({
   },
 });
 
-async function rideBooking(ctx: QueryCtx, h: Hotel, booking: Doc<"portalPlanBookings"> | undefined) {
+async function withinCall(ctx: QueryCtx, h: Hotel, day: string, o: Doc<"orders">, call: PortCall) {
+  if (!o.departureDate.startsWith(day) || !inPortWindow(call, o.departureDate.slice(11, 16), o.routeDurationMinutes)) return false;
+  if (!o.relatedOrderId) return true;
+  const back = await visibleTrip(ctx, h, o.relatedOrderId);
+  return !!back && back.outbound._id === o._id && back.group !== "cancelled" && back.order.departureDate.startsWith(day) &&
+    inPortWindow(call, back.order.departureDate.slice(11, 16), back.order.routeDurationMinutes ?? o.routeDurationMinutes);
+}
+
+async function rideBooking(ctx: QueryCtx, h: Hotel, booking: Doc<"portalPlanBookings"> | undefined, group?: Doc<"portalPlanGroups">) {
   const current = booking && await visibleTrip(ctx, h, booking.orderId);
   const order = current && current.order._id === current.outbound._id ? current.order : null;
   return {
     booked: !!booking,
     trip: order && {
+      outsideCall: !!group?.portCall && !(await withinCall(ctx, h, group.day, order, group.portCall)),
       id: order._id as string, when: order.departureDate, vehicle: order.vehicleName, guest: guestOf(order),
       flight: order.flightNumber, status: STATUS[order.status] ?? order.status,
       from: placeOf(order.departure), to: placeOf(order.arrival),
@@ -437,7 +465,7 @@ export const group = query({
     const rides = await Promise.all(g.rides.map(async (ride, index) => ({
       ...ride, ...await rideBooking(ctx, h, bookings.find(b => b.index === index)),
     })));
-    return { id: g._id as string, name: g.name, day: g.day, portCall: g.portCall, rides, routeId: g.routeId as string | undefined };
+    return { id: g._id as string, name: g.name, day: g.day, portCall: g.portCall, review: !!(await scheduleChange(ctx, g))?.changed, rides, routeId: g.routeId as string | undefined };
   },
 });
 
@@ -453,9 +481,23 @@ export const ridesPage = query({
       index, day: ride.day, time: ride.time, flight: ride.flight, guests: ride.guests.length, contact: ride.guests[0]!.name,
     })), args);
     const rows = await Promise.all(page.rows.map(async row => ({
-      ...row, ...await rideBooking(ctx, h, bookings.find(b => b.index === row.index)),
+      ...row, ...await rideBooking(ctx, h, bookings.find(b => b.index === row.index), group),
     })));
-    return { ...page, rows, day: group.day, name: group.name, portCall: group.portCall, routeName: route?.name, booked: bookings.length };
+    return { ...page, rows, day: group.day, name: group.name, schedule: await scheduleChange(ctx, group), portCall: group.portCall, routeName: route?.name, booked: bookings.length };
+  },
+});
+
+// Revising a call updates the planning window, never a confirmed pickup.
+export const reviseCall = mutation({
+  args: { id: v.string(), previous: portCall, next: portCall },
+  handler: async (ctx, { id, previous, next }) => {
+    const h = await desk(ctx), g = await ownGroup(ctx, h, id);
+    if (!g?.portCall || h.profile.profile !== "cruise") throw new ConvexError("Escala indisponível.");
+    if ((Object.keys(g.portCall) as (keyof PortCall)[]).some(k => g.portCall![k] !== previous[k]) ||
+        previous.lisbonDeparture !== g.portCall.lisbonDeparture) throw new ConvexError("A escala mudou. Volte a abrir a ficha.");
+    const call = await checkedCall(ctx, h.profile.profile, g.day, next);
+    if (!call || call.ship !== g.portCall.ship) throw new ConvexError("Confirme o mesmo navio.");
+    await ctx.db.patch(g._id, { portCall: call });
   },
 });
 
@@ -492,6 +534,7 @@ async function availableRide(ctx: QueryCtx, h: Hotel, args: { id: string; index:
   const ride = g?.rides[args.index];
   if (!g || !ride || !Number.isInteger(args.index) ||
     (await activeLinks(ctx, h, g)).some(b => b.index === args.index)) return null;
+  if ((await scheduleChange(ctx, g))?.changed) return null;
   return { day: ride.day ?? g.day, portCall: g.portCall, guests: ride.guests.length };
 }
 
@@ -499,14 +542,9 @@ async function eligibleOrder(ctx: QueryCtx, h: Hotel, day: string, guests: numbe
   const current = await visibleTrip(ctx, h, id);
   if (!current || current.group === "cancelled") return null;
   const o = current.order;
-  if (o._id !== current.outbound._id || isTour(o) || !o.departureDate.startsWith(day) || !inPortWindow(call, o.departureDate.slice(11, 16), o.routeDurationMinutes) ||
+  if (o._id !== current.outbound._id || isTour(o) || !o.departureDate.startsWith(day) ||
     !Number.isInteger(o.passengers) || o.passengers < guests || await byOrder(ctx, h, o._id)) return null;
-  if (call && o.relatedOrderId) {
-    const back = await visibleTrip(ctx, h, o.relatedOrderId);
-    if (!back || back.outbound._id !== o._id || back.group === "cancelled" ||
-      !back.order.departureDate.startsWith(day) ||
-      !inPortWindow(call, back.order.departureDate.slice(11, 16), back.order.routeDurationMinutes ?? o.routeDurationMinutes)) return null;
-  }
+  if (call && !(await withinCall(ctx, h, day, o, call))) return null;
   return o;
 }
 
@@ -564,6 +602,7 @@ async function pendingRide(ctx: QueryCtx, h: Hotel, id: string, index: number) {
   const g = await ownGroup(ctx, h, id);
   const ride = g?.rides[index];
   if (!g || !ride || !Number.isInteger(index)) throw new ConvexError("A viatura não está disponível.");
+  if ((await scheduleChange(ctx, g))?.changed) throw new ConvexError("Reveja o horário da escala antes de reservar.");
   const booked = await ctx.db.query("portalPlanBookings").withIndex("by_ride", q => q.eq("organizacaoId", h.org._id)
     .eq("partnershipId", h.page._id).eq("groupId", g._id).eq("index", index)).unique();
   if (booked && !(await released(ctx, h, booked))) throw new ConvexError("Esta viatura já tem reserva. Abra a reserva no grupo.");
@@ -622,9 +661,9 @@ export const saveRide = internalMutation({
   args: { ...request, resolved: resolvedBooking },
   handler: async (ctx, { id, index, input, resolved }): Promise<Booked> => {
     const { h, g, old } = await checkRequest(ctx, id, index, input, resolved.minutes);
-    const { vehicleId, guest, seenPrice, flight: _out, returnFlight: _back, notes, reference, ...trip } = input;
+    const { vehicleId, guest, seenPrice, monthlyNet, flight: _out, returnFlight: _back, notes, reference, ...trip } = input;
     const result = await saveBooking(ctx, {
-      ...resolved, trip, vehicleId, seenPrice,
+      ...resolved, trip, vehicleId, seenPrice, monthlyNet,
       guest: {
         name: clean(guest.name), email: guest.email.trim().toLowerCase(), phone: guest.phone.trim(),
         nif: guest.nif?.replace(/\s+/g, "").slice(0, 20) || undefined,
