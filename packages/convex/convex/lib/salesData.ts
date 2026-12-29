@@ -2,20 +2,20 @@ import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { lisbonClock, lisbonToEpoch } from "./automations/format";
-import { hotelOf, visibleTrip } from "./hotelDesk";
+import { plannerOf, visibleTrip } from "./hotelDesk";
 import { isTour, normaliseSearch } from "./orderFacts";
 import { requirePartner } from "./partnerAccess";
 import { validDay } from "./partnerActivity";
 import type { PartnerSource } from "./partnerTables";
 import { guestOf } from "./portalTrips";
 
-export type Hotel = NonNullable<ReturnType<typeof hotelOf>>;
+export type Hotel = NonNullable<ReturnType<typeof plannerOf>>;
 type Offer = Doc<"portalSalesOffers">;
 type Trip = NonNullable<Awaited<ReturnType<typeof visibleTrip>>>;
 
 export async function salesHotel(ctx: QueryCtx, role?: "owner") {
-  const hotel = hotelOf(await requirePartner(ctx, role));
-  if (!hotel) throw new ConvexError("As vendas só estão disponíveis na receção de um hotel com página.");
+  const hotel = plannerOf(await requirePartner(ctx, role));
+  if (!hotel) throw new ConvexError("As vendas requerem uma página de hotelaria ou de viagens.");
   return hotel;
 }
 

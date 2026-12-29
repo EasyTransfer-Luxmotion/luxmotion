@@ -1,3 +1,4 @@
+import { PORTAL_SEGMENTS, profileOf } from "./partnerProfiles";
 import { ConvexError } from "convex/values";
 import type { Auth } from "convex/server";
 import type { GenericDatabaseReader } from "convex/server";
@@ -115,16 +116,7 @@ const MESSAGES: Record<Exclude<PartnerAccessState, "ok">, string> = {
   suspended: "A parceria está suspensa. Fale com a EasyTransfer.",
 };
 
-export const PORTAL_SEGMENTS = { hotel: "Hotelaria", wedding: "Weddings" } as const;
-
-/* The CRM segment wins. Only organisations created before segment selection
-   may inherit their portal from the page. A transfer page is a reception. */
-export function profileOf(segment?: string, template?: string) {
-  const events = segment === PORTAL_SEGMENTS.wedding || (!segment && template === "wedding-whitelabel");
-  return events
-    ? ({ profile: "wedding", hotel: false, events: true } as const)
-    : ({ profile: "hotel", hotel: true, events: false } as const);
-}
+export { PORTAL_SEGMENTS, profileOf };
 
 /* A missing CRM value follows the portal, including after a page changes
    template. Keep the inferred value out of the editable organisation. */

@@ -13,7 +13,7 @@ import { eventPage, setWedding, tripWedding, weddingDay, weddingInfo, weddingsOn
 import { arrivalFor, serviceCars, syncPartnerDrivers } from "./lib/partnerDrivers";
 import { matchesSearch, pageArgs, pageOf } from "./lib/list";
 import { requirePartner } from "./lib/partnerAccess";
-import { guestTrips, hotelOf, marksOf, roomKey, roomMatches, stayOf, visibleTrip } from "./lib/hotelDesk";
+import { guestTrips, hotelOf, plannerOf, marksOf, roomKey, roomMatches, stayOf, visibleTrip } from "./lib/hotelDesk";
 import { commissionOf } from "./lib/partnerCommission";
 import { assignment, noticeTrip, recordOperation, saveAssignment, taskOf } from "./portalOps";
 import { DAY_MS, directionOf, driverOf, flightKey, flightOf, guestOf, missingOf, ownTrip, payUntilOf, placeOf, portalRowOf, STATUS, wayOf } from "./lib/portalTrips";
@@ -658,7 +658,7 @@ export const find = query({
     const q = normaliseSearch(text).trim();
     if (!p.page || (q.length < 2 && !(p.profile.hotel && /^\d$/.test(q)))) return [];
     const pageId = p.page._id;
-    const rooms = await roomMatches(ctx, p, q, 30);
+    const rooms = await roomMatches(ctx, p, p.profile.hotel ? q : text, 30);
     const room = new Map(rooms.map(r => [r.order._id, r.room]));
     const hits = q.length < 2 ? [] : await ctx.db
       .query("orders")
@@ -833,6 +833,24 @@ export const markPickup = mutation({
     await recordOperation(ctx, hotel, {
       kind: value ? field : field === "notified" ? "unnotified" : "unhandled", orderId: trip.order._id,
     });
+  },
+});
+
+// Derived from the selected booking. An agency never receives a directory
+// of email addresses or the hotel-specific room and stay notes.
+export const clientTrips = query({
+  args: { ...pageArgs, id: v.string() },
+  handler: async (ctx, args) => {
+    const agency = plannerOf(await requirePartner(ctx));
+    if (!agency || agency.profile.profile !== "agency") return null;
+    const selected = await visibleTrip(ctx, agency, args.id);
+    if (!selected) return null;
+    const history = await guestTrips(ctx, agency, selected.outbound);
+    const rows = history.rows.filter(o => o._id !== selected.order._id)
+      .sort((a, b) => b.departureDate.localeCompare(a.departureDate) || a._id.localeCompare(b._id))
+      .map(o => ({ id: String(o._id), when: o.departureDate, status: STATUS[o.status] ?? o.status,
+        from: placeOf(o.departure), to: placeOf(o.arrival) }));
+    return { ...pageOf(rows, args), partial: history.partial };
   },
 });
 

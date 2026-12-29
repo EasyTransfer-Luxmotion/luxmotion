@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
+import { segmentoDaOrigem } from "../convex/lib/funis";
 import { profileOf } from "../convex/lib/partnerAccess";
 import { makeTest } from "./convex";
 import { ADMIN, ident, partner, writer } from "./partners.fixtures";
@@ -170,4 +171,19 @@ test("the first steps: only for who just got in, until done or hidden", async ()
   });
   expect(await p.as.query(api.partnerSignup.steps, {})).toBeNull();
   await expect(t.query(api.partnerSignup.steps, {})).rejects.toThrow(/sessão/);
+});
+
+test.each([
+  ["agency", "Agências de viagens"],
+  ["operator", "Operadores turísticos e DMC"],
+  ["cruise", "Cruzeiros"],
+] as const)("a %s request keeps its category from Inbound to the approved organisation", async (type, segment) => {
+  await t.mutation(api.partnerSignup.submit, { ...FORM, type, company: "Horizonte" });
+  const [card] = await cards();
+  expect(card!.segmento ?? segmentoDaOrigem(card!.origem, (await leads())[0]?.partnerType)).toBe(segment);
+  expect(await t.run(ctx => ctx.db.query("partnerUsers").first())).toBeNull();
+  await approve();
+  const org = await t.run(ctx => ctx.db.query("organizacoes").first());
+  expect(org?.segmento).toBe(segment);
+  expect(profileOf(org?.segmento, "wedding-whitelabel")).toEqual({ profile: type, hotel: false, events: false });
 });

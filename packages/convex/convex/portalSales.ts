@@ -325,7 +325,7 @@ export const bookingPage = query({
         rows.set(o._id, { order: o, room: null });
       }
     } else {
-      const rooms = await roomMatches(ctx, hotel, text, 100);
+      const rooms = await roomMatches(ctx, hotel, args.search, 100);
       partial = rooms.length >= 100;
       for (const hit of rooms) if (hit.order.status !== "cancelled") rows.set(hit.order._id, hit);
       if (text.length >= 2) {

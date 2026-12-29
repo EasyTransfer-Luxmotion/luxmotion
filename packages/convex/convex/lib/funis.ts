@@ -11,6 +11,7 @@
  * Sem imports do Convex de propósito, como lib/permissoes.ts: o dashboard
  * importa este ficheiro (@workspace/convex/convex/lib/funis).
  */
+import { PORTAL_SEGMENTS } from "./partnerProfiles";
 
 /* «reservas» é Operação → Reservas (os transfers pagos no site e nos sites
    dos parceiros: despacho); «medida» é Operação → Orçamentos (casamentos,
@@ -230,7 +231,8 @@ export const FUNIS: Record<
  * Os segmentos de cada funil: no arranque, um filtro (não um funil cada).
  * Vêm da origem do cartão; num cartão criado à mão escolhe-se.
  */
-const PARTNER_SEGMENTS = ["Hotelaria", "Weddings", "Agências e operadores", "Restauração", "Outro"];
+
+const PARTNER_SEGMENTS = [...Object.values(PORTAL_SEGMENTS), "Agências e operadores", "Restauração", "Outro"];
 
 export const SEGMENTOS: Record<ChaveFunil, string[]> = {
   /* Bookings and quotes: the type of service (lib/tipoServico.ts). */
@@ -248,6 +250,9 @@ function segmentoDoTipo(tipo: string): string {
   const t = tipo.toLowerCase();
   if (/hotel|resort/.test(t)) return "Hotelaria";
   if (/quinta|estate|evento|event|venue|casamento|wedding/.test(t)) return "Weddings";
+  if (/cruzeiro|cruise/.test(t)) return PORTAL_SEGMENTS.cruise;
+  if (/operador.+tur|tour operator|\bdmc\b/.test(t)) return PORTAL_SEGMENTS.operator;
+  if (/ag[eê]ncias? de viage(?:m|ns)|travel agenc/.test(t)) return PORTAL_SEGMENTS.agency;
   if (/ag[eê]nc|agency|operador|operator/.test(t)) return "Agências e operadores";
   if (/restaura/.test(t)) return "Restauração";
   return "Outro";

@@ -57,7 +57,7 @@ export const domainRoute = query({
     const pair = await current(ctx, row);
     if (!pair || !/^[a-z0-9-]+$/.test(pair.page.slug)) return null;
     const bookingOnly = pair.page.landingTemplate === "wedding-whitelabel" &&
-      profileOf(pair.org.segmento, pair.page.landingTemplate).hotel;
+      !profileOf(pair.org.segmento, pair.page.landingTemplate).events;
     return { slug: pair.page.slug, bookingOnly };
   },
 });

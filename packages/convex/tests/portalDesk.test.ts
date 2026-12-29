@@ -845,7 +845,31 @@ describe("hotel desk, sales and guest files", () => {
     await expect(as.mutation(api.portalDesk.markPickup, mark)).rejects.toThrow();
   });
 
-  test("search by room and portal reference is hotel-only and never joins stays by room or shared inbox", async () => {
+  test("an agency can find a private file reference on its page without gaining access to hotel stays", async () => {
+    const agency = await partner("Rotas");
+    await t.run(ctx => ctx.db.patch(agency.orgId, { segmento: "Agências de viagens" }));
+    const as = await signedIn(agency);
+    const id = await madeInPortal(agency, plusDays(today, 1), "d".repeat(32), {}, "ReF-1023");
+    expect(await as.query(api.portalDesk.find, { text: "ReF-1023" })).toMatchObject([{ id }]);
+    expect((await as.query(api.portal.trips, { when: "upcoming", page: 0, pageSize: 10, search: "ReF-1023" })).rows).toMatchObject([{ id }]);
+    expect(await as.query(api.portalDesk.guestFile, { id })).toBeNull();
+    const query = { id, page: 0, pageSize: 1 };
+    const portalUser = await t.run(ctx => ctx.db.get(id));
+    await trip(agency, today, { customerEmail: "another@example.test", customerName: portalUser!.customerName });
+    expect((await as.query(api.portalDesk.clientTrips, query))?.rows).toEqual([]);
+    const previous = await trip(agency, today);
+    const oldest = await trip(agency, plusDays(today, -30));
+    const first = await as.query(api.portalDesk.clientTrips, query);
+    expect(first).toMatchObject({ total: 2, rows: [{ id: previous }] });
+    expect(Object.keys(first!.rows[0]!).sort()).toEqual(["from", "id", "status", "to", "when"]);
+    expect(await as.query(api.portalDesk.clientTrips, { ...query, page: 1 })).toMatchObject({ rows: [{ id: oldest }] });
+    expect(await as.query(api.portalSales.bookingPage, { page: 0, pageSize: 5, search: "ReF-1023" })).toMatchObject({ rows: [{ id }] });
+    const outside = await signedIn(await partner("Cais"));
+    expect(await outside.query(api.portalDesk.find, { text: "ReF-1023" })).toEqual([]);
+    expect(await outside.query(api.portalDesk.clientTrips, query)).toBeNull();
+  });
+
+  test("search by room is hotel-only and never joins stays by room or shared inbox", async () => {
     const hotel = await partner("Mar");
     const as = await signedIn(hotel);
     const outsider = await signedIn(await partner("Rio"));

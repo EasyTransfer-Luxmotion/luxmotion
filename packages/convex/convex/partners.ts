@@ -445,13 +445,14 @@ export const payoutInvoiceUrl = query({
 const pageTarget = { id: v.string(), pageId: v.id("partnerships") };
 type PageTarget = { id: string; pageId: Id<"partnerships"> };
 
-async function targetOf(ctx: QueryCtx, a: PageTarget, hotelOnly = false) {
+async function targetOf(ctx: QueryCtx, a: PageTarget, access?: "inbox" | "planning") {
   const org = await orgOf(ctx, a.id);
   const page = org.carteira?.partnershipId === a.pageId ? await ctx.db.get(a.pageId) : null;
   if (!page) throw new ConvexError("A página da parceria mudou. Volte a abrir a ficha.");
-  const hotel = profileOf(org.segmento, page.landingTemplate).hotel;
-  if (hotelOnly && !hotel) throw new ConvexError("Esta opção só está disponível para hotéis.");
-  return { org, page, hotel };
+  const { hotel, events } = profileOf(org.segmento, page.landingTemplate);
+  if (access === "inbox" && !hotel) throw new ConvexError("Esta opção só está disponível para hotéis.");
+  if (access === "planning" && events) throw new ConvexError("Esta opção só está disponível para hotéis e parceiros de viagens.");
+  return { org, page, hotel, planning: !events };
 }
 
 export const settingsOf = query({
@@ -462,23 +463,23 @@ export const settingsOf = query({
     const edit = permite(access, "parcerias", "editar") && !access.simulacao;
     const values = temCapacidade(access, "valores");
     const p = await targetOf(ctx, a);
-    const { org, page, hotel } = p;
+    const { org, page, hotel, planning } = p;
     const account = values && await ctx.db.query("partnerPayoutSettings")
       .withIndex("by_organizacao", q => q.eq("organizacaoId", org._id)).first();
-    const goals = hotel && values ? await goalsFor(ctx, p, a.month) : null;
+    const goals = planning && values ? await goalsFor(ctx, p, a.month) : null;
     return {
       edit, values, payments: edit && values && temCapacidade(access, "pagamentos"),
-      hotel, slug: page.slug, name: page.name, contactEmail: page.contactEmail ?? "",
+      hotel, planning, slug: page.slug, name: page.name, contactEmail: page.contactEmail ?? "",
       published: page.status !== "inactive", open: partnerOpen(org),
       logoUrl: await urlDaImagem(ctx, page.logoId), heroUrl: await urlDaImagem(ctx, page.heroImageId),
       accent: receptionBrand(page.theme?.colors).accent, themeMode: page.theme?.themeMode,
-      wedding: !hotel && page.landingTemplate === "wedding-whitelabel",
-      bookingOnly: hotel && page.landingTemplate === "wedding-whitelabel",
+      wedding: !planning && page.landingTemplate === "wedding-whitelabel",
+      bookingOnly: planning && page.landingTemplate === "wedding-whitelabel",
       configured: Boolean(process.env.PARTNER_DOMAINS_PROJECT_ID && process.env.PARTNER_DOMAINS_ENVIRONMENT_ID &&
         process.env.PARTNER_DOMAINS_SITE_SERVICE_ID && process.env.PARTNER_DOMAINS_TOKEN),
       domain: await domainDetails(ctx, p, edit),
       inbox: hotel && edit ? await addressOf(ctx, org._id) : null,
-      goals: hotel && values ? { revenue: goals?.revenue, commission: goals?.commission, version: goals?.version ?? 0 } : null,
+      goals: planning && values ? { revenue: goals?.revenue, commission: goals?.commission, version: goals?.version ?? 0 } : null,
       account: account ? { holder: account.holder, iban: maskIban(account.iban), nif: account.nif ?? "",
         invoiceMode: account.invoiceMode, version: account.updatedAt } : null,
     };
@@ -524,7 +525,7 @@ export const setInbox = mutation({
   args: { ...pageTarget, previous: v.union(v.string(), v.null()) },
   handler: async (ctx, a) => {
     const me = await exigirAdmin(ctx, "parcerias");
-    const { org } = await targetOf(ctx, a, true);
+    const { org } = await targetOf(ctx, a, "inbox");
     const current = await addressOf(ctx, org._id);
     if (current.address !== a.previous) throw new ConvexError("O endereço mudou entretanto. Reveja a configuração.");
     const by = me.name || me.email || "Equipa";
@@ -538,7 +539,7 @@ export const setGoals = mutation({
   args: { ...pageTarget, ...goalArgs },
   handler: async (ctx, a) => {
     await exigirAdmin(ctx, "parcerias", "editar", "valores");
-    const p = await targetOf(ctx, a, true);
+    const p = await targetOf(ctx, a, "planning");
     const old = await goalsFor(ctx, p, a.month);
     await updateGoals(ctx, p, a);
     if (old?.commission !== a.commission || old?.revenue !== a.revenue) {
@@ -565,7 +566,7 @@ export const routesOf = query({
   args: { ...pageTarget, ...pageArgs },
   handler: async (ctx, a) => {
     await exigirAdmin(ctx, "parcerias", "ver");
-    return pageOf(await hotelRoutes(ctx, await targetOf(ctx, a, true)), a);
+    return pageOf(await hotelRoutes(ctx, await targetOf(ctx, a, "planning")), a);
   },
 });
 
@@ -573,7 +574,7 @@ export const addPartnerRoute = mutation({
   args: { ...pageTarget, name: v.string(), ...planRoute },
   handler: async (ctx, a) => {
     await exigirAdmin(ctx, "parcerias");
-    const p = await targetOf(ctx, a, true);
+    const p = await targetOf(ctx, a, "planning");
     const id = await addRoute(ctx, p, a);
     await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "route", label: "Percurso guardado", after: a.name }]);
     return id;
@@ -584,7 +585,7 @@ export const removePartnerRoute = mutation({
   args: { ...pageTarget, routeId: v.string() },
   handler: async (ctx, a) => {
     await exigirAdmin(ctx, "parcerias");
-    const p = await targetOf(ctx, a, true);
+    const p = await targetOf(ctx, a, "planning");
     const name = await deleteRoute(ctx, p, a.routeId);
     await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "route", label: "Percurso removido", before: name }]);
   },

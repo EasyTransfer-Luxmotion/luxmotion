@@ -7,7 +7,11 @@ const place = v.object({
   kind: v.union(v.literal("airport"), v.literal("hotel"), v.literal("station"), v.literal("address")),
 });
 export const planRoute = { from: place, to: place, stop: v.optional(place) };
+export const portCall = v.object({
+  ship: v.string(), terminal: v.string(), arrival: v.string(), allAboard: v.string(),
+});
 export const planRide = v.object({
+  day: v.optional(v.string()),
   guests: v.array(v.object({ name: v.string(), room: v.string() })),
   flight: v.string(),
   time: v.string(),
@@ -20,7 +24,7 @@ export const planTables = {
 
   portalPlanGroups: defineTable({
     ...hotel, name: v.string(), key: v.string(), day: v.string(),
-    rides: v.array(planRide), routeId: v.optional(v.id("portalPlanRoutes")),
+    rides: v.array(planRide), portCall: v.optional(portCall), routeId: v.optional(v.id("portalPlanRoutes")),
   }).index("by_day", ["organizacaoId", "partnershipId", "day", "key"]),
 
   // One checkout per car. Both directions use the same outbound order.

@@ -5,6 +5,12 @@ import { legOf, normaliseSearch, partnerLegOf } from "./orderFacts";
 import type { Partner } from "./partnerAccess";
 import { guestOf } from "./portalTrips";
 
+// Sales and planning are shared. Hotel stays, reception and shift actions
+// keep their separate hotelOf check.
+export function plannerOf(p: Partner) {
+  return !p.profile.events && p.page ? { ...p, page: p.page } : null;
+}
+
 export function hotelOf(p: Partner) {
   return p.profile.hotel && p.page ? { ...p, page: p.page } : null;
 }
@@ -38,17 +44,17 @@ export const roomKey = (text: string) => normaliseSearch(text.trim()).replace(/^
 /* Existing portal bookings can have the room in their reference. Search both
    indexes, including the return, with an explicit room taking precedence. */
 export async function roomMatches(ctx: QueryCtx, p: Partner, text: string, limit: number) {
-  const hotel = hotelOf(p);
-  const key = roomKey(text);
+  const hotel = plannerOf(p);
+  const key = p.profile.hotel ? roomKey(text) : text.trim();
   if (!hotel || !key || key.length > 60) return [];
   const { org, page } = hotel;
-  const rooms = await ctx.db.query("portalHotelStays").withIndex("by_room", q => q.eq("organizacaoId", org._id)
+  const rooms = !p.profile.hotel ? [] : await ctx.db.query("portalHotelStays").withIndex("by_room", q => q.eq("organizacaoId", org._id)
     .eq("partnershipId", page._id).eq("roomKey", key)).order("desc").take(limit);
   const ids = new Map(rooms.map(s => [s.orderId, s.room]));
   // Exact keys avoid confusing room 12 with 120. Older reservations used
   // free text for both the room and the booking reference.
   const forms = new Set([key, key.toUpperCase()]);
-  if (/\d/.test(key)) {
+  if (p.profile.hotel && /\d/.test(key)) {
     for (const prefix of ["Quarto ", "quarto ", "Q. ", "Q.", "Room ", "room ", "#"]) forms.add(prefix + key.toUpperCase());
   }
   for (const value of forms) {
@@ -57,7 +63,7 @@ export async function roomMatches(ctx: QueryCtx, p: Partner, text: string, limit
       .eq("partnershipId", page._id).eq("reference", value)).order("desc").take(limit - ids.size);
     for (const ref of refs) {
       if (ids.has(ref.orderId)) continue;
-      const stay = await stayOf(ctx, hotel, ref.orderId);
+      const stay = p.profile.hotel ? await stayOf(ctx, hotel, ref.orderId) : null;
       if (!stay?.room) ids.set(ref.orderId, value);
     }
   }

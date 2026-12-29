@@ -49,7 +49,7 @@ async function sendStatus(ctx: MutationCtx, l: Doc<"partnerLeads">, now: number)
 
 export const submit = mutation({
   args: {
-    type: v.union(v.literal("hotel"), v.literal("wedding")),
+    type: v.union(v.literal("hotel"), v.literal("wedding"), v.literal("agency"), v.literal("operator"), v.literal("cruise")),
     company: v.string(),
     name: v.string(),
     email: v.string(),

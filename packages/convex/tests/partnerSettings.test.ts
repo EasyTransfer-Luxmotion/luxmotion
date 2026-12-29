@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
 import { makeTest } from "./convex";
-import { ADMIN, colleague, ident, partner, writer, type P } from "./partners.fixtures";
+import { ADMIN, colleague, ident, partner, trip, writer, type P } from "./partners.fixtures";
 
 let t: ReturnType<typeof makeTest>;
 let hotel: P;
@@ -98,4 +98,77 @@ test("staff can reach the last colleague without loading all the other accounts"
   expect(more.users).toHaveLength(1);
   expect(more.hasOwner).toBe(true);
   expect(more.users[0]?.email).toBe("three@hotel.pt");
+});
+
+const ride = { time: "09:15", flight: "", guests: [{ name: "Rita Neves", room: "A15" }] };
+const group = { name: "Costa", day: "2027-05-01", rides: [ride] };
+const portCall = { ship: "Aurora", terminal: "Lisboa", arrival: "08:00", allAboard: "17:00" };
+
+test.each([
+  ["agency", "Agências de viagens"], ["operator", "Operadores turísticos e DMC"], ["cruise", "Cruzeiros"],
+] as const)("admin can select %s with planning and sales but no hotel inbox", async (profile, segmento) => {
+  await admin().mutation(api.contactos.guardarOrganizacao, { id: hotel.orgId, nome: "Horizonte", etiquetas: [], segmento });
+  expect((await hotel.as.query(api.portal.me, {})).profile).toEqual({ profile, hotel: false, events: false });
+  expect(await settings()).toMatchObject({ planning: true, hotel: false, inbox: null, goals: { version: 0 } });
+  await admin().mutation(api.partners.setGoals, { ...target(), month, revenue: 800, commission: 50, version: 0 });
+  expect(await hotel.as.query(api.portalSales.goals, { month })).toMatchObject({ revenue: 800 });
+  await expect(admin().mutation(api.partners.setInbox, { ...target(), previous: null })).rejects.toThrow();
+  const args = profile === "cruise" ? { ...group, portCall } : group;
+  const id = await hotel.as.mutation(api.portalPlan.createGroup, args);
+  expect(await hotel.as.mutation(api.portalPlan.createGroup, args)).toBe(id);
+  expect(await hotel.as.query(api.portalPlan.group, { id })).toMatchObject(args);
+  const other = await partner(t, "Outro");
+  expect(await other.as.query(api.portalPlan.group, { id })).toBeNull();
+  await expect(other.as.mutation(api.portalPlan.removeDraft, { id })).rejects.toThrow();
+});
+
+test("port windows and circuit days are enforced at the server", async () => {
+  const change = (segmento: string) => writer(t)(db => db.patch(hotel.orgId, { segmento }));
+  const circuit = { ...group, rides: [ride, { ...ride, day: "2027-05-02" }] };
+  await expect(hotel.as.mutation(api.portalPlan.createGroup, circuit)).rejects.toThrow();
+  await expect(hotel.as.mutation(api.portalPlan.createGroup, { ...group, portCall })).rejects.toThrow();
+  await change("Operadores turísticos e DMC");
+  await expect(hotel.as.mutation(api.portalPlan.createGroup, { ...group, rides: [ride, ride] })).rejects.toThrow(/mais de uma vez/);
+  const id = await hotel.as.mutation(api.portalPlan.createGroup, circuit);
+  expect((await hotel.as.query(api.portalPlan.ridesPage, { id, page: 1, pageSize: 1 }))?.rows[0]?.day).toBe("2027-05-02");
+  await expect(hotel.as.mutation(api.portalPlan.createGroup, { ...circuit, day: "2027-05-03" })).rejects.toThrow();
+  await change("Cruzeiros");
+  await expect(hotel.as.mutation(api.portalPlan.createGroup, group)).rejects.toThrow(/escala/);
+  for (const time of ["", "07:59", "17:00", "25:61"]) {
+    await expect(hotel.as.mutation(api.portalPlan.createGroup, { ...group, portCall, rides: [{ ...ride, time }] })).rejects.toThrow(/escala/);
+  }
+});
+
+test("vouchers require a paid trip in this travel partnership", async () => {
+  await writer(t)(db => db.patch(hotel.orgId, { segmento: "Agências de viagens" }));
+  const id = await trip(t, hotel, "2028-10-13");
+  const voucher = async () => (await hotel.as.query(api.portal.trip, { id }))?.canIssueVoucher;
+  expect(await voucher()).toBe(true);
+  expect(await (await partner(t, "Outro")).as.query(api.portal.trip, { id })).toBeNull();
+  await writer(t)(db => db.patch(id, { status: "confirmed", paymentStatus: "pending" }));
+  expect(await voucher()).toBe(false);
+  await writer(t)(db => db.patch(id, { status: "cancelled", paymentStatus: "completed" }));
+  expect(await voucher()).toBe(false);
+});
+
+test("associating existing orders observes the ship window and the circuit stage", async () => {
+  await writer(t)(db => db.patch(hotel.orgId, { segmento: "Cruzeiros" }));
+  const id = await hotel.as.mutation(api.portalPlan.createGroup, { ...group, portCall });
+  const late = await trip(t, hotel, group.day, { departureDate: group.day + " 18:00" });
+  const early = await trip(t, hotel, group.day);
+  const slot = { id, index: 0 };
+  expect(await hotel.as.query(api.portalPlan.availableTrip, { ...slot, orderId: late })).toBeNull();
+  await expect(hotel.as.mutation(api.portalPlan.associate, { ...slot, orderId: late })).rejects.toThrow();
+  const narrow = await trip(t, hotel, group.day, { departureDate: group.day + " 16:40", routeDurationMinutes: 25 });
+  expect(await hotel.as.query(api.portalPlan.availableTrip, { ...slot, orderId: narrow })).toBeNull();
+  const back = await trip(t, hotel, group.day, { departureDate: group.day + " 16:40", routeDurationMinutes: 20, relatedOrderId: early, isRoundTrip: true });
+  await writer(t)(db => db.patch(early, { isRoundTrip: true, relatedOrderId: back }));
+  await expect(hotel.as.mutation(api.portalPlan.associate, { ...slot, orderId: early })).rejects.toThrow();
+  await writer(t)(db => db.patch(back, { departureDate: group.day + " 16:39" }));
+  await hotel.as.mutation(api.portalPlan.associate, { ...slot, orderId: early });
+  await writer(t)(db => db.patch(hotel.orgId, { segmento: "Operadores turísticos e DMC" }));
+  const circuit = await hotel.as.mutation(api.portalPlan.createGroup, { ...group, name: "Rota", rides: [ride, { ...ride, day: "2027-05-02" }] });
+  await expect(hotel.as.mutation(api.portalPlan.associate, { id: circuit, index: 1, orderId: late })).rejects.toThrow();
+  const next = await trip(t, hotel, "2027-05-02");
+  await hotel.as.mutation(api.portalPlan.associate, { id: circuit, index: 1, orderId: next });
 });

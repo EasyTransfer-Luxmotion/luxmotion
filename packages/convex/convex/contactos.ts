@@ -10,6 +10,7 @@ import { local } from "./inicio";
 import { facts } from "./lib/orderFacts";
 import { mergedPage } from "./lib/orderList";
 import { welcomeSignup } from "./lib/partnerSignup";
+import { portalCategories } from "./lib/partnerProfiles";
 import { displaySegment, PORTAL_SEGMENTS, profileOf } from "./lib/partnerAccess";
 import { contactSortKey, rotuloDaOrigem, type ContactSort } from "./lib/contactFacts";
 
@@ -218,7 +219,7 @@ export const lista = query({
     };
     const colunasVistas = await ctx.db.query("orderFacetValues").withIndex("by_view_dim", (q) => q.eq("view", `${tipo}|${rel}`).eq("dim", "col")).take(50);
     const comDados = new Set(colunasVistas.map((f) => f.value));
-    // Historical facets only include saved segments. Keep both portal choices
+    // Historical facets only include saved segments. Keep all portal choices
     // available across pages, even if an entire portfolio has no saved values.
     if (comDados.has("carteira") && rel !== "frotas" && rel !== "motoristas" && !(rel === "carteira" && tipo === "contactos")) {
       comDados.add("segmento");
@@ -539,8 +540,8 @@ export const guardarOrganizacao = mutation({
       const current = await ctx.db.get(a.id);
       if (!current) throw new ConvexError("Esta organização já não existe.");
       if (current.carteira && !current.motorista && dados.segmento !== current.segmento &&
-          dados.segmento !== "Hotelaria" && dados.segmento !== "Weddings") {
-        throw new ConvexError("Escolha Hotelaria e alojamento ou Casamentos e eventos para o portal.");
+          !Object.values(PORTAL_SEGMENTS).some(segment => segment === dados.segmento)) {
+        throw new ConvexError("Escolha uma categoria do portal entre " + Object.values(portalCategories).map(c => c.label).join(", ") + ".");
       }
       await ctx.db.patch(a.id, dados);
       return a.id;

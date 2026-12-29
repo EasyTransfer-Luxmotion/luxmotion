@@ -1,3 +1,4 @@
+import { isTravel } from "./lib/partnerProfiles";
 import { activeHost, domainOf } from "./lib/partnerDomains";
 import { ConvexError, v, type ObjectType } from "convex/values";
 import { internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -295,7 +296,7 @@ export const trips = query({
     if (text.length >= 2 || (p.profile.hotel && /^\d$/.test(text))) {
       /* At most SEARCH_LIMIT matches, by relevance, then filtered and put in
          date order here: a guest's name finds a handful of trips. */
-      const rooms = await roomMatches(ctx, p, text, SEARCH_LIMIT);
+      const rooms = await roomMatches(ctx, p, p.profile.hotel ? text : a.search ?? "", SEARCH_LIMIT);
       const hits = text.length < 2 ? [] : await ctx.db
         .query("orders")
         .withSearchIndex("search_orders", (q) => q.search("searchText", text).eq("partnershipId", pageId))
@@ -374,6 +375,8 @@ export const trip = query({
       ...row,
       requests: requests.map((r) => ({ kind: r.kind, message: r.message, by: r.userName, at: r.createdAt, done: r.done ?? false, answer: r.answer ?? null, outcome: r.outcome ?? null, answeredAt: r.answeredAt ?? null })),
       /* An unpaid portal booking is the partner's to drop: no money moved. */
+      canIssueVoucher: isTravel(p.profile.profile) && outbound.paymentStatus === "completed" &&
+        (o.status === "paid" || o.status === "confirmed") && outbound.status !== "cancelled",
       canCancel: Boolean(portal) && outbound.status === "pending" && outbound.paymentStatus !== "completed",
       canRequest: outbound.status !== "cancelled" && outbound.status !== "completed" && outbound.status !== "draft",
       /* Text, as the portal already published reads them: the Convex goes out
