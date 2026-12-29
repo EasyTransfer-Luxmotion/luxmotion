@@ -5,6 +5,14 @@ o site da empresa no endereço atual, escolher um subdomínio livre, por
 exemplo `transfers.hotel.pt`. O widget continua disponível para inserir só
 o formulário numa página já existente.
 
+## Gestão no dashboard
+
+Em Parcerias → Empresas, abrir a ficha da empresa e escolher Configuração →
+Domínio e DNS. A equipa com permissão de edição de Parcerias pode iniciar,
+verificar e desligar a mesma ligação que o titular gere em Página e links.
+O acesso de consulta mostra o estado sem os valores de verificação.
+O DNS é sempre alterado no fornecedor do domínio por quem tiver acesso.
+
 ## Ligação inicial da plataforma
 
 Fazer esta configuração uma única vez por ambiente. O parceiro só altera o

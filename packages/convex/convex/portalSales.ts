@@ -15,7 +15,7 @@ import { matchesSearch, pageArgs, pageOf } from "./lib/list";
 import { legsBetween, plusDays } from "./portalDesk";
 import { lossReason, shareChannel, transferOffer } from "./lib/salesTables";
 
-function goalsFor(ctx: QueryCtx, hotel: Hotel, month: string) {
+export function goalsFor(ctx: QueryCtx, hotel: Pick<Hotel, "org" | "page">, month: string) {
   checkMonth(month);
   return ctx.db.query("portalSalesGoals").withIndex("by_month", q => q.eq("organizacaoId", hotel.org._id)
     .eq("partnershipId", hotel.page._id).eq("month", month)).unique();
@@ -32,18 +32,23 @@ export const goals = query({
 
 const conflict = () => new ConvexError("Outro colega alterou estes dados. Reveja as alterações e tente de novo.");
 
+export const goalArgs = { month: v.string(), revenue: v.optional(v.number()), commission: v.optional(v.number()), version: v.number() };
+
+export async function updateGoals(ctx: MutationCtx, hotel: Pick<Hotel, "org" | "page">, { month, revenue, commission, version }: ObjectType<typeof goalArgs>) {
+  const old = await goalsFor(ctx, hotel, month);
+  checkAmount(revenue);
+  checkAmount(commission);
+  if (revenue === old?.revenue && commission === old?.commission) return;
+  if ((old?.version ?? 0) !== version) throw conflict();
+  const fields = { revenue, commission, version: version + 1 };
+  if (old) await ctx.db.patch(old._id, fields);
+  else await ctx.db.insert("portalSalesGoals", { ...scope(hotel), month, ...fields });
+}
+
 export const saveGoals = mutation({
-  args: { month: v.string(), revenue: v.optional(v.number()), commission: v.optional(v.number()), version: v.number() },
+  args: goalArgs,
   handler: async (ctx, { month, revenue, commission, version }) => {
-    const hotel = await salesHotel(ctx, "owner");
-    const old = await goalsFor(ctx, hotel, month);
-    checkAmount(revenue);
-    checkAmount(commission);
-    if (revenue === old?.revenue && commission === old?.commission) return;
-    if ((old?.version ?? 0) !== version) throw conflict();
-    const fields = { revenue, commission, version: version + 1 };
-    if (old) await ctx.db.patch(old._id, fields);
-    else await ctx.db.insert("portalSalesGoals", { ...scope(hotel), month, ...fields });
+    return updateGoals(ctx, await salesHotel(ctx, "owner"), { month, revenue, commission, version });
   },
 });
 

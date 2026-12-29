@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import { makeTest } from "./convex";
-import { ADMIN, colleague, partner, writer, type P } from "./partners.fixtures";
+import { ADMIN, colleague, ident, partner, writer, type P } from "./partners.fixtures";
 
 let t: ReturnType<typeof makeTest>;
 let hotel: P;
@@ -246,4 +246,32 @@ test("provider failure, wrong target and failed HTTPS never publish or leak cred
   await hotel.as.mutation(portal.removePageDomain, { id: setup.id });
   await run();
   expect(calls).not.toContain("customDomainDelete");
+});
+
+test("the dashboard and the owner operate the same connection, scoped to the current page", async () => {
+  const admin = t.withIdentity(ident(ADMIN));
+  const other = await partner(t, "Outro");
+  const target = { id: hotel.orgId, pageId: hotel.pageId };
+  const settings = () => admin.query(api.partners.settingsOf, { ...target, month: "2026-12" });
+  await expect(hotel.as.mutation(api.partners.setPartnerDomain, { ...target, host })).rejects.toThrow();
+  await expect(admin.mutation(api.partners.setPartnerDomain, { ...target, pageId: other.pageId, host })).rejects.toThrow();
+  await admin.mutation(api.partners.setPartnerDomain, { ...target, host });
+  const setup = (await read())!;
+  expect((await settings()).domain).toEqual(setup);
+  expect(JSON.stringify(await settings())).not.toContain("test-token");
+  txt = setup.proof!.value;
+  const args = { ...target, domainId: setup.id };
+  await admin.mutation(api.partners.checkPartnerDomain, args);
+  await run();
+  expect((await settings()).domain?.records).toHaveLength(2);
+  expect((await settings()).domain).toEqual(await read());
+  await expect(admin.mutation(api.partners.removePartnerDomain, { id: other.orgId, pageId: other.pageId, domainId: setup.id })).rejects.toThrow();
+  await hotel.as.mutation(portal.removePageDomain, { id: setup.id });
+  expect((await settings()).domain).toBeNull();
+  const replacement = await start();
+  await expect(admin.mutation(api.partners.removePartnerDomain, args)).rejects.toThrow();
+  await writer(t)(db => db.patch(hotel.pageId, { status: "inactive" }));
+  await admin.mutation(api.partners.removePartnerDomain, { ...target, domainId: replacement.id });
+  expect(await read()).toBeNull();
+  await expect(admin.mutation(api.partners.setPartnerDomain, { ...target, host })).rejects.toThrow();
 });

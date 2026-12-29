@@ -45,40 +45,51 @@ async function requireReception(ctx: QueryCtx | MutationCtx, role?: "owner") {
 
 /* ─── The address ──────────────────────────────────────────────────── */
 
+export async function addressOf(ctx: QueryCtx, orgId: Id<"organizacoes">) {
+  const inbox = await inboxOf(ctx, orgId);
+  return {
+    /* False where no domain receives email: the screen says so. */
+    ready: domainOf() !== null,
+    address: inbox ? addressFor(inbox.token) : null,
+    lastAt: inbox?.lastAt ?? null,
+  };
+}
+
 export const address = query({
   args: {},
   handler: async (ctx) => {
     const p = await requireReception(ctx);
-    const inbox = await inboxOf(ctx, p.org._id);
-    return {
-      /* False where no domain receives email: the screen says so. */
-      ready: domainOf() !== null,
-      address: inbox ? addressFor(inbox.token) : null,
-      lastAt: inbox?.lastAt ?? null,
-      isOwner: p.user.role === "owner",
-    };
+    return { ...await addressOf(ctx, p.org._id), isOwner: p.user.role === "owner" };
   },
 });
+
+export async function openInbox(ctx: MutationCtx, orgId: Id<"organizacoes">, by: string) {
+  if (!domainOf()) throw new ConvexError("A receção de emails ainda não está ligada. Fale com a EasyTransfer.");
+  if (await inboxOf(ctx, orgId)) return;
+  await ctx.db.insert("partnerInboxes", { organizacaoId: orgId, token: newInviteToken(), createdAt: Date.now(), createdBy: by });
+}
 
 export const openAddress = mutation({
   args: {},
   handler: async (ctx) => {
     const p = await requireReception(ctx);
-    if (!domainOf()) throw new ConvexError("A receção de emails ainda não está ligada. Fale com a EasyTransfer.");
-    if (await inboxOf(ctx, p.org._id)) return;
-    await ctx.db.insert("partnerInboxes", { organizacaoId: p.org._id, token: newInviteToken(), createdAt: Date.now(), createdBy: p.user.name || p.user.email });
+    return openInbox(ctx, p.org._id, p.user.name || p.user.email);
   },
 });
 
 /* A new address: the old one stops at once (someone who left has it, or it
    started getting rubbish). */
+export async function renewInbox(ctx: MutationCtx, orgId: Id<"organizacoes">, by: string) {
+  const inbox = await inboxOf(ctx, orgId);
+  if (!inbox) throw new ConvexError("Ainda não há endereço para trocar.");
+  await ctx.db.patch(inbox._id, { token: newInviteToken(), createdAt: Date.now(), createdBy: by, lastAt: undefined });
+}
+
 export const renewAddress = mutation({
   args: {},
   handler: async (ctx) => {
     const p = await requireReception(ctx, "owner");
-    const inbox = await inboxOf(ctx, p.org._id);
-    if (!inbox) throw new ConvexError("Ainda não há endereço para trocar.");
-    await ctx.db.patch(inbox._id, { token: newInviteToken(), createdAt: Date.now(), createdBy: p.user.name || p.user.email, lastAt: undefined });
+    return renewInbox(ctx, p.org._id, p.user.name || p.user.email);
   },
 });
 

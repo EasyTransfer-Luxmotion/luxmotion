@@ -7,12 +7,19 @@ import { walletOf } from "./lib/partnerWallet";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { attachPage, partnerOfPage } from "./lib/partnerPages";
 import type { Doc, Id } from "./_generated/dataModel";
-import { agreementOf } from "./lib/partnerAccess";
-import { exigirAdmin, lerAcesso, temCapacidade } from "./lib/admin";
+import { agreementOf, partnerOpen, profileOf } from "./lib/partnerAccess";
+import { exigirAdmin, lerAcesso, permite, verificar, temCapacidade } from "./lib/admin";
 import { inPortfolio } from "./lib/contactos";
 import { facts, driverKey, legOf } from "./lib/orderFacts";
 import { somarMeses, paraDia } from "./lib/orderLabels";
 import { DOCUMENTOS, estadoDaDocumentacao, type Tabela } from "./lib/avaliacao";
+import { urlDaImagem } from "./lib/imagens";
+import { changeRole, receptionBrand, maskIban, pageEmail, payoutArgs, saveAccount } from "./portal";
+import { checkDomain, connectDomain, disconnectDomain, domainDetails } from "./lib/partnerDomains";
+import { addressOf, openInbox, renewInbox } from "./portalInbox";
+import { goalArgs, goalsFor, updateGoals } from "./portalSales";
+import { addRoute, deleteRoute, hotelRoutes } from "./portalPlan";
+import { planRoute } from "./lib/planTables";
 import { pageArgs, pageOf } from "./lib/list";
 
 /*
@@ -258,7 +265,8 @@ export const portalOf = query({
   handler: async (ctx, { id }) => {
     await exigirAdmin(ctx, "parcerias", "ver");
     const org = await orgOf(ctx, id);
-    const seesValues = temCapacidade(await lerAcesso(ctx), "valores");
+    const access = await lerAcesso(ctx);
+    const seesValues = temCapacidade(access, "valores");
     const page = org.carteira?.partnershipId ? await ctx.db.get(org.carteira.partnershipId) : null;
     const gate = await agreementOf(ctx, org);
     const users = await ctx.db.query("partnerUsers").withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id)).take(100);
@@ -280,7 +288,7 @@ export const portalOf = query({
           invitedBy: u.invitedBy,
           lastSignInAt: u.lastSignInAt ?? null,
           /* Where there is no email (development, staging), the team sends it. */
-          link: u.inviteToken && u.status === "invited" ? inviteLink(u.inviteToken) : null,
+          link: !access.simulacao && permite(access, "parcerias", "editar") && u.inviteToken && u.status === "invited" ? inviteLink(u.inviteToken) : null,
         })),
       wallet: seesValues
         ? { earning: w.earning, available: w.available, requested: w.requested, paid: w.paid, before: w.before }
@@ -426,5 +434,171 @@ export const payoutInvoiceUrl = query({
     await exigirAdmin(ctx, "parcerias", "ver", "valores");
     const x = await ctx.db.get(payoutId);
     return x?.invoiceFile ? await ctx.storage.getUrl(x.invoiceFile) : null;
+  },
+});
+
+/* Back-office actions always resolve the company and its current page on the
+   server. The page id supplied by the editor is only a concurrency check. */
+const pageTarget = { id: v.string(), pageId: v.id("partnerships") };
+type PageTarget = { id: string; pageId: Id<"partnerships"> };
+
+async function targetOf(ctx: QueryCtx, a: PageTarget, hotelOnly = false) {
+  const org = await orgOf(ctx, a.id);
+  const page = org.carteira?.partnershipId === a.pageId ? await ctx.db.get(a.pageId) : null;
+  if (!page) throw new ConvexError("A página da parceria mudou. Volte a abrir a ficha.");
+  const hotel = profileOf(org.segmento, page.landingTemplate).hotel;
+  if (hotelOnly && !hotel) throw new ConvexError("Esta opção só está disponível para hotéis.");
+  return { org, page, hotel };
+}
+
+export const settingsOf = query({
+  args: { ...pageTarget, month: v.string() },
+  handler: async (ctx, a) => {
+    const access = await lerAcesso(ctx);
+    verificar(access, "parcerias", "ver");
+    const edit = permite(access, "parcerias", "editar") && !access.simulacao;
+    const values = temCapacidade(access, "valores");
+    const p = await targetOf(ctx, a);
+    const { org, page, hotel } = p;
+    const account = values && await ctx.db.query("partnerPayoutSettings")
+      .withIndex("by_organizacao", q => q.eq("organizacaoId", org._id)).first();
+    const goals = hotel && values ? await goalsFor(ctx, p, a.month) : null;
+    return {
+      edit, values, payments: edit && values && temCapacidade(access, "pagamentos"),
+      hotel, slug: page.slug, name: page.name, contactEmail: page.contactEmail ?? "",
+      published: page.status !== "inactive", open: partnerOpen(org),
+      logoUrl: await urlDaImagem(ctx, page.logoId), heroUrl: await urlDaImagem(ctx, page.heroImageId),
+      accent: receptionBrand(page.theme?.colors).accent, themeMode: page.theme?.themeMode,
+      wedding: !hotel && page.landingTemplate === "wedding-whitelabel",
+      bookingOnly: hotel && page.landingTemplate === "wedding-whitelabel",
+      configured: Boolean(process.env.PARTNER_DOMAINS_PROJECT_ID && process.env.PARTNER_DOMAINS_ENVIRONMENT_ID &&
+        process.env.PARTNER_DOMAINS_SITE_SERVICE_ID && process.env.PARTNER_DOMAINS_TOKEN),
+      domain: await domainDetails(ctx, p, edit),
+      inbox: hotel && edit ? await addressOf(ctx, org._id) : null,
+      goals: hotel && values ? { revenue: goals?.revenue, commission: goals?.commission, version: goals?.version ?? 0 } : null,
+      account: account ? { holder: account.holder, iban: maskIban(account.iban), nif: account.nif ?? "",
+        invoiceMode: account.invoiceMode, version: account.updatedAt } : null,
+    };
+  },
+});
+
+export const setPartnerDomain = mutation({
+  args: { ...pageTarget, host: v.string() },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias");
+    return connectDomain(ctx, await targetOf(ctx, a), a.host);
+  },
+});
+
+export const checkPartnerDomain = mutation({
+  args: { ...pageTarget, domainId: v.string() },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias");
+    return checkDomain(ctx, await targetOf(ctx, a), a.domainId);
+  },
+});
+
+export const removePartnerDomain = mutation({
+  args: { ...pageTarget, domainId: v.string() },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias");
+    return disconnectDomain(ctx, await targetOf(ctx, a), a.domainId);
+  },
+});
+
+export const setPageEmail = mutation({
+  args: { ...pageTarget, email: v.string(), previous: v.string() },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias");
+    const { page } = await targetOf(ctx, a);
+    if ((page.contactEmail ?? "") !== a.previous) throw new ConvexError("O email mudou entretanto. Volte a abrir a ficha.");
+    await ctx.db.patch(page._id, { contactEmail: pageEmail(a.email) || undefined,
+      updatedAt: Math.max(Date.now(), (page.updatedAt ?? page._creationTime) + 1) });
+  },
+});
+
+export const setInbox = mutation({
+  args: { ...pageTarget, previous: v.union(v.string(), v.null()) },
+  handler: async (ctx, a) => {
+    const me = await exigirAdmin(ctx, "parcerias");
+    const { org } = await targetOf(ctx, a, true);
+    const current = await addressOf(ctx, org._id);
+    if (current.address !== a.previous) throw new ConvexError("O endereço mudou entretanto. Reveja a configuração.");
+    const by = me.name || me.email || "Equipa";
+    if (current.address) await renewInbox(ctx, org._id, by);
+    else await openInbox(ctx, org._id, by);
+    await recordPartnerEvent(ctx, org, "acesso", [{ field: "inbox", label: "Endereço de reservas", after: current.address ? "Substituído" : "Criado" }]);
+  },
+});
+
+export const setGoals = mutation({
+  args: { ...pageTarget, ...goalArgs },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias", "editar", "valores");
+    const p = await targetOf(ctx, a, true);
+    const old = await goalsFor(ctx, p, a.month);
+    await updateGoals(ctx, p, a);
+    if (old?.commission !== a.commission || old?.revenue !== a.revenue) {
+      await recordPartnerEvent(ctx, p.org, "comissao", [{ field: "goals", label: "Objetivos de venda", after: a.month }]);
+    }
+  },
+});
+
+export const setPayoutSettings = mutation({
+  args: { ...pageTarget, ...payoutArgs, version: v.number() },
+  handler: async (ctx, a) => {
+    const access = await lerAcesso(ctx);
+    verificar(access, "parcerias", "editar", "valores");
+    verificar(access, "parcerias", "editar", "pagamentos");
+    const { org } = await targetOf(ctx, a);
+    const current = await ctx.db.query("partnerPayoutSettings")
+      .withIndex("by_organizacao", q => q.eq("organizacaoId", org._id)).first();
+    if ((current?.updatedAt ?? 0) !== a.version) throw new ConvexError("Os dados bancários mudaram. Reveja a conta antes de guardar.");
+    return saveAccount(ctx, org, access.nome || access.email || "Equipa", { ...a, iban: a.iban.trim() || current?.iban || "" });
+  },
+});
+
+export const routesOf = query({
+  args: { ...pageTarget, ...pageArgs },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias", "ver");
+    return pageOf(await hotelRoutes(ctx, await targetOf(ctx, a, true)), a);
+  },
+});
+
+export const addPartnerRoute = mutation({
+  args: { ...pageTarget, name: v.string(), ...planRoute },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias");
+    const p = await targetOf(ctx, a, true);
+    const id = await addRoute(ctx, p, a);
+    await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "route", label: "Percurso guardado", after: a.name }]);
+    return id;
+  },
+});
+
+export const removePartnerRoute = mutation({
+  args: { ...pageTarget, routeId: v.string() },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias");
+    const p = await targetOf(ctx, a, true);
+    const name = await deleteRoute(ctx, p, a.routeId);
+    await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "route", label: "Percurso removido", before: name }]);
+  },
+});
+
+export const setPortalRole = mutation({
+  args: { id: v.string(), userId: v.id("partnerUsers"), role: v.union(v.literal("owner"), v.literal("member")) },
+  handler: async (ctx, a) => {
+    await exigirAdmin(ctx, "parcerias");
+    const org = await orgOf(ctx, a.id);
+    const user = await ctx.db.get(a.userId);
+    if (user?.organizacaoId !== org._id) throw new ConvexError("Esta pessoa já não está na equipa.");
+    if (user.role === "owner" && user.status !== "blocked" && a.role === "member") {
+      const other = await ctx.db.query("partnerUsers").withIndex("by_organizacao", q => q.eq("organizacaoId", org._id))
+        .filter(q => q.and(q.neq(q.field("_id"), user._id), q.eq(q.field("role"), "owner"), q.eq(q.field("status"), "active"))).first();
+      if (!other) throw new ConvexError("Nomeie outro titular ativo antes de alterar este cargo.");
+    }
+    await changeRole(ctx, org, user._id, a.role);
   },
 });

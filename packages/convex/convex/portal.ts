@@ -1,6 +1,6 @@
 import { activeHost, domainOf } from "./lib/partnerDomains";
-import { ConvexError, v } from "convex/values";
-import { internalQuery, query, type QueryCtx } from "./_generated/server";
+import { ConvexError, v, type ObjectType } from "convex/values";
+import { internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { pageArgs, pageOf } from "./lib/list";
@@ -65,7 +65,7 @@ const LEAD_STATUS: Record<string, string> = {
 
 /* ─── Who is signed in ─────────────────────────────────────────────── */
 
-function receptionBrand(colors?: Record<string, unknown>) {
+export function receptionBrand(colors?: Record<string, unknown>) {
   const hex = (value: unknown) => typeof value === "string" && /^#[a-f0-9]{6}$/i.test(value) ? value : null;
   return {
     background: hex(colors?.landingHeaderBg) ?? hex(colors?.secondary),
@@ -484,7 +484,7 @@ export const leads = query({
 
 /* ─── Comissões ────────────────────────────────────────────────────── */
 
-const maskIban = (iban: string) => (iban.length > 8 ? `${iban.slice(0, 4)} •••• ${iban.slice(-4)}` : "••••");
+export const maskIban = (iban: string) => (iban.length > 8 ? `${iban.slice(0, 4)} •••• ${iban.slice(-4)}` : "••••");
 
 export const wallet = query({
   args: { history: v.optional(v.object(pageArgs)) },
@@ -567,35 +567,43 @@ export const statementExport = query({
 
 const IBAN = /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/;
 
+export const payoutArgs = {
+  holder: v.string(),
+  iban: v.string(),
+  nif: v.string(),
+  invoiceMode: v.union(v.literal("selfBilling"), v.literal("ownInvoice")),
+};
+
+export async function saveAccount(ctx: MutationCtx, org: Doc<"organizacoes">, by: string, a: ObjectType<typeof payoutArgs>) {
+  const holder = a.holder.trim().replace(/\s+/g, " ");
+  const iban = a.iban.replace(/\s+/g, "").toUpperCase();
+  const nif = a.nif.replace(/\s+/g, "");
+  if (holder.length < 2) throw new ConvexError("Escreva o nome do titular da conta.");
+  if (!IBAN.test(iban)) throw new ConvexError("O IBAN não parece válido. Confirme as letras e os algarismos.");
+  if (nif && !/^[A-Z]{0,2}\d{6,12}$/i.test(nif)) throw new ConvexError("O NIF não parece válido.");
+  const now = Date.now();
+  const existing = await ctx.db
+    .query("partnerPayoutSettings")
+    .withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id))
+    .first();
+  const row = { holder, iban, nif: nif || undefined, invoiceMode: a.invoiceMode, updatedAt: Math.max(now, (existing?.updatedAt ?? 0) + 1), updatedBy: by };
+  if (existing) await ctx.db.patch(existing._id, row);
+  else await ctx.db.insert("partnerPayoutSettings", { organizacaoId: org._id, ...row });
+  await recordPartnerEvent(ctx, org, "comissao", [
+    { field: "payout.iban", label: "Conta para a comissão", before: existing ? maskIban(existing.iban) : undefined, after: maskIban(iban) },
+    ...(existing && (existing.holder !== holder || existing.nif !== row.nif || existing.iban !== iban)
+      ? [{ field: "payout.account", label: "Dados bancários e fiscais alterados" }] : []),
+    ...(existing?.invoiceMode !== a.invoiceMode
+      ? [{ field: "payout.invoiceMode", label: "Fatura da comissão", before: existing ? INVOICE_MODE[existing.invoiceMode] : undefined, after: INVOICE_MODE[a.invoiceMode] }]
+      : []),
+  ].filter((c) => c.before !== c.after));
+}
+
 export const savePayoutSettings = mutation({
-  args: {
-    holder: v.string(),
-    iban: v.string(),
-    nif: v.string(),
-    invoiceMode: v.union(v.literal("selfBilling"), v.literal("ownInvoice")),
-  },
+  args: payoutArgs,
   handler: async (ctx, a) => {
     const p = await requirePartner(ctx, "owner");
-    const holder = a.holder.trim().replace(/\s+/g, " ");
-    const iban = a.iban.replace(/\s+/g, "").toUpperCase();
-    const nif = a.nif.replace(/\s+/g, "");
-    if (holder.length < 2) throw new ConvexError("Escreva o nome do titular da conta.");
-    if (!IBAN.test(iban)) throw new ConvexError("O IBAN não parece válido. Confirme as letras e os algarismos.");
-    if (nif && !/^[A-Z]{0,2}\d{6,12}$/i.test(nif)) throw new ConvexError("O NIF não parece válido.");
-    const now = Date.now();
-    const existing = await ctx.db
-      .query("partnerPayoutSettings")
-      .withIndex("by_organizacao", (q) => q.eq("organizacaoId", p.org._id))
-      .first();
-    const row = { holder, iban, nif: nif || undefined, invoiceMode: a.invoiceMode, updatedAt: now, updatedBy: p.user.name || p.user.email };
-    if (existing) await ctx.db.patch(existing._id, row);
-    else await ctx.db.insert("partnerPayoutSettings", { organizacaoId: p.org._id, ...row });
-    await recordPartnerEvent(ctx, p.org, "comissao", [
-      { field: "payout.iban", label: "Conta para a comissão", before: existing ? maskIban(existing.iban) : undefined, after: maskIban(iban) },
-      ...(existing?.invoiceMode !== a.invoiceMode
-        ? [{ field: "payout.invoiceMode", label: "Fatura da comissão", before: existing ? INVOICE_MODE[existing.invoiceMode] : undefined, after: INVOICE_MODE[a.invoiceMode] }]
-        : []),
-    ].filter((c) => c.before !== c.after));
+    return saveAccount(ctx, p.org, p.user.name || p.user.email, a);
   },
 });
 
@@ -828,6 +836,12 @@ export const pageInfo = query({
   },
 });
 
+export function pageEmail(raw: string) {
+  const contactEmail = raw.trim().toLowerCase();
+  if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) throw new ConvexError("O email de contacto não parece válido.");
+  return contactEmail;
+}
+
 /* What a partner may change on its page: the brand. The address, the
    price, publishing and the fleet stay with the team (parceiros.guardar). */
 export const savePage = mutation({
@@ -846,10 +860,9 @@ export const savePage = mutation({
     if (version !== a.version) throw new ConvexError("A página foi alterada entretanto (talvez pela EasyTransfer). Recarregue antes de gravar.");
     const seoTitle = a.seoTitle.trim();
     const seoDescription = a.seoDescription.trim();
-    const contactEmail = a.contactEmail.trim().toLowerCase();
+    const contactEmail = pageEmail(a.contactEmail);
     if (seoTitle.length > 70) throw new ConvexError("O título tem no máximo 70 caracteres — o Google corta o resto.");
     if (seoDescription.length > 180) throw new ConvexError("A descrição tem no máximo 180 caracteres.");
-    if (contactEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) throw new ConvexError("O email de contacto não parece válido.");
     /* Only images this partner uploaded (portalImages.publishImage) or the
        ones already on the page: never a path to someone else's file. */
     for (const [ref, now] of [
@@ -1012,18 +1025,22 @@ export const resendInvite = mutation({
 
 /* Titular ↔ colaborador. Never one's own role, so the account always keeps
    the owner who is changing it. */
+export async function changeRole(ctx: MutationCtx, org: Doc<"organizacoes">, id: Id<"partnerUsers">, role: "owner" | "member") {
+  const u = await ctx.db.get(id);
+  if (!u || u.organizacaoId !== org._id) throw new ConvexError("Esta pessoa já não está na equipa.");
+  if (u.role === role) return;
+  await ctx.db.patch(id, { role });
+  await recordPartnerEvent(ctx, org, "acesso", [
+    { field: "portal", label: "Portal", after: `${u.email}: passou a ${role === "owner" ? "titular" : "colaborador"}` },
+  ]);
+}
+
 export const setRole = mutation({
   args: { id: v.id("partnerUsers"), role: v.union(v.literal("owner"), v.literal("member")) },
   handler: async (ctx, { id, role }) => {
     const p = await requirePartner(ctx, "owner");
-    const u = await ctx.db.get(id);
-    if (!u || u.organizacaoId !== p.org._id) throw new ConvexError("Esta pessoa já não está na equipa.");
-    if (u._id === p.user._id) throw new ConvexError("Não pode mudar o seu próprio papel. Peça a outro titular.");
-    if (u.role === role) return;
-    await ctx.db.patch(id, { role });
-    await recordPartnerEvent(ctx, p.org, "acesso", [
-      { field: "portal", label: "Portal", after: `${u.email}: passou a ${role === "owner" ? "titular" : "colaborador"}` },
-    ]);
+    if (id === p.user._id) throw new ConvexError("Não pode mudar o seu próprio papel. Peça a outro titular.");
+    return changeRole(ctx, p.org, id, role);
   },
 });
 

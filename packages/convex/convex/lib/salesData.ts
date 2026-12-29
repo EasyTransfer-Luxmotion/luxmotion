@@ -19,7 +19,7 @@ export async function salesHotel(ctx: QueryCtx, role?: "owner") {
   return hotel;
 }
 
-export const scope = (h: Hotel) => ({ organizacaoId: h.org._id, partnershipId: h.page._id });
+export const scope = (h: Pick<Hotel, "org" | "page">) => ({ organizacaoId: h.org._id, partnershipId: h.page._id });
 export function checkMonth(month: string) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month < "1000-01" || month > "9998-12") {
     throw new ConvexError("Escolha um mês válido.");

@@ -3,12 +3,13 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internalAction, query, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { internalMutation, mutation } from "../functions";
-import { newInviteToken, partnerOpen, profileOf, requirePartner } from "./partnerAccess";
+import { newInviteToken, partnerOpen, profileOf, requirePartner, type Partner } from "./partnerAccess";
 import { recordPartnerEvent } from "./partnerChanges";
 import { notificar } from "./notificar";
 import { vDomainRecord, vDomainState } from "./partnerTables";
 import { deleteProviderDomain, DomainTargetMismatch, ownership, provesOwnership, providerDomain, recordsOf } from "./domainProvider";
 
+type Target = Pick<Partner, "page" | "org">;
 type Connection = Doc<"partnerDomains">;
 const MINUTE = 60000;
 const HOUR = 60 * MINUTE;
@@ -61,48 +62,53 @@ export const domainRoute = query({
   },
 });
 
+export async function domainDetails(ctx: QueryCtx, p: Target, own: boolean) {
+  const row = p.page && await domainOf(ctx, p.org._id, p.page._id);
+  if (!row) return null;
+  return {
+    host: row.host, id: String(row._id), checkedAt: row.checkedAt ?? null, retry: !!row.retry,
+    state: row.state === "active" && !activeHost(row) ? "support" as const : row.state,
+    checking: !!row.checkingAt && row.checkingAt > Date.now() - LOCK,
+    proof: own ? { ...ownership(row.host, row.proof), valid: row.claimed && row.state !== "ownership" } : null,
+    records: own ? row.records : [],
+  };
+}
+
 export const pageDomain = query({
   args: {},
   handler: async ctx => {
     const p = await requirePartner(ctx);
-    const row = p.page && await domainOf(ctx, p.org._id, p.page._id);
-    if (!row) return null;
-    const own = p.user.role === "owner";
-    return {
-      host: row.host, id: String(row._id), checkedAt: row.checkedAt ?? null, retry: !!row.retry,
-      state: row.state === "active" && !activeHost(row) ? "support" as const : row.state,
-      checking: !!row.checkingAt && row.checkingAt > Date.now() - LOCK,
-      proof: own ? { ...ownership(row.host, row.proof), valid: row.claimed && row.state !== "ownership" } : null,
-      records: own ? row.records : [],
-    };
+    return domainDetails(ctx, p, p.user.role === "owner");
   },
 });
+
+export async function connectDomain(ctx: MutationCtx, p: Target, hostInput: string) {
+  if (!partnerOpen(p.org) || !p.page || p.page.status === "inactive") throw new ConvexError("A página precisa de estar publicada.");
+  const host = hostname(hostInput);
+  const existing = await domainOf(ctx, p.org._id, p.page._id);
+  if (existing) throw new ConvexError("Já existe uma configuração. Desligue-a antes de mudar de domínio.");
+  // Unverified requests cannot reserve a name against its real owner.
+  if (await claimed(ctx, host)) throw new ConvexError("Este endereço já está associado. Escolha um subdomínio livre.");
+  const id = await ctx.db.insert("partnerDomains", {
+    host, org: p.org._id, page: p.page._id, proof: newInviteToken(), claimed: false, state: "ownership", records: [],
+  });
+  // The owner can close the portal immediately. A manual check supersedes this one.
+  await ctx.scheduler.runAfter(MINUTE, internal.portal.domainTask, { id, run: 0, refresh: true });
+  await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "domain", label: "Domínio solicitado", after: host }]);
+}
 
 export const setPageDomain = mutation({
   args: { host: v.string() },
   handler: async (ctx, args) => {
-    const p = await requirePartner(ctx, "owner");
-    if (!p.page || p.page.status === "inactive") throw new ConvexError("A página precisa de estar publicada.");
-    const host = hostname(args.host);
-    const existing = await domainOf(ctx, p.org._id, p.page._id);
-    if (existing) throw new ConvexError("Já existe uma configuração. Desligue-a antes de mudar de domínio.");
-    // Unverified requests cannot reserve a name against its real owner.
-    if (await claimed(ctx, host)) throw new ConvexError("Este endereço já está associado. Escolha um subdomínio livre.");
-    const id = await ctx.db.insert("partnerDomains", {
-      host, org: p.org._id, page: p.page._id, proof: newInviteToken(), claimed: false, state: "ownership", records: [],
-    });
-    // The owner can close the portal immediately. A manual check supersedes this one.
-    await ctx.scheduler.runAfter(MINUTE, internal.portal.domainTask, { id, run: 0, refresh: true });
-    await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "domain", label: "Domínio solicitado", after: host }]);
+    return connectDomain(ctx, await requirePartner(ctx, "owner"), args.host);
   },
 });
 
-async function owned(ctx: QueryCtx, id: string) {
-  const p = await requirePartner(ctx, "owner");
+async function owned(ctx: QueryCtx, p: Target, id: string) {
   const row = p.page && await domainOf(ctx, p.org._id, p.page._id);
   if (!row || row._id !== id) throw new ConvexError("A configuração mudou. Volte a abrir o domínio.");
   if (row.checkingAt && row.checkingAt > Date.now() - LOCK) throw new ConvexError("A verificação já está em curso.");
-  return { p, row };
+  return row;
 }
 
 async function startCheck(ctx: MutationCtx, id: Connection["_id"]) {
@@ -114,27 +120,35 @@ async function startCheck(ctx: MutationCtx, id: Connection["_id"]) {
   await ctx.scheduler.runAfter(LOCK, internal.portal.finishDomain, { id, run, state: "support", retry: true });
 }
 
+export async function checkDomain(ctx: MutationCtx, p: Target, id: string) {
+  const row = await owned(ctx, p, id);
+  if (!partnerOpen(p.org) || p.page?.status === "inactive") throw new ConvexError("A página precisa de estar publicada.");
+  if (row.checkedAt && Date.now() - row.checkedAt < 10000) throw new ConvexError("Aguarde dez segundos antes de voltar a verificar.");
+  await startCheck(ctx, row._id);
+}
+
 export const checkPageDomain = mutation({
   args: { id: v.string() },
   handler: async (ctx, { id }) => {
-    const { p, row } = await owned(ctx, id);
-    if (p.page?.status === "inactive") throw new ConvexError("A página precisa de estar publicada.");
-    if (row.checkedAt && Date.now() - row.checkedAt < 10000) throw new ConvexError("Aguarde dez segundos antes de voltar a verificar.");
-    await startCheck(ctx, row._id);
+    return checkDomain(ctx, await requirePartner(ctx, "owner"), id);
   },
 });
+
+export async function disconnectDomain(ctx: MutationCtx, p: Target, id: string) {
+  const row = await owned(ctx, p, id);
+  // Stop serving and generating links immediately, even if cleanup has to retry.
+  await ctx.db.delete(row._id);
+  if (row.railwayId && !row.manual) await ctx.scheduler.runAfter(0, internal.portal.releaseDomain,
+    { host: row.host, railwayId: row.railwayId, attempt: 0 });
+  if (row.manual) await notificar(ctx, { chave: "unlink-domain:" + row._id, tipo: "aviso",
+    titulo: "Desligar domínio manual no Railway", detalhe: row.host, href: "/partnerships?parceria=" + row.page });
+  await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "domain", label: "Domínio desligado", before: row.host }]);
+}
 
 export const removePageDomain = mutation({
   args: { id: v.string() },
   handler: async (ctx, { id }) => {
-    const { p, row } = await owned(ctx, id);
-    // Stop serving and generating links immediately, even if cleanup has to retry.
-    await ctx.db.delete(row._id);
-    if (row.railwayId && !row.manual) await ctx.scheduler.runAfter(0, internal.portal.releaseDomain,
-      { host: row.host, railwayId: row.railwayId, attempt: 0 });
-    if (row.manual) await notificar(ctx, { chave: "unlink-domain:" + row._id, tipo: "aviso",
-      titulo: "Desligar domínio manual no Railway", detalhe: row.host, href: "/partnerships?parceria=" + row.page });
-    await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "domain", label: "Domínio desligado", before: row.host }]);
+    return disconnectDomain(ctx, await requirePartner(ctx, "owner"), id);
   },
 });
 

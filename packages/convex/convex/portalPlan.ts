@@ -1,8 +1,8 @@
 import { paginationOptsValidator } from "convex/server";
-import { ConvexError, v, type Infer } from "convex/values";
+import { ConvexError, v, type Infer, type ObjectType } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { action, internalQuery, query, type QueryCtx } from "./_generated/server";
+import { action, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { cleanFlightNumber } from "./flights";
 import { clean, isGuestName } from "./lib/guestList";
@@ -17,8 +17,9 @@ import { saveBooking } from "./portalBooking";
 import { legsBetween, plusDays } from "./portalDesk";
 
 type Hotel = NonNullable<ReturnType<typeof hotelOf>>;
-const scope = (h: Hotel) => ({ organizacaoId: h.org._id, partnershipId: h.page._id });
-const belongs = (h: Hotel, row: ReturnType<typeof scope>) =>
+type Places = Pick<Hotel, "org" | "page">;
+const scope = (h: Places) => ({ organizacaoId: h.org._id, partnershipId: h.page._id });
+const belongs = (h: Places, row: ReturnType<typeof scope>) =>
   h.org._id === row.organizacaoId && h.page._id === row.partnershipId;
 
 async function desk(ctx: QueryCtx) {
@@ -190,7 +191,7 @@ function routeInfo({ _id, name, from, stop, to }: Doc<"portalPlanRoutes">) {
   return { id: _id as string, name, from, stop, to };
 }
 
-async function hotelRoutes(ctx: QueryCtx, h: Hotel) {
+export async function hotelRoutes(ctx: QueryCtx, h: Places) {
   const rows = await ctx.db.query("portalPlanRoutes").withIndex("by_route", q =>
     q.eq("organizacaoId", h.org._id).eq("partnershipId", h.page._id)).take(MAX_ROUTES);
   return rows.map(routeInfo).sort((a, b) => a.name.localeCompare(b.name, "pt"));
@@ -233,35 +234,42 @@ function title(raw: string) {
   return name;
 }
 
+export async function addRoute(ctx: MutationCtx, h: Places, args: { name: string } & ObjectType<typeof planRoute>) {
+  const name = title(args.name);
+  const { from, to, stop } = args;
+  const places = stop ? [from, stop, to] : [from, to];
+  if (places.some(p => !/^[\w-]{10,300}$/.test(p.placeId) || !p.main.trim() || p.main.length > 240 || p.secondary.length > 360)
+    || new Set(places.map(p => p.placeId)).size !== places.length) {
+    throw new ConvexError("Escolha moradas diferentes da lista.");
+  }
+  const key = places.map(p => p.placeId).join("|");
+  const rows = await ctx.db.query("portalPlanRoutes").withIndex("by_route", q =>
+    q.eq("organizacaoId", h.org._id).eq("partnershipId", h.page._id)).take(MAX_ROUTES);
+  const existing = rows.find(row => row.key === key);
+  if (existing) return existing._id;
+  if (rows.length === MAX_ROUTES) throw new ConvexError("Já tem 40 percursos favoritos. Retire um antes de adicionar outro.");
+  return await ctx.db.insert("portalPlanRoutes", { ...scope(h), key, name, from, to, stop });
+}
+
 export const saveRoute = mutation({
   args: { name: v.string(), ...planRoute },
   handler: async (ctx, args) => {
-    const h = await desk(ctx);
-    const name = title(args.name);
-    const { from, to, stop } = args;
-    const places = stop ? [from, stop, to] : [from, to];
-    if (places.some(p => !/^[\w-]{10,300}$/.test(p.placeId) || !p.main.trim() || p.main.length > 240 || p.secondary.length > 360)
-      || new Set(places.map(p => p.placeId)).size !== places.length) {
-      throw new ConvexError("Escolha moradas diferentes da lista.");
-    }
-    const key = places.map(p => p.placeId).join("|");
-    const rows = await ctx.db.query("portalPlanRoutes").withIndex("by_route", q =>
-      q.eq("organizacaoId", h.org._id).eq("partnershipId", h.page._id)).take(MAX_ROUTES);
-    const existing = rows.find(row => row.key === key);
-    if (existing) return existing._id;
-    if (rows.length === MAX_ROUTES) throw new ConvexError("Já tem 40 percursos favoritos. Retire um antes de adicionar outro.");
-    return await ctx.db.insert("portalPlanRoutes", { ...scope(h), key, name, from, to, stop });
+    return addRoute(ctx, await desk(ctx), args);
   },
 });
+
+export async function deleteRoute(ctx: MutationCtx, h: Places, id: string) {
+  const key = ctx.db.normalizeId("portalPlanRoutes", id);
+  const route = key && await ctx.db.get(key);
+  if (!route || !belongs(h, route)) throw new ConvexError("Este percurso já não está disponível.");
+  await ctx.db.delete(route._id);
+  return route.name;
+}
 
 export const removeRoute = mutation({
   args: { id: v.string() },
   handler: async (ctx, { id }) => {
-    const h = await desk(ctx);
-    const key = ctx.db.normalizeId("portalPlanRoutes", id);
-    const route = key && await ctx.db.get(key);
-    if (!route || !belongs(h, route)) throw new ConvexError("Este percurso já não está disponível.");
-    await ctx.db.delete(route._id);
+    await deleteRoute(ctx, await desk(ctx), id);
   },
 });
 
