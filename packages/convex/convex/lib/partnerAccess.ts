@@ -57,6 +57,14 @@ export const normaliseEmail = (e: string) => e.trim().toLowerCase();
    never affects an agreement already attached to the organisation. */
 export const signingRequired = () => process.env.PARTNER_SIGNING_REQUIRED?.trim() !== "false";
 
+export async function orgOf(ctx: Pick<Ctx, "db">, id: string): Promise<Doc<"organizacoes">> {
+  const nid = ctx.db.normalizeId("organizacoes", id);
+  const org = nid ? await ctx.db.get(nid) : null;
+  if (!org) throw new ConvexError("Este parceiro já não existe.");
+  if (!inPortfolio("organizacoes", org)) throw new ConvexError("Este contacto não é um parceiro.");
+  return org;
+}
+
 export function agreementOf(ctx: Ctx, org: Doc<"organizacoes">) {
   return ctx.db.query("partnerAgreements").withIndex("by_org", (q) => q.eq("organizacaoId", org._id)).unique();
 }

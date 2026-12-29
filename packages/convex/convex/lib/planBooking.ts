@@ -25,7 +25,7 @@ export const resolvedBooking = v.object({
   flight: v.optional(flight), returnFlight: v.optional(flight),
 });
 
-type Input = Infer<typeof bookingInput>;
+type Input = Omit<Infer<typeof bookingInput>, "vehicleId">;
 const count = (n: number, max: number) => Number.isInteger(n) && n >= 0 && n <= max;
 const realTime = (date: string) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(date) && lisbonClock(lisbonToEpoch(date)!) === date;
 

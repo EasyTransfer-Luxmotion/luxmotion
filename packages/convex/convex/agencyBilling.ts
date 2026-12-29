@@ -3,9 +3,9 @@ import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { action, internalAction, internalQuery, query, type QueryCtx, type MutationCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
-import { exigirAdmin, lerAcesso, verificar } from "./lib/admin";
+import { exigirAdmin, lerAcesso, temCapacidade, verificar } from "./lib/admin";
 import { profileOf, requirePartner } from "./lib/partnerAccess";
-import { accountOf, centsOf, customerOf, monthOf, sameCustomer } from "./lib/agencyCredit";
+import { accountOf, balanceOf, centsOf, customerOf, monthOf, overdue, sameCustomer, warnCredit } from "./lib/agencyCredit";
 import { identity } from "./lib/agencyTables";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { portfolioListOf } from "./lib/partnerInvites";
@@ -27,7 +27,12 @@ async function access(ctx: QueryCtx, t?: Target, write = false) {
     if (write || !p.page || p.profile.profile !== "agency") throw new ConvexError("Conta de agência indisponível.");
     return { org: p.org, page: p.page };
   }
-  await exigirAdmin(ctx, "parcerias", write ? "editar" : "ver", "valores");
+  if (write) await exigirAdmin(ctx, "parcerias", "editar", "valores");
+  else {
+    const access = await lerAcesso(ctx);
+    verificar(access, "parcerias", "ver");
+    if (!temCapacidade(access, "valores")) throw new ConvexError("O seu cargo não permite consultar valores.");
+  }
   const org = await orgOf(ctx, t.id);
   const page = org.carteira?.partnershipId === t.pageId && await ctx.db.get(t.pageId);
   if (!page || profileOf(org.segmento, page.landingTemplate).profile !== "agency") throw new ConvexError("Escolha uma agência de viagens.");
@@ -53,7 +58,10 @@ export const configure = mutation({
       if (limit && !sameCustomer(a.customer, customer)) throw new ConvexError("Os dados de faturação mudaram. Reabra a configuração.");
       if (limit && (!customer || !(await program(ctx)))) throw new ConvexError("Confirme o NIF português, o email da agência e a integração de faturação.");
       const row = { version: a.version + 1, limit, customer: limit && customer ? customer : current?.customer };
-      if (current) await ctx.db.patch(current._id, row);
+      if (current) {
+        await ctx.db.patch(current._id, row);
+        await warnCredit(ctx, current, { limit, used: current.used });
+      }
       else await ctx.db.insert("agencyAccounts", { ...row, orgId: org._id, pageId: page._id, used: 0 });
       await recordPartnerEvent(ctx, org, "comissao", [{ field: "credit.limit", label: "Crédito mensal autorizado", before: ((current?.limit ?? 0) / 100) + " €", after: a.limit + " €" }]);
     }
@@ -85,12 +93,14 @@ export const statement = query({
     }
     const customer = customerOf(org);
     return {
-      ...bounds, rows, limit: (account?.limit ?? 0) / 100, used: (account?.used ?? 0) / 100,
+      ...bounds, rows, balance: await balanceOf(ctx, account), limit: (account?.limit ?? 0) / 100, used: (account?.used ?? 0) / 100,
       markup: page.priceMarkupPercent ?? null, standard: Math.round(((await loadPricing(ctx)).config.partnerFactor - 1) * 1000) / 10,
       version: account?.version ?? 0, enabled: !!account?.limit && sameCustomer(account.customer, customer),
       billing: args.target ? { customer, provider: await program(ctx), simulated: simulated() } : null,
       bill: bill?.count ? {
         id: bill._id, state: bill.state, amount: bill.total / 100, number: bill.number, outstanding: bill.outstanding,
+        overdue: overdue(bill), delivery: bill.delivery, deliveredAt: bill.deliveredAt, simulated: bill.simulated,
+        mail: args.target ? { email: bill.customer.email, attempt: bill.attempt ?? 0, error: bill.deliveryError } : null,
         error: args.target ? bill.error : undefined, paidAt: bill.paidAt, reference: bill.reference,
       } : null,
     };
@@ -121,10 +131,10 @@ export const markPaid = mutation({
   },
 });
 
-async function warn(ctx: MutationCtx, b: Bill, error: string) {
+async function warn(ctx: MutationCtx, b: Bill, error: string, reason = "issue") {
   const org = await ctx.db.get(b.orgId);
   if (org) await notificar(ctx, {
-    chave: "agencyBilling:" + b._id + ":" + b.claimedAt, tipo: "aviso", tom: "aviso",
+    chave: "agencyBilling:" + b._id + ":" + b.claimedAt + ":" + reason, tipo: "aviso", tom: "aviso",
     titulo: "Fatura mensal de " + b.customer.name, detalhe: error.slice(0, 180),
     href: "/parceiros/" + portfolioListOf(org) + "/" + b.orgId + "?ver=configuracao&opcao=agencia&mes=" + b.month,
   });
@@ -156,7 +166,21 @@ export const closeMonths = internalMutation({
       await ctx.db.patch(b._id, { state: "failed", error });
       await warn(ctx, b, error);
     }
-    if (ready.length === 25 || stuck.length === 25) await ctx.scheduler.runAfter(0, internal.agencyBilling.closeMonths, {});
+    let more = ready.length === 25 || stuck.length === 25;
+    for (const phase of ["queued", "sending"] as const) {
+      const stalled = await ctx.db.query("agencyMonths").withIndex("by_delivery",
+        q => q.eq("delivery", phase).lt("deliveryAt", Date.now() - 3600_000)).take(25);
+      for (const b of stalled) await failDelivery(ctx, b, "Envio interrompido. Confirme se a mensagem chegou antes de repetir.");
+      more ||= stalled.length === 25;
+    }
+    const debts = await ctx.db.query("agencyMonths").withIndex("by_warning",
+      q => q.eq("state", "issued").eq("overdueNotifiedAt", undefined).gt("issuedAt", 0)).take(25);
+    for (const b of debts) {
+      if (!overdue(b)) break;
+      await warn(ctx, b, "Pagamento em atraso. Verifique a conta da agência.", "late");
+      await ctx.db.patch(b._id, { overdueNotifiedAt: Date.now() });
+    }
+    if (more || (debts.length === 25 && overdue(debts[24]!))) await ctx.scheduler.runAfter(0, internal.agencyBilling.closeMonths, {});
   },
 });
 
@@ -203,6 +227,7 @@ export const finish = internalMutation({
       return;
     }
     await ctx.db.patch(a.id, { state: "issued", number: a.number, documentId: a.documentId, issuedAt: Date.now() });
+    await queueDelivery(ctx, b);
   },
 });
 
@@ -223,5 +248,85 @@ export const pdf = action({
       await provider.prepare(ctx);
       return await provider.documentPdf("invoice", doc.id);
     } catch (e) { throw new ConvexError(provider.failureMessage(e)); }
+  },
+});
+
+// Delivery is independent of issuing and collecting. Only the transaction
+// claiming this attempt may contact the provider. A timeout is ambiguous,
+// so only a new, explicit administrator request can send another copy.
+const deliveryArgs = { ...docArgs, attempt: v.number() };
+async function queueDelivery(ctx: MutationCtx, b: Bill) {
+  const attempt = (b.attempt ?? 0) + 1;
+  await ctx.db.patch(b._id, { delivery: "queued", attempt, deliveryAt: Date.now(), deliveryError: undefined });
+  await ctx.scheduler.runAfter(0, internal.agencyBilling.deliver, { id: b._id, attempt });
+}
+
+async function failDelivery(ctx: MutationCtx, b: Bill, error: string) {
+  await ctx.db.patch(b._id, { delivery: "failed", deliveryError: error.slice(0, 300) });
+  await warn(ctx, b, "Falha no envio. Reveja a fatura antes de reenviar.", "mail:" + b.attempt);
+}
+
+export const resend = mutation({
+  args: { target, ...deliveryArgs },
+  handler: async (ctx, a) => {
+    const { bill } = await billOf(ctx, a.id, a.target, true);
+    await exigirAdmin(ctx, "parcerias", "editar", "pagamentos");
+    if (!bill.documentId || !bill.provider || !["issued", "paid"].includes(bill.state))
+      throw new ConvexError("A fatura ainda não foi emitida.");
+    if ((bill.attempt ?? 0) !== a.attempt || bill.delivery === "queued" || bill.delivery === "sending")
+      throw new ConvexError("O envio já foi pedido. Atualize a fatura.");
+    await queueDelivery(ctx, bill);
+  },
+});
+
+export const claimDelivery = internalMutation({
+  args: deliveryArgs,
+  handler: async (ctx, a) => {
+    const bill = await ctx.db.get(a.id);
+    if (!bill || bill.delivery !== "queued" || bill.attempt !== a.attempt) return null;
+    const org = await ctx.db.get(bill.orgId);
+    const account = await ctx.db.get(bill.accountId);
+    if (!org || org.carteira?.partnershipId !== bill.pageId || account?.orgId !== bill.orgId ||
+        account.pageId !== bill.pageId || !sameCustomer(account.customer, bill.customer) ||
+        !sameCustomer(customerOf(org), bill.customer)) {
+      await failDelivery(ctx, bill, "Os dados aprovados já não coincidem com os da fatura. Confirme o destinatário com a agência.");
+      return null;
+    }
+    if (!bill.provider || !bill.documentId || !["issued", "paid"].includes(bill.state) ||
+        bill.simulated !== simulated() || bill.simulated !== (bill.documentId < 0)) {
+      await failDelivery(ctx, bill, "Confirme o documento e o modo de simulação antes de enviar.");
+      return null;
+    }
+    await ctx.db.patch(a.id, { delivery: "sending", deliveryAt: Date.now() });
+    return { provider: bill.provider, documentId: bill.documentId, month: bill.month,
+      to: { name: bill.customer.name, email: bill.customer.email } };
+  },
+});
+
+export const delivered = internalMutation({
+  args: { ...deliveryArgs, error: v.optional(v.string()) },
+  handler: async (ctx, a) => {
+    const bill = await ctx.db.get(a.id);
+    if (!bill || bill.delivery !== "sending" || bill.attempt !== a.attempt) return;
+    if (a.error) return failDelivery(ctx, bill, a.error);
+    await ctx.db.patch(a.id, { delivery: "sent", deliveredAt: Date.now() });
+  },
+});
+
+export const deliver = internalAction({
+  args: deliveryArgs,
+  handler: async (ctx, a): Promise<void> => {
+    const doc = await ctx.runMutation(internal.agencyBilling.claimDelivery, a);
+    if (!doc) return;
+    const provider = providerOf(doc.provider);
+    try {
+      await provider.prepare(ctx);
+      await provider.sendDocument("invoice", doc.documentId, doc.to,
+        "Segue em anexo a fatura mensal dos serviços de transporte de " + doc.month + ".\n\nLuxMotion");
+    } catch (e) {
+      await ctx.runMutation(internal.agencyBilling.delivered, { ...a, error: provider.failureMessage(e).slice(0, 300) || "O envio falhou." });
+      return;
+    }
+    await ctx.runMutation(internal.agencyBilling.delivered, a);
   },
 });

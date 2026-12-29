@@ -46,3 +46,47 @@ export async function fetchCalls() {
   if (new Set(calls.map(c => c.ship + "|" + c.arrival)).size !== count) return fail();
   return calls;
 }
+
+// APRAM's public berth reservations are in mainland/Madeira local time.
+// Read the visible schedule only. Never infer boarding limits or a berth
+// from ETA/ETD, and reject the entire response if a row is incomplete.
+type Island = "ptfnc" | "ptpxo";
+const islandNames = { ptfnc: "Funchal", ptpxo: "Porto Santo" };
+export function parseIslandCalls(html: string, port: Island) {
+  const invalid = (): never => { throw new Error("Agenda da Madeira incompleta ou inválida."); };
+  const time = (s: string) => {
+    const m = /^(\d\d)\/(\d\d)\/(\d{4}) ((?:[01]\d|2[0-3]):[0-5]\d)$/.exec(s);
+    if (!m) return invalid();
+    const day = [m[3], m[2], m[1]].join("-");
+    if (new Date(day + "T12:00Z").toISOString().slice(0, 10) !== day) return invalid();
+    return day + " " + m[4];
+  };
+  if (!html.includes("&quot;port&quot;:&quot;" + islandNames[port] + "&quot;") || !html.includes("</html>")) return invalid();
+  const bodies = html.match(/<tbody\b[^>]*>[\s\S]*?<\/tbody>/gi) ?? [];
+  if (bodies.length !== (html.match(/<tbody\b/gi) ?? []).length) return invalid();
+  const calls = bodies.flatMap(body => {
+    const rows = body.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) ?? [];
+    if (!rows.length || rows.length !== (body.match(/<tr\b/gi) ?? []).length) return invalid();
+    return rows.map(row => {
+      const fields = [...row.matchAll(/<td\b[^>]*>([^<]*)<\/td>/gi)].map(m => decode(m[1]!));
+      const [ship, start, end] = fields;
+      if (fields.length !== 6 || !ship || ship.length > 70 || !start || !end) return invalid();
+      const arrival = time(start), departure = time(end);
+      if (departure <= arrival) return invalid();
+      return { ship, arrival, departure };
+    });
+  });
+  if (!calls.length || calls.length > 500 || new Set(calls.map(c => c.ship + "|" + c.arrival)).size !== calls.length) return invalid();
+  return calls;
+}
+
+export async function fetchIslandCalls(port: Island) {
+  const res = await fetch("https://apram.pt/reserva-cais?port=" + port, {
+    redirect: "error", signal: AbortSignal.timeout(12000),
+    headers: { "User-Agent": "LuxMotionPartners/1.0 (+https://www.easytransferportugal.com)" },
+  });
+  if (!res.ok) throw new Error("Agenda da Madeira indisponível.");
+  const html = await res.text();
+  if (html.length > 2_000_000) throw new Error("Agenda da Madeira demasiado extensa.");
+  return parseIslandCalls(html, port);
+}

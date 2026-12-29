@@ -2,6 +2,7 @@ import { Triggers } from "convex-helpers/server/triggers";
 import { onCardChange, onContactChange, onOrderForContacts, onOrgChange } from "./contactFacts";
 import { sincronizarCandidatura } from "./candidaturasContactos";
 import { syncCredit } from "./agencyCredit";
+import { syncResult } from "./agencyResults";
 import { onOrderPaid } from "./invoicing";
 import { onCardStage, onOrderChange, onPersonChange } from "./automations/engine";
 import { onRunChange } from "./automations/counts";
@@ -13,7 +14,7 @@ import { onOrderForNotices, onPayoutForNotices, onRequestForNotices } from "./po
 import { onContactForDrivers } from "./driverAccess";
 import { syncPartnerDrivers } from "./partnerDrivers";
 import { onOrderForDrivers } from "./driverTrips";
-import type { DataModel } from "../_generated/dataModel";
+import type { DataModel, Id } from "../_generated/dataModel";
 import { LEAD_TABLES, requestSearchText, searchTextOf, syncLeadFacts, syncAddonFacts, syncNewsletterFacts, syncOrderFacts } from "./orderFacts";
 
 /*
@@ -55,6 +56,11 @@ triggers.register("orders", async (ctx, change) => {
   await onOrderForDrivers(ctx, change.oldDoc, o);
   const old = change.oldDoc;
   const partnerLeg = o?.partnershipId || old?.partnershipId || related;
+  if (partnerLeg && (related || old?.relatedOrderId || old?.status === "completed" || o?.status === "completed")) {
+    await syncResult(ctx, change.id);
+    if (related) await syncResult(ctx, related);
+    if (old?.relatedOrderId && old.relatedOrderId !== related) await syncResult(ctx, old.relatedOrderId);
+  }
   if (partnerLeg && (o?.status === "completed" || old?.status === "completed" || old && (
     old.status !== o?.status || old.partnershipId !== o?.partnershipId || old.relatedOrderId !== o?.relatedOrderId
   ))) {
@@ -63,7 +69,25 @@ triggers.register("orders", async (ctx, change) => {
     if (old?.relatedOrderId && old.relatedOrderId !== related) await syncPartnerDrivers(ctx, old.relatedOrderId);
   }
 });
+triggers.register("driverLedger", async (ctx, change) => {
+  const { oldDoc, newDoc } = change;
+  // Settling a payout only attaches a payout id, often to hundreds of lines.
+  if (oldDoc && newDoc && oldDoc.kind === newDoc.kind && oldDoc.key === newDoc.key &&
+      oldDoc.tripId === newDoc.tripId && oldDoc.driverId === newDoc.driverId && oldDoc.amount === newDoc.amount) return;
+  const orders = new Set<Id<"orders">>();
+  for (const entry of [oldDoc, newDoc]) {
+    if (entry?.kind !== "trip" || !entry.tripId) continue;
+    const trip = await ctx.db.get(entry.tripId);
+    if (trip) orders.add(trip.orderId);
+  }
+  for (const order of orders) await syncResult(ctx, order);
+});
 triggers.register("driverTrips", async (ctx, change) => {
+  if (change.oldDoc && (!change.newDoc || change.oldDoc.driverId !== change.newDoc.driverId ||
+      change.oldDoc.car !== change.newDoc.car || change.oldDoc.orderId !== change.newDoc.orderId)) {
+    await syncResult(ctx, change.oldDoc.orderId);
+    if (change.newDoc && change.oldDoc.orderId !== change.newDoc.orderId) await syncResult(ctx, change.newDoc.orderId);
+  }
   const trip = change.newDoc ?? change.oldDoc;
   if (!trip || change.newDoc?.state === change.oldDoc?.state) return;
   if (!change.oldDoc || !change.newDoc || change.oldDoc.state === "completed" ||

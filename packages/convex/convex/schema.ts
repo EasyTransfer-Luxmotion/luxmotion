@@ -1,5 +1,7 @@
 import { opsTables } from "./lib/opsTables";
 import { agencyTables } from "./lib/agencyTables";
+import { travelOpsTables } from "./lib/travelOpsTables";
+import { agencyClientTables } from "./lib/agencyClientTables";
 import { planTables } from "./lib/planTables";
 import { salesTables } from "./lib/salesTables";
 import { defineSchema, defineTable } from "convex/server";
@@ -63,6 +65,8 @@ export const vQuoteDetails = v.object({
 export default defineSchema({
   ...opsTables,
   ...planTables,
+  ...travelOpsTables,
+  ...agencyClientTables,
   ...agencyTables,
   ...salesTables,
   /* The drivers' app and panel. */
@@ -431,6 +435,7 @@ export default defineSchema({
     .index("by_contacto", ["contactoId"])
     .index("by_organizacao", ["organizacaoId"])
     .index("by_partnership", ["partnershipId"])
+    .index("by_partnership_guest", ["partnershipId", "customerEmail"])
     /* The payment callback finds the order by the gateway's request id. */
     .index("by_payment_request", ["paymentRequestId"]),
 
@@ -2511,7 +2516,8 @@ export default defineSchema({
     orderId: v.id("orders"),
     organizacaoId: v.id("organizacoes"),
     partnershipId: v.id("partnerships"),
-    userId: v.id("partnerUsers"),
+    userId: v.optional(v.id("partnerUsers")),
+    adminTokenIdentifier: v.optional(v.string()),
     userName: v.string(),
     token: v.string(),
     createdAt: v.number(),
@@ -2538,7 +2544,8 @@ export default defineSchema({
     partnershipId: v.id("partnerships"),
     kind: v.union(v.literal("change"), v.literal("cancel")),
     message: v.string(),
-    userId: v.id("partnerUsers"),
+    userId: v.optional(v.id("partnerUsers")),
+    adminTokenIdentifier: v.optional(v.string()),
     userName: v.string(),
     createdAt: v.number(),
     /* Cancelled in the portal before the guest paid: done, not asked. */
@@ -2562,6 +2569,7 @@ export default defineSchema({
     kind: v.union(v.literal("paid"), v.literal("booking"), v.literal("driver"), v.literal("moved"), v.literal("cancelled"), v.literal("answer"), v.literal("payout")),
     title: v.string(),
     detail: v.optional(v.string()),
+    groupId: v.optional(v.id("portalPlanGroups")),
     /* The leg to open in Reservas; without it, Comissões. */
     orderId: v.optional(v.id("orders")),
     /* Another screen instead: the reservation emails. */

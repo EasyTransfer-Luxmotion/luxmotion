@@ -1,6 +1,6 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import { marginOf, totalMargin } from "./lib/partnerCommission";
-import { centsOf, creditOf, openMonth } from "./lib/agencyCredit";
+import { approvedCredit, centsOf, creditOf, openMonth } from "./lib/agencyCredit";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -10,7 +10,7 @@ import { eAeroporto } from "./lib/aeroportos";
 import { haversineKm, roundKm } from "./lib/geo";
 import { drivingRoute, placeDetails, suggestPlaces, type Place } from "./lib/googleMaps";
 import { urlDaImagem } from "./lib/imagens";
-import { newInviteToken, requirePartner } from "./lib/partnerAccess";
+import { type Partner, newInviteToken, requirePartner } from "./lib/partnerAccess";
 import { precoDaReserva } from "./lib/precoTours";
 import { minimoDoTransfer } from "./lib/precoTransfer";
 import { loadPricing } from "./lib/quote";
@@ -410,42 +410,45 @@ function addOns(t: Trip, prices: { childSeat: number; surfboard: number; pet: nu
   return { lines, total: lines.reduce((s, l) => s + l.price, 0) };
 }
 
+const carArgs = v.object({
+  distance: v.number(),
+  date: v.string(),
+  returnDate: v.optional(v.string()),
+  passengers: v.number(),
+  luggage: vLuggage,
+  isAirportPickup: v.boolean(),
+});
+
+export async function priceCars(ctx: QueryCtx, page: Partner["page"], a: Infer<typeof carArgs>): Promise<QuotedCar[]> {
+  const lines = await quotedCars(ctx, page, {
+    distance: a.distance,
+    departureDate: `${a.date}:00`,
+    returnDate: a.returnDate ? `${a.returnDate}:00` : undefined,
+    bookReturn: Boolean(a.returnDate),
+    passengers: a.passengers,
+    checkedBaggage: a.luggage.checked,
+    handLuggage: a.luggage.hand,
+    backpack: a.luggage.backpack,
+    isAirportPickup: a.isAirportPickup,
+    now: Date.now(),
+  });
+  return lines
+    .filter((c) => c.hasDistance && c.price > 0)
+    .map((c) => ({
+      id: c._id as string,
+      name: c.name,
+      size: c.vehicleName !== c.name ? c.vehicleName : null,
+      seats: c.maxPassengers,
+      bags: c.maxLuggage,
+      imageUrl: c.imageUrl,
+      car: c.price,
+      commission: totalMargin(c.legs),
+    }));
+}
+
 export const cars = internalQuery({
-  args: {
-    distance: v.number(),
-    date: v.string(),
-    returnDate: v.optional(v.string()),
-    passengers: v.number(),
-    luggage: vLuggage,
-    isAirportPickup: v.boolean(),
-  },
-  handler: async (ctx, a): Promise<QuotedCar[]> => {
-    const p = await requirePartner(ctx);
-    const lines = await quotedCars(ctx, p.page, {
-      distance: a.distance,
-      departureDate: `${a.date}:00`,
-      returnDate: a.returnDate ? `${a.returnDate}:00` : undefined,
-      bookReturn: Boolean(a.returnDate),
-      passengers: a.passengers,
-      checkedBaggage: a.luggage.checked,
-      handLuggage: a.luggage.hand,
-      backpack: a.luggage.backpack,
-      isAirportPickup: a.isAirportPickup,
-      now: Date.now(),
-    });
-    return lines
-      .filter((c) => c.hasDistance && c.price > 0)
-      .map((c) => ({
-        id: c._id as string,
-        name: c.name,
-        size: c.vehicleName !== c.name ? c.vehicleName : null,
-        seats: c.maxPassengers,
-        bags: c.maxLuggage,
-        imageUrl: c.imageUrl,
-        car: c.price,
-        commission: totalMargin(c.legs),
-      }));
-  },
+  args: carArgs.fields,
+  handler: async (ctx, a): Promise<QuotedCar[]> => priceCars(ctx, (await requirePartner(ctx)).page, a),
 });
 
 export const picks = internalQuery({
@@ -611,7 +614,24 @@ const saveArgs = v.object({
 // Reuse the caller's authenticated transaction so a group cannot claim a
 // car without the matching checkout, or save the checkout without the car.
 export async function saveBooking(ctx: MutationCtx, a: Infer<typeof saveArgs>) {
-  const p = await requirePartner(ctx);
+  return saveFor(ctx, a, await requirePartner(ctx));
+}
+
+// A batch shares a single timestamp. An indexed read protects both against
+// duplicate suffixes within it and concurrent checkouts with the same number.
+async function uniqueOrderNumber(ctx: MutationCtx, now: number, back = false) {
+  const start = Math.floor(Math.random() * 1000);
+  for (let offset = 0; offset < 32; offset++) {
+    const suffix = (start + offset) % 1000 + (back ? 1000 : 0);
+    const number = "ET" + now + String(suffix).padStart(3, "0");
+    if (!await ctx.db.query("orders").withIndex("by_order_number", q => q.eq("orderNumber", number)).first()) return number;
+  }
+  throw new ConvexError("Não foi possível gerar uma referência única. Tente novamente.");
+}
+
+type BookingSource = Partner | (Omit<Partner, "user"> & { user: null; adminTokenIdentifier: string });
+
+export async function saveFor(ctx: MutationCtx, a: Infer<typeof saveArgs>, p: BookingSource) {
   const page = p.page;
   if (!page) throw new ConvexError("A sua página ainda não está pronta.");
   const t = a.trip;
@@ -630,7 +650,7 @@ export async function saveBooking(ctx: MutationCtx, a: Infer<typeof saveArgs>) {
   const legs = t.returnDate ? 2 : 1;
 
   const now = Date.now();
-  const stamp = `ET${now}${Math.floor(Math.random() * 1000).toString().padStart(3, "0")}`;
+  const stamp = await uniqueOrderNumber(ctx, now);
   const common = {
     partnershipName: page.name,
     partnershipId: page._id,
@@ -684,7 +704,7 @@ export async function saveBooking(ctx: MutationCtx, a: Infer<typeof saveArgs>) {
   if (t.returnDate) {
     returnId = await ctx.db.insert("orders", {
       ...common,
-      orderNumber: `ET${now}${Math.floor(Math.random() * 1000 + 1000).toString().padStart(3, "0")}`,
+      orderNumber: await uniqueOrderNumber(ctx, now, true),
       relatedOrderId: outboundId,
       departure: a.to,
       arrival: a.from,
@@ -731,8 +751,8 @@ export async function saveBooking(ctx: MutationCtx, a: Infer<typeof saveArgs>) {
     orderId: outboundId,
     organizacaoId: p.org._id,
     partnershipId: page._id,
-    userId: p.user._id,
-    userName: p.user.name,
+    ...(p.user ? { userId: p.user._id, userName: p.user.name } :
+      { adminTokenIdentifier: p.adminTokenIdentifier, userName: "LuxMotion" }),
     token,
     reference: a.reference,
     createdAt: now,
@@ -740,7 +760,7 @@ export async function saveBooking(ctx: MutationCtx, a: Infer<typeof saveArgs>) {
   /* The outbound carries the extras, the options and the experiences,
      like the checkout's: the return leg is only its car. */
   if (a.monthlyNet !== undefined) {
-    const account = await creditOf(ctx, p);
+    const account = p.user ? await creditOf(ctx, p) : await approvedCredit(ctx, p);
     if (!account) throw new ConvexError("Esta conta não tem crédito autorizado para faturação mensal.");
     if (picked.length) throw new ConvexError("Reserve as experiências com pagamento pelo passageiro.");
     // Split in cents so the legs add up to the exact net shown in the quote.
@@ -766,7 +786,7 @@ export async function saveBooking(ctx: MutationCtx, a: Infer<typeof saveArgs>) {
   await ctx.db.patch(outboundId, { ...legFields(pricedLegs[0], money(total - backAmount)), pricingSnapshot: priced.snapshot });
   if (returnId) await ctx.db.patch(returnId, legFields(pricedLegs[1], backAmount));
 
-  if (a.weddingId) await setWedding(ctx, p, outboundId, a.weddingId, null);
+  if (a.weddingId && p.user) await setWedding(ctx, p, outboundId, a.weddingId, null);
   return { id: outboundId as string, orderNumber: stamp, token, total };
 }
 

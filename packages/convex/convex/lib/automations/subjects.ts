@@ -88,10 +88,10 @@ export async function loadBooking(ctx: Reader, legId: Id<"orders">): Promise<Boo
     .withIndex("by_order", (q) => q.eq("orderId", outbound._id))
     .first();
   const base = process.env.PARTNERS_BASE_URL?.trim().replace(/\/+$/, "");
-  const portal = made ? { by: made.userName, payLink: base ? `${base}/pagar/${made.token}` : null } : null;
+  const portal = made ? { by: made.userName, payLink: base && !outbound.agencyMonthId ? `${base}/pagar/${made.token}` : null } : null;
   const partnerEmails: string[] = [];
   if (partnership) {
-    const maker = made ? await ctx.db.get(made.userId) : null;
+    const maker = made?.userId ? await ctx.db.get(made.userId) : null;
     if (maker && maker.status === "active") partnerEmails.push(maker.email);
     else if (partnership.contactEmail?.trim()) partnerEmails.push(partnership.contactEmail);
     else partnerEmails.push(...(await ownerEmails(ctx, partnership._id)));

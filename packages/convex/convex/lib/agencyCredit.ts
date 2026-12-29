@@ -5,6 +5,8 @@ import type { Partner } from "./partnerAccess";
 import { isValidNif, normalizeNif } from "./invoicing";
 import { simulated } from "./simulated";
 import { paraDia } from "./orderLabels";
+import { notificar } from "./notificar";
+import { portfolioListOf } from "./partnerInvites";
 
 type Order = Doc<"orders">;
 export const centsOf = (euros: number) => Math.round(euros * 100);
@@ -24,8 +26,47 @@ type Customer = Doc<"agencyMonths">["customer"];
 export const sameCustomer = (a?: Customer | null, b?: Customer | null) =>
   !!a && !!b && a.nif === b.nif && a.email === b.email && a.name === b.name;
 
+type Account = Doc<"agencyAccounts">;
+
+export const creditStatus = ({ limit, used }: Pick<Account, "limit" | "used">): "exhausted" | "low" | null =>
+  !limit ? null : used >= limit ? "exhausted" : used >= Math.ceil(limit * 0.8) ? "low" : null;
+
+// Both providers set the invoice due date to its Lisbon issue day.
+export function overdue(bill: Doc<"agencyMonths">) {
+  return bill.state === "issued" && !!bill.issuedAt && paraDia(bill.issuedAt) < paraDia(Date.now());
+}
+
+export async function balanceOf(ctx: QueryCtx, account?: Account | null) {
+  let debt = 0, late = 0, oldest: string | null = null;
+  if (account) {
+    for await (const bill of ctx.db.query("agencyMonths").withIndex("by_debt",
+      q => q.eq("accountId", account._id).eq("state", "issued"))) {
+      debt += bill.total;
+      if (overdue(bill)) { late += bill.total; oldest ??= bill.month; }
+    }
+  }
+  return { debt: debt / 100, late: late / 100, oldest, credit: account ? creditStatus(account) : null };
+}
+
+export async function warnCredit(ctx: MutationCtx, before: Account, next: Pick<Account, "limit" | "used">) {
+  const status = creditStatus(next);
+  if (!status || creditStatus(before) === status || next.used < before.used) return;
+  const org = await ctx.db.get(before.orgId);
+  if (!org || org.carteira?.partnershipId !== before.pageId) return;
+  await notificar(ctx, {
+    chave: "credit:" + before._id + ":" + status + ":" + Date.now(), tipo: "aviso", tom: "aviso",
+    titulo: org.nome, detalhe: status === "low" ? "Crédito disponível igual ou inferior a 20%." : "Crédito esgotado.",
+    href: "/parceiros/" + portfolioListOf(org) + "/" + org._id + "?ver=configuracao&opcao=agencia",
+  });
+}
+
 export async function creditOf(ctx: QueryCtx, p: Partner) {
-  if (!p.page || p.profile.profile !== "agency" || p.user.role !== "owner" || p.page.status === "inactive") return null;
+  return p.user.role === "owner" ? approvedCredit(ctx, p) : null;
+}
+
+// Admin callers must already hold permission to place a booking on credit.
+export async function approvedCredit(ctx: QueryCtx, p: Omit<Partner, "user">) {
+  if (!p.page || p.profile.profile !== "agency" || p.page.status === "inactive") return null;
   const account = await accountOf(ctx, p.org._id, p.page._id);
   if (!account?.limit || !sameCustomer(account.customer, customerOf(p.org))) return null;
   return account;
@@ -78,7 +119,10 @@ export async function syncCredit(ctx: MutationCtx, before: Order | null, after: 
   if (count > 0 && (used > account.limit || !sameCustomer(month.customer, account.customer)))
     throw new ConvexError("O crédito disponível não cobre a reserva. Escolha o pagamento pelo passageiro.");
   if (used < 0) throw new ConvexError("Reveja os valores da conta da agência.");
-  if (count) await ctx.db.patch(account._id, { used });
+  if (count) {
+    await ctx.db.patch(account._id, { used });
+    await warnCredit(ctx, account, { limit: account.limit, used });
+  }
   await ctx.db.patch(month._id, { ready: month.count + count > 0 && month.outstanding + outstanding === 0,
     total: month.total + count * amount, count: month.count + count, outstanding: month.outstanding + outstanding });
 }

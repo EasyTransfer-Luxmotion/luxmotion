@@ -16,7 +16,7 @@ export function hotelOf(p: Partner) {
 }
 type Hotel = NonNullable<ReturnType<typeof hotelOf>>;
 
-export async function visibleTrip(ctx: QueryCtx, hotel: Hotel, id: string) {
+export async function visibleTrip(ctx: QueryCtx, hotel: Pick<Hotel, "page">, id: string) {
   const oid = ctx.db.normalizeId("orders", id);
   const order = oid && await ctx.db.get(oid);
   if (!order || (order.partnershipId && order.partnershipId !== hotel.page._id)) return null;

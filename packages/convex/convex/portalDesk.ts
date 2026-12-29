@@ -701,6 +701,11 @@ export const notices = query({
     const rows = [];
     for (const n of recent) {
       if (!p.profile.hotel && n.screen === "emails") continue;
+      if (n.groupId) {
+        if (p.profile.profile !== "cruise" || !p.page) continue;
+        const group = await ctx.db.get(n.groupId);
+        if (!group || group.organizacaoId !== p.org._id || group.partnershipId !== p.page._id) continue;
+      }
       // Here "booking" announces a new reservation, not a payment.
       if (p.profile.hotel && n.kind === "paid" && (!hotel || !(await noticeTrip(ctx, hotel, n)))) continue;
       rows.push(n);
@@ -708,7 +713,7 @@ export const notices = query({
     const seen = p.user.noticesSeenAt ?? 0;
     return {
       unread: rows.filter((n) => n.at > seen).length,
-      rows: rows.map((n) => ({ id: n._id as string, kind: n.kind, title: n.title, detail: n.detail ?? null, orderId: (n.orderId as string | undefined) ?? null, screen: n.screen ?? null, at: n.at, unread: n.at > seen })),
+      rows: rows.map((n) => ({ id: n._id as string, kind: n.kind, title: n.title, detail: n.detail ?? null, orderId: (n.orderId as string | undefined) ?? null, groupId: n.groupId ?? null, screen: n.screen ?? null, at: n.at, unread: n.at > seen })),
     };
   },
 });

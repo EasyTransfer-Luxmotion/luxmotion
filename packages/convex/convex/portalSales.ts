@@ -110,9 +110,9 @@ async function paymentPage(ctx: QueryCtx, hotel: Hotel, month: string, page: num
       add(channel);
       channels.set(part.source, channel);
       if (made && team) {
-        const user = team.get(made.userId) ?? { name: made.userName, ...zero() };
+        const user = team.get(made.userId ?? "luxmotion") ?? { name: made.userName, ...zero() };
         add(user);
-        team.set(made.userId, user);
+        team.set(made.userId ?? "luxmotion", user);
       }
     }));
   }

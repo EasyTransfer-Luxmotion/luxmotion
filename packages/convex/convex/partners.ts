@@ -7,7 +7,7 @@ import { walletOf } from "./lib/partnerWallet";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { attachPage, partnerOfPage } from "./lib/partnerPages";
 import type { Doc, Id } from "./_generated/dataModel";
-import { agreementOf, partnerOpen, profileOf } from "./lib/partnerAccess";
+import { agreementOf, orgOf, partnerOpen, profileOf } from "./lib/partnerAccess";
 import { exigirAdmin, lerAcesso, permite, verificar, temCapacidade } from "./lib/admin";
 import { inPortfolio } from "./lib/contactos";
 import { facts, driverKey, legOf } from "./lib/orderFacts";
@@ -252,13 +252,7 @@ export const attachPages = internalMutation({
 
 /* Who of this partner enters the portal (partners.easytransferportugal.com),
    the commission wallet and the payout requests, for the partner's page. */
-export async function orgOf(ctx: QueryCtx, id: string): Promise<Doc<"organizacoes">> {
-  const nid = ctx.db.normalizeId("organizacoes", id);
-  const org = nid ? await ctx.db.get(nid) : null;
-  if (!org) throw new ConvexError("Este parceiro já não existe.");
-  if (!inPortfolio("organizacoes", org)) throw new ConvexError("Este contacto não é um parceiro.");
-  return org;
-}
+export { orgOf };
 
 export const portalOf = query({
   args: { id: v.string(), usersPage: v.optional(v.object(pageArgs)), payoutsPage: v.optional(v.object(pageArgs)) },
@@ -469,6 +463,9 @@ export const settingsOf = query({
     const goals = planning && values ? await goalsFor(ctx, p, a.month) : null;
     return {
       edit, values, payments: edit && values && temCapacidade(access, "pagamentos"),
+      profile: profileOf(org.segmento, page.landingTemplate).profile,
+      allowedDelete: edit && temCapacidade(access, "apagar"),
+      book: edit && values && permite(access, "reservas", "editar"),
       agency: values && profileOf(org.segmento, page.landingTemplate).profile === "agency",
       hotel, planning, slug: page.slug, name: page.name, contactEmail: page.contactEmail ?? "",
       published: page.status !== "inactive", open: partnerOpen(org),

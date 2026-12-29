@@ -174,7 +174,9 @@ test("associating existing orders observes the ship window and the circuit stage
   await hotel.as.mutation(api.portalPlan.associate, { id: circuit, index: 1, orderId: next });
 });
 
-test("linked calls respect the partner's cutoff, handle changes and leave existing trips alone", async () => {
+test("linked calls respect the partner's cutoff, handle changes and leave existing trips alone", async ({ onTestFinished }) => {
+  vi.useFakeTimers({ now: Date.parse(group.day + "T08:00:00Z") });
+  onTestFinished(() => { vi.clearAllTimers(); vi.useRealTimers(); });
   const { as } = hotel, day = group.day;
   const query = () => as.query(api.portSchedule.day, { day });
   await expect(query()).rejects.toThrow(/cruzeiros/);
@@ -196,6 +198,8 @@ test("linked calls respect the partner's cutoff, handle changes and leave existi
   await as.mutation(api.portalPlan.associate, { id, index: 0, orderId: first });
   const next = { ...previous, lisbonDeparture: day + " 16:45", allAboard: "16:15" };
   await t.mutation(internal.portSchedule.store, { attemptedAt, calls: [{...sailing, departure: next.lisbonDeparture}] });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect((await as.query(api.portalDesk.notices, {})).rows.some(row => row.groupId === id)).toBe(true);
   expect((await read())?.schedule?.changed).toBe(true);
   const second = await trip(t, hotel, day);
   await expect(as.mutation(api.portalPlan.associate, { id, index: 1, orderId: second })).rejects.toThrow(/escala/);
@@ -212,6 +216,7 @@ test("linked calls respect the partner's cutoff, handle changes and leave existi
   await as.mutation(api.portalPlan.reviseCall, { id, previous: next, next: portCall });
   expect((await read())?.schedule).toBeNull();
   await as.mutation(api.portalPlan.associate, { id, index: 1, orderId: second });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
 });
 
 test("Lisbon schedule rejects incomplete pages and invalid calendar days", async () => {
