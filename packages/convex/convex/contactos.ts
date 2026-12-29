@@ -10,7 +10,7 @@ import { local } from "./inicio";
 import { facts } from "./lib/orderFacts";
 import { mergedPage } from "./lib/orderList";
 import { welcomeSignup } from "./lib/partnerSignup";
-import { profileOf } from "./lib/partnerAccess";
+import { displaySegment, PORTAL_SEGMENTS, profileOf } from "./lib/partnerAccess";
 import { contactSortKey, rotuloDaOrigem, type ContactSort } from "./lib/contactFacts";
 
 /*
@@ -137,7 +137,7 @@ async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolea
     return {
       ...comuns,
       subtitulo: o.grupoId ? `Estabelecimento de ${grupo?.nome ?? "?"}` : (o.localidade ?? null),
-      segmento: o.segmento ?? null,
+      segmento: await displaySegment(ctx, o),
       localidade: o.localidade ?? null,
       pessoas: o.nPessoas ?? 0,
       estabelecimentos: o.nEstabelecimentos ?? 0,
@@ -152,7 +152,7 @@ async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolea
   return {
     ...comuns,
     subtitulo: [c.funcao, o?.nome].filter(Boolean).join(" · ") || "Particular",
-    segmento: o?.segmento ?? null,
+    segmento: await displaySegment(ctx, o),
     localidade: o?.localidade ?? null,
     pessoas: 0,
     estabelecimentos: 0,
@@ -218,6 +218,12 @@ export const lista = query({
     };
     const colunasVistas = await ctx.db.query("orderFacetValues").withIndex("by_view_dim", (q) => q.eq("view", `${tipo}|${rel}`).eq("dim", "col")).take(50);
     const comDados = new Set(colunasVistas.map((f) => f.value));
+    // Historical facets only include saved segments. Keep both portal choices
+    // available across pages, even if an entire portfolio has no saved values.
+    if (comDados.has("carteira") && rel !== "frotas" && rel !== "motoristas" && !(rel === "carteira" && tipo === "contactos")) {
+      comDados.add("segmento");
+      opcoes.segmentos = [...new Set([...opcoes.segmentos, ...Object.values(PORTAL_SEGMENTS)])].sort((x, y) => x.localeCompare(y, "pt"));
+    }
     const colunas = COLUNAS_CONTACTOS.filter((c) => comDados.has(c));
     const totalSemFiltros = await facts.count(ctx, { namespace: ["ct", tipo, rel, "recentes"] });
 
@@ -717,7 +723,7 @@ export const carteira = query({
         linhas.push({
           id: o._id as string,
           nome: o.nome,
-          segmento: o.segmento ?? null,
+          segmento: await displaySegment(ctx, o),
           localidade: o.localidade ?? null,
           responsavel: o.responsavel ?? null,
           estado,

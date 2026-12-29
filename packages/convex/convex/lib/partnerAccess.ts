@@ -115,13 +115,25 @@ const MESSAGES: Record<Exclude<PartnerAccessState, "ok">, string> = {
   suspended: "A parceria está suspensa. Fale com a EasyTransfer.",
 };
 
+export const PORTAL_SEGMENTS = { hotel: "Hotelaria", wedding: "Weddings" } as const;
+
 /* The CRM segment wins. Only organisations created before segment selection
    may inherit their portal from the page. A transfer page is a reception. */
 export function profileOf(segment?: string, template?: string) {
-  const events = segment === "Weddings" || (!segment && template === "wedding-whitelabel");
+  const events = segment === PORTAL_SEGMENTS.wedding || (!segment && template === "wedding-whitelabel");
   return events
     ? ({ profile: "wedding", hotel: false, events: true } as const)
     : ({ profile: "hotel", hotel: true, events: false } as const);
+}
+
+/* A missing CRM value follows the portal, including after a page changes
+   template. Keep the inferred value out of the editable organisation. */
+export async function displaySegment(ctx: Pick<Ctx, "db">, org: Doc<"organizacoes"> | null, page?: Doc<"partnerships"> | null) {
+  if (org?.segmento?.trim()) return org.segmento;
+  if (!org?.carteira || org.motorista) return null;
+  const id = org.carteira.partnershipId;
+  const linked = page === undefined && id ? await ctx.db.get(id) : page;
+  return PORTAL_SEGMENTS[profileOf(org.segmento, linked?.landingTemplate).profile];
 }
 
 export type Partner = {

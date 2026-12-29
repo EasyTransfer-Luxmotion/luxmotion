@@ -224,12 +224,59 @@ describe("Parcerias", () => {
        with their own totals and in the search too. */
     const empresas = await partners("organizacoes", "empresas");
     expect([empresas.linhas.map((l) => l.nome), empresas.totalSemFiltros]).toEqual([["Hotel Avenida"], 1]);
+    expect(empresas.linhas[0]?.segmento).toBe("Hotelaria");
     const frotas = await partners("organizacoes", "frotas");
     expect([frotas.linhas.map((l) => l.nome), frotas.totalSemFiltros]).toEqual([[fleet.nome], 1]);
+    expect(frotas.linhas[0]?.segmento).toBe(fleet.segmento ?? null);
     const search = (relacao: "empresas" | "frotas", pesquisa: string) =>
       t.withIdentity(admin).query(api.contactos.lista, { tipo: "organizacoes", relacao, pesquisa, pagina: 0, porPagina: 50 });
     expect((await search("empresas", "avenida")).linhas.map((l) => l.nome)).toEqual(["Hotel Avenida"]);
     expect((await search("frotas", "avenida")).linhas).toEqual([]);
+  });
+
+  test("a missing segment follows the portal in the list, filters and contacts, without changing the saved record", async () => {
+    const as = t.withIdentity(admin);
+    const page = await w(db => db.insert("partnerships", { name: "Sol", slug: "sol", theme: {}, landingTemplate: "whitelabel" }));
+    const company = (nome: string, linked: boolean, segmento?: string) => w(db => db.insert("organizacoes", {
+      nome, nomeNormalizado: nome.toLowerCase(), etiquetas: [], segmento, criadoEm: 0, atualizadoEm: 0,
+      carteira: { estado: "ativacao", partnershipId: linked ? page : undefined }, estadoCarteira: "ativacao",
+    }));
+    const sol = await company("Sol", true);
+    const reception = await company("Receção", false);
+    await w(db => db.insert("contactos", { nome: "Ana", organizacaoId: sol, etiquetas: [], criadoEm: 0, atualizadoEm: 0 }));
+    const list = (segmento: string, pagina = 0, pesquisa?: string) => as.query(api.contactos.lista, {
+      tipo: "organizacoes", relacao: "empresas", ordem: "nome", porPagina: 1, pagina, segmento, pesquisa,
+    });
+    const saved = () => t.run(ctx => ctx.db.get(sol));
+    const initial = await saved();
+    const first = await list("Hotelaria");
+    expect(first).toMatchObject({ total: 2, paginas: 2, linhas: [{ id: reception, segmento: "Hotelaria" }] });
+    expect(first.colunas).toContain("segmento");
+    expect(first.opcoes.segmentos).toContain("Hotelaria");
+    expect((await list("Hotelaria", 1)).linhas[0]?.id).toBe(sol);
+    expect((await list("Hotelaria", 0, "sol")).total).toBe(1);
+    expect(await as.query(api.contactos.ficha, { tipo: "organizacoes", id: sol })).toMatchObject({ perfilPortal: "hotel" });
+    expect(await as.query(api.portalAgreements.forAdmin, { id: sol })).toMatchObject({ segment: "Hotelaria" });
+    expect(await saved()).toEqual(initial);
+
+    await w(db => db.patch(page, { landingTemplate: "wedding-whitelabel" }));
+    expect((await list("Hotelaria")).total).toBe(1);
+    const wedding = await list("Weddings");
+    expect(wedding.opcoes.segmentos).toContain("Weddings");
+    expect(wedding.linhas).toMatchObject([{ id: sol, segmento: "Weddings" }]);
+    expect((await as.query(api.contactos.carteira, {})).find(o => o.id === sol)?.segmento).toBe("Weddings");
+    const people = await as.query(api.contactos.lista, { tipo: "contactos", relacao: "parceiros", segmento: "Weddings", pagina: 0, porPagina: 10 });
+    expect(people.linhas).toMatchObject([{ nome: "Ana", segmento: "Weddings" }]);
+    expect(await saved()).toEqual(initial);
+
+    await as.mutation(api.contactos.guardarOrganizacao, { id: sol, nome: "Sol", etiquetas: [], telefone: "212345678", segmento: "" });
+    expect((await saved())?.segmento).toBeUndefined();
+    await as.mutation(api.contactos.guardarOrganizacao, { id: sol, nome: "Sol", etiquetas: [], segmento: "Hotelaria" });
+    expect((await list("Weddings")).total).toBe(0);
+    expect((await list("Hotelaria")).total).toBe(2);
+    await company("Agência", false, "Agências e operadores");
+    expect((await list("Agências e operadores")).total).toBe(1);
+    expect((await list("Hotelaria")).total).toBe(2);
   });
 
   test("a fleet approved without the checks joins Empresas de motoristas, with a note saying so", async () => {

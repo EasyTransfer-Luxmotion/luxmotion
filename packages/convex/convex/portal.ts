@@ -18,7 +18,7 @@ import { notificar } from "./lib/notificar";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { PARTNER_SOURCES, type PartnerSource } from "./lib/partnerTables";
 import { tripWedding, weddingDay } from "./lib/portalWeddings";
-import { agreementOf, profileOf, readPartnerAccess, requirePartner } from "./lib/partnerAccess";
+import { agreementOf, displaySegment, profileOf, readPartnerAccess, requirePartner } from "./lib/partnerAccess";
 import { createInvite, inviteLink, portfolioListOf } from "./lib/partnerInvites";
 import { directionOf, driverOf, flightOf, guestOf, missingOf, ownTrip, payUntilOf, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
 
@@ -88,7 +88,10 @@ export const me = query({
       profile: profileOf(a.org?.segmento, a.page?.landingTemplate),
       email: a.email,
       user: a.user && a.state !== "unclaimed" ? { id: a.user._id as string, name: a.user.name, role: a.user.role } : null,
-      partner: a.org ? { name: a.org.nome, segment: a.org.segmento ?? null } : null,
+      partner: a.org ? {
+        name: a.org.nome,
+        segment: a.state === "ok" || a.state === "agreement" ? await displaySegment(ctx, a.org, a.page) : a.org.segmento ?? null,
+      } : null,
       page: a.page
         ? {
             name: a.page.name,

@@ -6,7 +6,7 @@ import { internalMutation } from "./functions";
 import { exigirAdmin } from "./lib/admin";
 import { exigirAdminAccao } from "./lib/adminAccao";
 import { docusignConfigured, recipientView, sendEnvelope, signedDocument } from "./lib/docusign";
-import { agreementOf, readPartnerAccess, signingRequired } from "./lib/partnerAccess";
+import { agreementOf, displaySegment, readPartnerAccess, signingRequired } from "./lib/partnerAccess";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { isSimulatedId, simulated } from "./lib/simulated";
 import { orgOf } from "./partners";
@@ -61,7 +61,7 @@ export const forAdmin = query({
     const a = await agreementOf(ctx, org);
     const existing = !a && await ctx.db.query("partnerUsers").withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id)).first();
     return {
-      agreement: a ? summary(a) : null, segment: org.segmento ?? null,
+      agreement: a ? summary(a) : null, segment: await displaySegment(ctx, org),
       canPrepare: a ? ["waiting", "ready", "declined"].includes(a.status) : !existing,
       required: !!a || (!existing && signingRequired()),
       configured: !!signingConfig(), simulated: simulated(),

@@ -144,7 +144,13 @@ async function check(a: Record<string, unknown>) {
   const pp = args.porPagina;
   const paginas = Math.max(1, Math.ceil(old.length / pp));
   const pagina = Math.min(args.pagina, paginas - 1);
-  const want = old.slice(pagina * pp, (pagina + 1) * pp).map((l) => ({ ...l, relacoes: [...(l.relacoes as string[])].sort() }));
+  const want = old.slice(pagina * pp, (pagina + 1) * pp).map((l) => ({
+    ...l,
+    // The legacy list only knew stored segments. This fixture has reception
+    // partners only, including people who inherit their company's segment.
+    segmento: l.segmento ?? (l.carteira ? "Hotelaria" : null),
+    relacoes: [...(l.relacoes as string[])].sort(),
+  }));
   const got = await t.withIdentity(ident).query(api.contactos.lista, args as never);
   expect(got.total, JSON.stringify(a)).toBe(old.length);
   expect(

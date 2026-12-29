@@ -121,7 +121,9 @@ describe("who gets in", () => {
     const first = t.withIdentity(ident("ana@hotel-a.test"));
     expect((await first.query(api.portal.me, {})).state).toBe("unclaimed");
     await first.mutation(api.portal.claimInvite, {});
-    expect((await first.query(api.portal.me, {})).state).toBe("ok");
+    expect(await first.query(api.portal.me, {})).toMatchObject({
+      state: "ok", profile: { profile: "hotel" }, partner: { segment: "Hotelaria" },
+    });
     /* Another Clerk account with the same email (re-registered) gets nothing. */
     const second = t.withIdentity(ident("ana@hotel-a.test", { account: "other-account" }));
     expect((await second.query(api.portal.me, {})).state).toBe("noAccess");
