@@ -2,15 +2,16 @@ import { fetchQuery } from "convex/nextjs";
 import { hasLocale, NextIntlClientProvider } from "next-intl";
 import type { Metadata, Viewport } from "next";
 import { api } from "@workspace/convex/api";
-import { BookingEmbed, EmbedUnavailable } from "@/components/booking-embed/booking-embed";
+import { BookingEmbed, EmbedUnavailable, WidgetSample } from "@/components/booking-embed/booking-embed";
 import { GoogleMapsProvider } from "@/components/providers/google-maps-provider";
 import { defaultLocale, type Locale } from "@/i18n/config";
+import { widgetAppearance } from "@/lib/widget-appearance";
 import { routing } from "@/i18n/routing";
 import { decodeReferralSlug } from "@/lib/partnership-slug";
 
 export const dynamic = "force-dynamic";
 
-type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ lang?: string | string[]; theme?: string | string[] }> };
+type Props = { params: Promise<{ slug: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
 
 const langOf = (x: string | string[] | undefined): Locale => (hasLocale(routing.locales, x) ? x : defaultLocale);
 const themeOf = (x: string | string[] | undefined) => (x === "dark" || x === "auto" ? x : "light");
@@ -35,13 +36,20 @@ export default async function WidgetPage({ params, searchParams }: Props) {
   const [{ slug }, q] = await Promise.all([params, searchParams]);
   const lang = langOf(q.lang);
   const theme = themeOf(q.theme);
+  if (q.preview === "1") {
+    return (
+      <NextIntlClientProvider locale={lang} timeZone="Europe/Lisbon" messages={{ bookingEmbed: await textsOf(lang) }}>
+        <WidgetSample />
+      </NextIntlClientProvider>
+    );
+  }
   const partnership = await fetchQuery(api.partnerships.getBySlug, { slug: decodeReferralSlug(slug) }).catch(() => null);
   return (
     <NextIntlClientProvider locale={lang} timeZone="Europe/Lisbon" messages={{ bookingEmbed: await textsOf(lang) }}>
       {partnership && partnership.status !== "inactive" ? (
         <GoogleMapsProvider>
           {/* The address of today: the partner's site may still have an old one. */}
-          <BookingEmbed slug={partnership.slug} name={partnership.name} theme={theme} />
+          <BookingEmbed slug={partnership.slug} name={partnership.name} logo={partnership.logoUrl} appearance={widgetAppearance(q)} />
         </GoogleMapsProvider>
       ) : (
         <EmbedUnavailable theme={theme} />

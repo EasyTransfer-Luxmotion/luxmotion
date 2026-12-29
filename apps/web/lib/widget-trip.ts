@@ -35,9 +35,9 @@ export function lisbonFields(at: string): Date | null {
 
 /** The same address as the QR and the link of the partner's portal, so the
  *  booking is filed under the partner in the same way. */
-export function widgetCheckoutUrl(lang: string, slug: string, trip?: WidgetTrip): string {
+export function widgetCheckoutUrl(lang: string, slug: string, trip?: WidgetTrip, checkout = false): string {
   const s = encodeURIComponent(slug)
-  const page = `/${lang}/${s}${trip ? "/checkout" : ""}?utm_source=widget&utm_medium=partner&utm_campaign=${s}`
+  const page = `/${lang}/${s}${trip || checkout ? "/checkout" : ""}?utm_source=widget&utm_medium=partner&utm_campaign=${s}`
   return trip ? `${page}#trip=${encodeURIComponent(JSON.stringify(trip))}` : page
 }
 

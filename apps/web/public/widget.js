@@ -47,7 +47,12 @@
     /* Inside a frame the visitor's preference is the one of the frame
        element: fixed to light, «auto» would never be dark. */
     f.style.cssText = "display:block;width:100%;border:0;background:transparent;color-scheme:" + (theme === "auto" ? "light dark" : "light") + ";height:" + (w >= 768 ? 256 : w >= 512 ? 350 : 520) + "px";
-    f.src = origin + "/widget/" + encodeURIComponent(slug) + "?lang=" + lang + "&theme=" + theme;
+    var params = new URLSearchParams({ lang: lang, theme: theme });
+    ["layout", "brand", "color", "radius", "title", "cta", "target"].forEach(function (key) {
+      var value = el.getAttribute("data-" + key);
+      if (value) params.set(key, value);
+    });
+    f.src = origin + "/widget/" + encodeURIComponent(slug) + "?" + params.toString();
     frames.push(f);
     el.appendChild(f);
   }

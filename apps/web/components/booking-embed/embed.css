@@ -45,3 +45,20 @@
     color-scheme: dark;
   }
 }
+
+.et-embed [data-radius="square"] :is(.et-card, .et-submit, input, [role="group"] > div) {
+  border-radius: 0;
+}
+.et-embed [data-radius="round"] .et-card {
+  border-radius: 24px;
+}
+.et-embed [data-radius="round"] :is(.et-submit, input, [role="group"] > div) {
+  border-radius: 999px;
+}
+.et-embed .et-submit {
+  text-align: center;
+  transition: filter .15s;
+}
+.et-embed .et-submit:hover {
+  filter: brightness(.94);
+}
