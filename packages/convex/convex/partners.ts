@@ -261,24 +261,27 @@ export async function orgOf(ctx: QueryCtx, id: string): Promise<Doc<"organizacoe
 }
 
 export const portalOf = query({
-  args: { id: v.string() },
-  handler: async (ctx, { id }) => {
+  args: { id: v.string(), usersPage: v.optional(v.object(pageArgs)), payoutsPage: v.optional(v.object(pageArgs)) },
+  handler: async (ctx, { id, usersPage, payoutsPage }) => {
     await exigirAdmin(ctx, "parcerias", "ver");
     const org = await orgOf(ctx, id);
     const access = await lerAcesso(ctx);
     const seesValues = temCapacidade(access, "valores");
     const page = org.carteira?.partnershipId ? await ctx.db.get(org.carteira.partnershipId) : null;
     const gate = await agreementOf(ctx, org);
-    const users = await ctx.db.query("partnerUsers").withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id)).take(100);
+    const users = await ctx.db.query("partnerUsers").withIndex("by_organizacao", (q) => q.eq("organizacaoId", org._id)).collect();
     const w = await walletOf(ctx, org, page);
     const now = Date.now();
+    const { rows: people, ...teamPage } = pageOf(users.sort((a, b) => a.invitedAt - b.invitedAt || a._creationTime - b._creationTime),
+      usersPage ?? { page: 0, pageSize: 100 });
+    const { rows: requests, ...paymentsPage } = pageOf(w.payouts, payoutsPage ?? { page: 0, pageSize: 50 });
     return {
       awaitingSignature: !!gate && gate.status !== "signed",
       hasPage: Boolean(page),
       configured: Boolean(process.env.PARTNERS_BASE_URL),
-      users: users
-        .sort((a, b) => a.invitedAt - b.invitedAt)
-        .map((u) => ({
+      hasOwner: users.some(u => u.role === "owner" && u.status !== "blocked"),
+      teamPage, paymentsPage,
+      users: people.map((u) => ({
           id: u._id as string,
           name: u.name,
           email: u.email,
@@ -294,7 +297,7 @@ export const portalOf = query({
         ? { earning: w.earning, available: w.available, requested: w.requested, paid: w.paid, before: w.before }
         : null,
       commissionFrom: org.carteira?.commissionFrom ?? null,
-      payouts: w.payouts.slice(0, 50).map((x) => ({
+      payouts: requests.map((x) => ({
         id: x._id as string,
         amount: seesValues ? x.amount : null,
         status: x.status,
@@ -303,7 +306,7 @@ export const portalOf = query({
         hasInvoice: Boolean(x.invoiceFile),
         holder: seesValues ? x.holder : null,
         iban: seesValues ? x.iban : null,
-        nif: x.nif ?? null,
+        nif: seesValues ? x.nif ?? null : null,
         requestedAt: x.requestedAt,
         requestedBy: x.requestedBy,
         paidAt: x.paidAt ?? null,

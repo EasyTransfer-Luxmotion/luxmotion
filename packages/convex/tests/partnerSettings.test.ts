@@ -90,3 +90,12 @@ test("read-only access excludes DNS proof, forwarding address and financial data
   await expect(viewer.mutation(api.partners.setPayoutSettings, { ...target(), ...account, version: 0 })).rejects.toThrow();
   await expect(hotel.as.query(api.partners.settingsOf, { ...target(), month })).rejects.toThrow();
 });
+
+test("staff can reach the last colleague without loading all the other accounts", async () => {
+  for (const name of ["one", "two", "three"]) await colleague(t, hotel.orgId, name + "@hotel.pt");
+  const more = await admin().query(api.partners.portalOf, { id: hotel.orgId, usersPage: { page: 10, pageSize: 3 } });
+  expect(more.teamPage).toEqual({ page: 1, pageSize: 3, total: 4, pageCount: 2 });
+  expect(more.users).toHaveLength(1);
+  expect(more.hasOwner).toBe(true);
+  expect(more.users[0]?.email).toBe("three@hotel.pt");
+});
