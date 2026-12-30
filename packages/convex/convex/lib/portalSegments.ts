@@ -7,7 +7,8 @@ function programme(
   return { title, create, singular, reference, example, people, metric, detail, place, person, checks };
 }
 
-const programmes = {
+// Retain the original meanings of saved quantities and checklists.
+const previous = {
   "01": programme("Estadias", "Nova estadia", "Estadia", "Reserva ou quarto", "Ala sul · 214",
     "Hóspedes", "Quartos", "Preferências de chegada", "Hotel", "Hóspede",
     "Confirmar a hora de chegada", "Preparar os quartos", "Combinar a saída e o regresso"),
@@ -76,7 +77,84 @@ const programmes = {
     "Validar os requisitos", "Confirmar a capacidade", "Rever a hora de recolha"),
 };
 
-export type SegmentKey = keyof typeof programmes;
+export type SegmentKey = keyof typeof previous;
+export const legacySegmentOf = (key: SegmentKey) => previous[key];
+export type PlanMode = "cargo" | "arrival" | "waves";
+
+function transport(mode: PlanMode, title: string, reference: string, example: string, people: string,
+  metric: string, detail: string, ...checks: [string, string, string]) {
+  return { mode, title, reference, example, people, metric, detail, checks,
+    singular: "Plano de transporte", create: "Planear transporte", place: "Destino" };
+}
+
+const programmes = {
+  "01": transport("cargo", "Transfers do hotel", "Quarto ou reserva", "Hotel · 214",
+    "Hóspedes", "Malas", "Acesso à receção",
+    "Confirmar a porta de recolha", "Verificar o espaço para malas", "Combinar o transfer de saída"),
+  "02": transport("cargo", "Transfers do alojamento", "Unidade de recolha", "Apartamento 3B",
+    "Hóspedes", "Malas", "Acesso da viatura",
+    "Definir um ponto acessível", "Conferir bagagem e lotação", "Confirmar a recolha de saída"),
+  "03": transport("cargo", "Transporte de surf", "Turma ou grupo", "Iniciação · manhã",
+    "Surfistas", "Pranchas", "Medidas e suportes das pranchas",
+    "Confirmar o acesso à praia", "Validar suportes e dimensões", "Combinar o regresso da turma"),
+  "04": transport("waves", "Transporte de convidados", "Casamento ou grupo", "Cerimónia · julho",
+    "Convidados", "Intervalo (min)", "Pontos de encontro por grupo",
+    "Confirmar os grupos de recolha", "Distribuir os lugares por saída", "Confirmar os regressos da festa"),
+  "05": transport("waves", "Vaivéns do espaço", "Espaço ou acesso", "Portão norte",
+    "Convidados", "Intervalo (min)", "Acesso e manobra de autocarros",
+    "Validar a entrada de autocarros", "Reservar a zona de desembarque", "Definir a última saída"),
+  "06": transport("arrival", "Viagens de trabalho", "Referência da viagem", "Equipa · PT-08",
+    "Colaboradores", "Viagem (min)", "Porta de chegada e esperas",
+    "Confirmar o destino da equipa", "Validar a hora de chegada", "Coordenar a viagem de regresso"),
+  "07": transport("waves", "Vaivéns de eventos", "Evento ou linha", "Congresso · linha 2",
+    "Participantes", "Intervalo (min)", "Paragem e acesso ao recinto",
+    "Confirmar paragens e acessos", "Validar frequência e lotação", "Confirmar o último embarque"),
+  "08": transport("cargo", "Transfers da agência", "Referência da agência", "AG-1042",
+    "Viajantes", "Malas", "Identificação no ponto de encontro",
+    "Associar a referência de transporte", "Confirmar a bagagem do grupo", "Conferir o horário de recolha"),
+  "09": transport("arrival", "Partidas de circuitos", "Circuito ou etapa", "Douro · etapa 2",
+    "Passageiros", "Viagem (min)", "Paragens e tempos de espera",
+    "Confirmar a ordem das paragens", "Validar o tempo até à próxima etapa", "Confirmar o ponto de reencontro"),
+  "10": transport("arrival", "Recolhas privadas", "Referência da recolha", "Privado · 034",
+    "Passageiros", "Viagem (min)", "Acolhimento e tipo de viatura",
+    "Acordar o ponto de receção", "Validar a viatura pretendida", "Confirmar a janela de chegada"),
+  "11": transport("waves", "Saídas de frota", "Serviço ou turno", "Recolhas · manhã",
+    "Passageiros", "Intervalo (min)", "Categoria e lotação da frota",
+    "Verificar as viaturas disponíveis", "Conferir lotação e bagagem", "Validar a janela de serviço"),
+  "12": transport("arrival", "Transfers de atividades", "Atividade ou grupo", "Enoturismo · tarde",
+    "Visitantes", "Viagem (min)", "Acesso ao ponto de desembarque",
+    "Validar o acesso da viatura", "Confirmar a chegada do grupo", "Combinar a recolha no final"),
+  "13": transport("arrival", "Transfers por canal", "Referência externa", "Canal · 2701",
+    "Passageiros", "Viagem (min)", "Instruções de recolha do canal",
+    "Conferir a referência do transfer", "Validar o horário local da viagem", "Conferir o local de desembarque"),
+  "14": transport("cargo", "Transfers referenciados", "Referência do transfer", "Grupo · 107",
+    "Passageiros", "Malas", "Instruções de encontro",
+    "Conferir o percurso indicado", "Validar passageiros e bagagem", "Confirmar a recolha com o grupo"),
+  "15": transport("arrival", "Transfers de aeroporto", "Voo ou tripulação", "TP 1234",
+    "Passageiros", "Viagem (min)", "Terminal e porta de recolha",
+    "Validar terminal e acesso", "Conferir a margem até ao voo", "Confirmar a bagagem da tripulação"),
+  "16": transport("arrival", "Transfers portuários", "Navio ou embarcação", "Aurora · escala 12",
+    "Passageiros", "Viagem (min)", "Cais e acesso ao terminal",
+    "Confirmar o cais de atracação", "Validar a hora limite de embarque", "Confirmar o regresso ao porto"),
+  "17": transport("cargo", "Transporte de equipas", "Equipa ou grupo", "Torneio · grupo A",
+    "Atletas", "Volumes de porão", "Material da equipa e dimensões",
+    "Confirmar o ponto de concentração", "Validar o espaço para material", "Coordenar o regresso da equipa"),
+  "18": transport("waves", "Transporte escolar", "Turma ou grupo", "Turma B · manhã",
+    "Passageiros", "Intervalo (min)", "Ponto de embarque e retenção infantil",
+    "Incluir os acompanhantes na lotação", "Confirmar sistemas de retenção", "Validar as paragens de regresso"),
+  "19": transport("arrival", "Percursos de visitas", "Percurso ou visita", "Visita · PT-54",
+    "Visitantes", "Viagem (min)", "Paragens entre imóveis",
+    "Confirmar a primeira recolha", "Ordenar as paragens da viatura", "Verificar os tempos de deslocação"),
+  "20": transport("arrival", "Transporte de passageiros", "Referência logística", "Transporte · 240",
+    "Passageiros", "Viagem (min)", "Acesso da viatura, sem dados clínicos",
+    "Confirmar a janela de chegada", "Verificar o acesso à entrada", "Combinar o transporte de regresso"),
+  "21": transport("cargo", "Transporte de produção", "Produção ou equipa", "Digressão · dia 4",
+    "Passageiros", "Volumes de porão", "Equipamento técnico e acesso à carga",
+    "Confirmar o acesso à zona de carga", "Reservar espaço para material", "Coordenar a saída após o espetáculo"),
+  "22": transport("arrival", "Transportes", "Referência do serviço", "Viagem · 120",
+    "Passageiros", "Viagem (min)", "Requisitos da viagem",
+    "Validar o percurso", "Confirmar a capacidade", "Rever a hora de recolha"),
+} satisfies Record<SegmentKey, ReturnType<typeof transport>>;
 export type Experience = { key: SegmentKey; label: string };
-export const segmentOf = (key: SegmentKey) => programmes[key];
+export const segmentOf = (key: SegmentKey) => ({ ...programmes[key], person: previous[key].person });
 export const isSegmentKey = (key: string): key is SegmentKey => Object.prototype.hasOwnProperty.call(programmes, key);

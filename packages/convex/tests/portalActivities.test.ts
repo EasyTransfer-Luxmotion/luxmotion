@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api";
+import { facts } from "../convex/lib/orderFacts";
+import { segmentOf, isSegmentKey } from "../convex/lib/portalSegments";
+import { departure, schedule } from "../convex/lib/transportPlan";
 import { makeTest } from "./convex";
 import { ADMIN, colleague, ident, partner } from "./partners.fixtures";
 
@@ -8,6 +11,7 @@ let school: Awaited<ReturnType<typeof surfSchool>>;
 const activities = api.portalActivities;
 const request = {
   key: "03" as const, requestId: "session-01", reference: "Iniciação", day: "2032-03-27", time: "16:30",
+  placeId: "place-destination", plan: { originId: "place-origin", seats: 4, factor: 6, largeBoards: 0 },
   people: 6, metric: 0, checks: [true, false, false], done: false,
 };
 const page = { key: request.key, filter: "all", page: 0, pageSize: 10 } as const;
@@ -23,7 +27,8 @@ async function surfSchool(name: string) {
 }
 
 beforeEach(async () => {
-  vi.stubGlobal("fetch", google.mockReset());
+  vi.stubGlobal("fetch", google.mockReset().mockImplementation(async url =>
+    String(url).includes("place-origin") ? location(["hotel"], "Rua da Praia") : location()));
   vi.stubEnv("GOOGLE_MAPS_API_KEY", "fixture");
   vi.stubEnv("INTEGRATIONS_SIMULATED", "true");
   vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
@@ -54,25 +59,27 @@ function location(types = ["airport"], address = "Faro, Portugal") {
 }
 
 test("only Google supplies the address, coordinates and kind, with no lookup on a retry or unchanged place", async () => {
-  google.mockResolvedValueOnce(location()).mockResolvedValueOnce(location(["hotel"], "Rua do Mar"));
+  google.mockResolvedValueOnce(location(["hotel"], "Origem")).mockResolvedValueOnce(location()).mockResolvedValueOnce(location(["hotel"], "Rua do Mar"));
   const create = { ...request, ...selected };
   const id = await school.as.action(activities.save, create);
   const detail = () => school.as.query(activities.detail, { id, key: request.key });
   const airport = { placeId: selected.placeId, kind: "airport", address: "Faro, Portugal", lat: 37, lng: -8 };
-  expect(google.mock.calls[0]?.[0]).toContain("places/place-airport?languageCode=pt&sessionToken=places-session");
+  expect(google.mock.calls[1]?.[0]).toContain("places/place-airport?languageCode=pt&sessionToken=places-session");
   expect((await detail())?.place).toEqual(airport);
   expect(await school.as.action(activities.save, { ...create, session: "retry" })).toBe(id);
   const edit = { ...create, id, requestId: "unchanged", people: 10, version: 1 };
   await school.as.action(activities.save, edit);
   expect((await detail())?.place).toEqual(airport);
-  expect(google).toHaveBeenCalledTimes(1);
+  expect(google).toHaveBeenCalledTimes(2);
   await school.as.action(activities.save, { ...edit, requestId: "move", version: 2, placeId: "place-hotel" });
   expect((await school.as.query(activities.list, page)).rows[0]?.place).toEqual({
     ...airport, placeId: "place-hotel", address: "Rua do Mar", kind: "hotel",
   });
-  await school.as.action(activities.save, { ...request, id, requestId: "clear", version: 3 });
-  expect((await detail())?.place).toBeUndefined();
-  expect(google).toHaveBeenCalledTimes(2);
+  await expect(school.as.action(activities.save, { ...request, placeId: undefined, id, requestId: "clear", version: 3 })).rejects.toThrow(/Google Maps/);
+  await school.as.action(activities.save, { ...request, id, version: 3, requestId: "swap", placeId: request.plan.originId,
+    plan: { ...request.plan, originId: "place-hotel" } });
+  expect(await detail()).toMatchObject({ place: { address: "Origem" }, plan: { origin: { address: "Rua do Mar" } } });
+  expect(google).toHaveBeenCalledTimes(3);
 });
 
 test("denies anonymous, unverified, blocked, unclassified and page-less access before Google", async () => {
@@ -87,6 +94,7 @@ test("denies anonymous, unverified, blocked, unclassified and page-less access b
     await ctx.db.patch(user!._id, { status: "blocked" });
   });
   const id = await school.as.action(activities.save, request);
+  google.mockClear();
   for (const as of [anonymous, unverified, unclassified.as, noPage.as, blocked]) {
     await expect(as.query(activities.list, page)).rejects.toThrow();
     await expect(as.query(activities.detail, { id, key: request.key })).rejects.toThrow();
@@ -103,11 +111,17 @@ test("supports all 22 active primary segments and keeps their data separate afte
     await t.run(ctx => ctx.db.patch(profile, { primary: key }));
     const previous = [...ids].pop();
     if (previous) expect(await as.query(activities.detail, { key, id: previous })).toBeNull();
-    const id = await as.action(activities.save, { ...request, key });
+    if (!isSegmentKey(key)) throw Error(key);
+    const mode = segmentOf(key).mode;
+    const plan = { originId: request.plan.originId, seats: 4, factor: mode === "waves" ? undefined : 5,
+      largeBoards: key === "03" ? 1 : undefined };
+    const id = await as.action(activities.save, { ...request, key, plan, metric: 5 });
     ids.add(id);
     expect(await as.query(activities.list, { ...page, key })).toMatchObject({ rows: [{ _id: id }], total: 1 });
   }
   expect(ids.size).toBe(22);
+  expect(google).toHaveBeenCalledTimes(44);
+  google.mockClear();
   await t.run(ctx => ctx.db.patch(profile, { primary: "22", secondary: ["03"] }));
   await expect(as.query(activities.list, page)).rejects.toThrow(/área/);
   await expect(as.query(activities.detail, { key: "03", id: [...ids][2]! })).rejects.toThrow(/área/);
@@ -127,7 +141,7 @@ test("a new partnership cannot inherit the prior page's records or retry receipt
   expect(await school.as.query(activities.list, page)).toMatchObject({ total: 0, rows: [] });
   await expect(school.as.action(activities.save, { ...request, ...selected, id, version: 1 })).rejects.toThrow(/disponível/);
   expect(await school.as.action(activities.save, request)).not.toBe(id);
-  expect(google).not.toHaveBeenCalled();
+  expect(google).toHaveBeenCalledTimes(4);
 });
 
 test.each(["page", "suspension", "segment"])("rechecks %s in the transaction after Google", async change => {
@@ -143,7 +157,7 @@ test.each(["page", "suspension", "segment"])("rechecks %s in the transaction aft
     return location();
   });
   await expect(school.as.action(activities.save, { ...request, ...selected })).rejects.toThrow(/disponível|suspensa/);
-  expect(google).toHaveBeenCalledOnce();
+  expect(google).toHaveBeenCalledTimes(2);
   expect(await t.run(ctx => ctx.db.query("portalActivities").first())).toBeNull();
   expect(await t.run(ctx => ctx.db.query("portalActivityRequests").first())).toBeNull();
 });
@@ -152,6 +166,7 @@ test("stale versions cannot overwrite a colleague's edit, even during Google loo
   const { as } = school;
   const colleagueAs = await colleague(t, school.orgId, "team@surf.test");
   const id = await as.action(activities.save, request);
+  google.mockClear();
   const edit = { ...request, id, version: 1, people: 10, requestId: "edit-01" };
   google.mockImplementationOnce(async () => {
     await colleagueAs.action(activities.save, edit);
@@ -163,7 +178,7 @@ test("stale versions cannot overwrite a colleague's edit, even during Google loo
   expect(google).toHaveBeenCalledOnce();
   const current = await as.query(activities.detail, { key: request.key, id });
   expect(current).toMatchObject({ version: 2, people: 10 });
-  expect(current?.place).toBeUndefined();
+  expect(current?.place?.placeId).toBe(request.placeId);
 });
 
 test("retries are scoped to one author and one payload and survive later edits", async () => {
@@ -178,7 +193,7 @@ test("retries are scoped to one author and one payload and survive later edits",
   expect(await as.action(activities.save, edit)).toBe(id);
   await expect(as.action(activities.save, { ...edit, people: 2 })).rejects.toThrow(/outros dados/);
   await expect(as.action(activities.save, { ...request, ...selected })).rejects.toThrow(/outros dados/);
-  expect(google).not.toHaveBeenCalled();
+  expect(google).toHaveBeenCalledTimes(4);
   expect(await as.query(activities.list, page)).toMatchObject({ total: 2, counts: { all: 2, open: 1, ready: 0, done: 1 } });
   expect(await as.query(activities.detail, { id, key: request.key })).toMatchObject({ version: 3, status: "done" });
 });
@@ -224,16 +239,16 @@ test("completion, reopening, rescheduling and clearing optional fields update th
   const another = await as.action(activities.save, { ...request, requestId: "earlier", time: "09:00" });
   expect((await as.query(activities.list, page)).rows.map(a => a._id)).toEqual([another, id]);
   const detail = () => as.query(activities.detail, { id, key: request.key });
-  expect(await detail()).toEqual({
+  expect(await detail()).toMatchObject({
     _id: id, version: 1, reference: "Iniciação", day: request.day, time: request.time, people: request.people,
     metric: 0, detail: "Longboard", checks: request.checks, status: "open",
   });
-  const edit = { ...request, id, version: 1, requestId: "prepare", metric: undefined, time: "08:00", checks: [true, true, true] };
+  const edit = { ...request, id, version: 1, requestId: "prepare", metric: 3, time: "08:00", checks: [true, true, true] };
   await as.action(activities.save, edit);
   const prepared = await detail();
   expect(prepared).toMatchObject({ version: 2, status: "ready" });
   expect(prepared?.detail).toBeUndefined();
-  expect(prepared?.metric).toBeUndefined();
+  expect(prepared?.metric).toBe(3);
   expect((await as.query(activities.list, page)).rows.map(a => a._id)).toEqual([id, another]);
   await as.action(activities.save, { ...edit, version: 2, requestId: "finish", done: true });
   expect(await as.query(activities.list, { ...page, filter: "done" })).toMatchObject({
@@ -243,7 +258,7 @@ test("completion, reopening, rescheduling and clearing optional fields update th
   expect(await detail()).toMatchObject({ version: 4, status: "ready" });
   await as.action(activities.save, { ...request, id, version: 4, requestId: "reschedule", day: "2032-03-29" });
   expect(await as.query(activities.list, { ...page, filter: "done" })).toEqual({
-    rows: [], total: 0, page: 0, pageCount: 1, pageSize: 10, counts: { all: 2, open: 2, ready: 0, done: 0 },
+    rows: [], total: 0, page: 0, pageCount: 1, pageSize: 10, totals: { plans: 0, passengers: 0, rides: 0 }, counts: { all: 2, open: 2, ready: 0, done: 0 },
   });
   expect((await as.query(activities.list, { ...page, filter: "open" })).rows.map(a => a._id)).toEqual([another, id]);
 });
@@ -304,10 +319,86 @@ test("the same submission arriving during Google lookup commits once", async () 
   google.mockImplementationOnce(async () => {
     retried = await as.action(activities.save, create);
     return location(["airport"], "Primeira resposta");
-  }).mockResolvedValueOnce(location(["hotel"], "Segunda resposta"));
+  }).mockResolvedValueOnce(location(["hotel"], "Origem")).mockResolvedValueOnce(location(["hotel"], "Segunda resposta"));
   const id = await as.action(activities.save, create);
   expect(id).toBe(retried);
   expect(await as.query(activities.list, page)).toMatchObject({
     total: 1, rows: [{ _id: id, version: 1, place: { kind: "hotel", address: "Segunda resposta" } }],
   });
+});
+
+test("new plans need two verified places and a capacity, while historical records keep their units", async () => {
+  const { as, orgId, pageId } = school;
+  const legacy = { ...request, plan: undefined, placeId: undefined, checks: [true, true, true], done: true };
+  for (const invalid of [legacy, { ...request, plan: undefined }, { ...request, placeId: request.plan.originId },
+    { ...request, plan: { ...request.plan, seats: 0 } }, { ...request, plan: { ...request.plan, largeBoards: 1 } }])
+    await expect(as.action(activities.save, invalid)).rejects.toThrow();
+  expect(google).not.toHaveBeenCalled();
+  const id = await t.run(async ctx => {
+    const id = await ctx.db.insert("portalActivities", {
+      organizacaoId: orgId, partnershipId: pageId!, key: request.key, day: request.day, time: request.time,
+      version: 1, reference: "Grupo histórico", people: 30, metric: 20, status: "done", checks: legacy.checks,
+    });
+    for (const filter of ["all", "done"])
+      await facts.insert(ctx, { namespace: ["portalActivities", orgId, pageId!, request.key, filter], id, key: request.day + " " + request.time });
+    return id;
+  });
+  await expect(as.action(activities.save, { ...request, id, version: 1 })).rejects.toThrow(/formato/);
+  await as.action(activities.save, { ...legacy, id, version: 1, done: false, people: 30, metric: 20 });
+  await as.action(activities.save, { ...request, requestId: "new" });
+  expect(await as.query(activities.list, page)).toMatchObject({ total: 2, totals: { plans: 1, passengers: 6, rides: 2 } });
+  expect(await as.query(activities.list, { ...page, filter: "ready" })).toMatchObject({
+    total: 1, rows: [{ _id: id, people: 30, metric: 20 }], totals: { plans: 0, passengers: 0, rides: 0 },
+  });
+});
+
+test("plan aggregates follow changed quantities, statuses, first pickups and equal-time pages", async () => {
+  const { as } = school;
+  const id = await as.action(activities.save, request);
+  const scope = { ...page, day: request.day, pageSize: 1 };
+  await as.action(activities.save, { ...request, id, version: 1, requestId: "more", people: 9 });
+  expect(await as.query(activities.list, scope)).toMatchObject({ totals: { passengers: 9, rides: 3 } });
+  await as.action(activities.save, { ...request, id, version: 2, requestId: "seats", people: 9, plan: { ...request.plan, seats: 5 } });
+  expect(await as.query(activities.list, scope)).toMatchObject({ totals: { passengers: 9, rides: 2 } });
+  await as.action(activities.save, { ...request, requestId: "second" });
+  await as.action(activities.save, { ...request, requestId: "before", day: "2032-03-26" });
+  const a = await as.query(activities.list, scope);
+  const b = await as.query(activities.list, { ...scope, page: 1 });
+  expect(a).toMatchObject({ total: 2, totals: { plans: 2, passengers: 15, rides: 4 } });
+  expect(b.totals).toEqual(a.totals);
+  expect(a.rows[0]?._id).not.toEqual(b.rows[0]?._id);
+  await as.action(activities.save, { ...request, id, version: 3, requestId: "moved", day: "2032-03-29", checks: [true, true, true] });
+  expect(await as.query(activities.list, scope)).toMatchObject({ totals: { plans: 1, passengers: 6, rides: 2 } });
+  expect(await as.query(activities.list, { ...scope, day: "2032-03-29", filter: "ready" })).toMatchObject({
+    rows: [{ _id: id }], totals: { plans: 1, passengers: 6, rides: 2 },
+  });
+});
+
+test("distributes seats, surfboard sizes and hold baggage without dropping any item or overloading a quote", () => {
+  const surf = schedule("03", { ...request, people: 12, metric: 21, plan: { seats: 12, factor: 21, largeBoards: 8 } });
+  if (typeof surf === "string") throw Error(surf);
+  expect(surf.rides).toBe(2);
+  expect(departure(surf, 0)).toMatchObject({ people: 6, cargo: 11, largeBoards: 4 });
+  expect(departure(surf, 1)).toMatchObject({ people: 6, cargo: 10, largeBoards: 4 });
+  expect(departure(surf, 2)).toBeNull();
+  expect(departure(surf, -1)).toBeNull();
+  expect(schedule("03", { ...request, people: 1, metric: 2, plan: { seats: 1, factor: 1, largeBoards: 0 } })).toMatch(/mais viaturas/);
+  for (const key of ["01", "02", "08", "14", "17", "21"] as const)
+    expect(schedule(key, { ...request, people: 4, metric: 61, plan: { seats: 4, factor: 80 } })).toMatchObject({ rides: 2 });
+});
+
+test("arrival deadlines, midnight, Lisbon summer time and ambiguous winter departures", () => {
+  const arrival = { ...request, day: "2027-01-01", time: "00:20", metric: 40, plan: { seats: 6, factor: 20 } };
+  const expected = { first: "2026-12-31 23:20", deadline: "2027-01-01 00:20" };
+  expect(schedule("15", arrival, true)).toMatchObject(expected);
+  expect(schedule("15", { ...arrival, day: "2026-12-31", time: "23:20" })).toMatchObject(expected);
+  const waves = { ...arrival, time: "23:40", people: 9, plan: { seats: 4 }, metric: 25 };
+  const result = schedule("07", waves);
+  if (typeof result === "string") throw Error(result);
+  expect(departure(result, 2)).toMatchObject({ day: "2027-01-02", time: "00:30", people: 3 });
+  const clocks = { ...waves, time: "00:30", metric: 90 };
+  expect(schedule("07", { ...clocks, day: "2027-10-31" })).toMatch(/inverno/);
+  expect(schedule("07", { ...clocks, day: "2027-10-31", time: "01:30" })).toMatch(/ambígua/);
+  expect(schedule("07", { ...clocks, day: "2027-03-28", time: "01:30" })).toMatch(/inválida/);
+  expect(schedule("07", { ...clocks, day: "2027-03-28" })).toMatchObject({ last: "2027-03-28 04:30" });
 });

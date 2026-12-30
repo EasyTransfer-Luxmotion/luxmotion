@@ -139,11 +139,26 @@ function checkTrip(t: Trip, minHours: number) {
   if (t.picks.length > 6) throw new ConvexError("No máximo seis experiências por reserva.");
 }
 
+const planSource = v.object({ id: v.id("portalActivities"), version: v.number(), index: v.number() });
+
+// The plan supplies an editable starting point. Check its version again in
+// the order transaction, even if it changed while the route was being priced.
+async function checkDeparture(ctx: QueryCtx, partner: BookingSource, source: Infer<typeof planSource>) {
+  const record = await ctx.db.get(source.id);
+  if (!record?.plan || partner.user?.status !== "active" || record.organizacaoId !== partner.org._id ||
+      record.partnershipId !== partner.page?._id || record.key !== partner.experience?.key ||
+      record.version !== source.version || record.status === "done" || !Number.isSafeInteger(source.index) ||
+      source.index < 0 || source.index >= record.plan.rides) {
+    throw new ConvexError("Esta saída já não está disponível. Volte ao plano de transporte e confirme a versão atual.");
+  }
+}
+
 /* The partner, its page and the lead time, for the actions. */
 export const context = internalQuery({
-  args: {},
-  handler: async (ctx) => {
+  args: { planSource: v.optional(planSource) },
+  handler: async (ctx, args) => {
     const p = await requirePartner(ctx);
+    if (args.planSource) await checkDeparture(ctx, p, args.planSource);
     if (!p.page) throw new ConvexError("A sua página ainda não está pronta. Quando a EasyTransfer a publicar, pode reservar daqui.");
     const settings = await ctx.db
       .query("siteSettings")
@@ -538,6 +553,7 @@ async function lookupFlight(ctx: ActionCtx, raw: string | undefined, when: strin
 export const book = action({
   args: {
     ...vTrip,
+    planSource: v.optional(planSource),
     vehicleId: v.id("vehicles"),
     guest: vGuest,
     flight: v.optional(v.string()),
@@ -553,8 +569,8 @@ export const book = action({
     monthlyNet: v.optional(v.number()),
   },
   handler: async (ctx, a): Promise<{ id: string; orderNumber: string; token: string; total: number; monthly?: boolean }> => {
-    const { vehicleId, guest, flight, returnFlight, notes, reference, weddingId, seenPrice, monthlyNet, ...t } = a;
-    const { minHours, events } = await ctx.runQuery(internal.portalBooking.context, {});
+    const { vehicleId, guest, flight, returnFlight, notes, reference, weddingId, seenPrice, monthlyNet, planSource, ...t } = a;
+    const { minHours, events } = await ctx.runQuery(internal.portalBooking.context, { planSource });
     if (weddingId && !events) throw new ConvexError("Esta conta não tem acesso aos casamentos.");
     const person = events ? "convidado" : "hóspede";
     checkTrip(t, minHours);
@@ -574,6 +590,7 @@ export const book = action({
     ]);
     return await ctx.runMutation(internal.portalBooking.save, {
       trip: t,
+      planSource,
       from: placeArg(r.from),
       to: placeArg(r.to),
       stop: r.stop ? placeArg(r.stop) : undefined,
@@ -599,6 +616,7 @@ const euros = (n: number) => new Intl.NumberFormat("pt-PT", { style: "currency",
 
 /* One transaction: the orders, their price and the link, or nothing. */
 const saveArgs = v.object({
+  planSource: v.optional(planSource),
   trip: vTripObject,
   from: vPlace,
   to: vPlace,
@@ -639,6 +657,7 @@ type BookingSource = Partner | (Omit<Partner, "user"> & { user: null; adminToken
 export async function saveFor(ctx: MutationCtx, a: Infer<typeof saveArgs>, p: BookingSource) {
   const page = p.page;
   if (!page) throw new ConvexError("A sua página ainda não está pronta.");
+  if (a.planSource) await checkDeparture(ctx, p, a.planSource);
   const t = a.trip;
   /* Only a car this partner's checkout offers for this group. */
   const offered = await quotedCars(ctx, page, {

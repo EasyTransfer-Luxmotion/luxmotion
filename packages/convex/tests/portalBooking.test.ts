@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
+import type { FunctionArgs } from "convex/server";
 import { triggers } from "../convex/lib/triggers";
 import { colleague } from "./partners.fixtures";
 import { makeTest } from "./convex";
@@ -83,7 +84,7 @@ const inDays = (d: number) => {
 
 const plain = { adults: 2, children: 0, luggage: { checked: 2, hand: 0, backpack: 0 }, extras: { babySeats: 0, childSeats: 0, boosterSeats: 0, standardSurfboards: 0, largeSurfboards: 0, smallPets: 0, largePets: 0 }, options: [] as string[], picks: [] as never[] };
 
-type TripArgs = Partial<typeof plain> & { returnDate?: string; picks?: any[] };
+type TripArgs = Partial<Pick<FunctionArgs<typeof api.portalBooking.book>, keyof typeof plain | "returnDate">>;
 const tripOf = (o: TripArgs = {}) => ({ from: "place-from-0000", to: "place-to-000000", date: inDays(5), ...plain, ...o });
 
 const trip = (vehicleId: Id<"vehicles">, seenPrice: number, o: TripArgs = {}) => ({
@@ -104,6 +105,40 @@ const cars = (as: As, a: { returnDate?: string; passengers?: number; luggage?: t
 const quoted = async (as: As, a: { returnDate?: string } = {}) => Math.ceil((await cars(as, a))[0]!.car);
 
 describe("booking for a guest", () => {
+  test("checks the departure version before routing and again in the order transaction", async () => {
+    const { orgId, pageId } = await partner("Hotel A");
+    const car = await sedan();
+    const as = await signedIn(orgId, "ana@hotel-a.test");
+    const input = trip(car, await quoted(as));
+    const id = await write(async db => {
+      await db.insert("networkProfiles", { entity: orgId, primary: "06", secondary: [], subtypes: [], roles: [],
+        version: 1, updatedAt: Date.now(), updatedBy: "Teste" });
+      return db.insert("portalActivities", {
+        organizacaoId: orgId, partnershipId: pageId, key: "06", version: 1, reference: "Equipa",
+        day: input.trip.date.slice(0, 10), time: "15:00", people: 2, metric: 30,
+        plan: { seats: 2, rides: 1, factor: 10, origin: { address: input.from.location, placeId: input.from.placeId, lat: input.from.lat, lng: input.from.lng } },
+        place: { address: input.to.location, placeId: input.to.placeId, lat: input.to.lat, lng: input.to.lng },
+        status: "ready", checks: [true, true, true],
+      });
+    });
+    const planSource = { id, version: 1, index: 0 };
+    await as.query(internal.portalBooking.context, { planSource });
+    const other = await partner("Hotel B");
+    const otherAs = await signedIn(other.orgId, "outra@hotel-b.test");
+    await expect(otherAs.mutation(internal.portalBooking.save, { ...input, planSource })).rejects.toThrow(/plano/);
+    await expect(as.mutation(internal.portalBooking.save, { ...input, planSource: { ...planSource, index: 1 } })).rejects.toThrow(/plano/);
+    await write(db => db.patch(id, { version: 2, time: "06:30", status: "done" }));
+    const rejected = () => as.mutation(internal.portalBooking.save, { ...input, planSource });
+    await expect(rejected()).rejects.toThrow(/plano/);
+    await expect(as.action(api.portalBooking.book, { ...input.trip, guest: input.guest, vehicleId: car, seenPrice: input.seenPrice, planSource })).rejects.toThrow(/plano/);
+    await expect(as.mutation(internal.portalBooking.save, { ...input, planSource: { ...planSource, version: 2 } })).rejects.toThrow(/plano/);
+    await write(db => db.patch(id, { version: 3, time: "15:00", status: "ready" }));
+    await expect(rejected()).rejects.toThrow(/plano/);
+    expect(await t.run(ctx => ctx.db.query("orders").collect())).toHaveLength(0);
+    await as.mutation(internal.portalBooking.save, { ...input, planSource: { ...planSource, version: 3 } });
+    expect(await t.run(ctx => ctx.db.query("orders").collect())).toHaveLength(1);
+  });
+
   test("the partner's car list carries the partner's price and the commission", async () => {
     const { orgId } = await partner("Hotel A");
     await sedan();
@@ -198,7 +233,7 @@ describe("booking for a guest", () => {
       await db.insert("upsellStops", { title: "Cabo da Roca", price15: 15, price30: 30, currency: "EUR", tag: "none", universal: true, status: "published", order: 1, createdAt: 1, updatedAt: 1, location: { title: "Cabo da Roca", address: "Colares" } } as never),
       await db.insert("upsellExperiences", { title: "Fado", basePrice: 30, pricingModel: "perPerson", currency: "EUR", tag: "none", universal: true, status: "published", order: 1, hasDateField: true, hasSpecialRequest: false, createdAt: 1, updatedAt: 1, addons: [{ name: "Jantar", price: 20, pricingType: "per_person" }] } as never),
     ]);
-    const picks = [
+    const picks: TripArgs["picks"] = [
       { kind: "stop", id: stopId, people: 2, minutes: 30 },
       { kind: "experience", id: expId, people: 2, date: inDays(6).slice(0, 10), time: "21:00", addons: [`${expId}:0`] },
     ];
