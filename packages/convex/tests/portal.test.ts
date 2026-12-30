@@ -401,6 +401,7 @@ describe("changes show in the dashboard, marked as the portal's", () => {
     const a = await partner("Hotel A");
     const as = await signedIn(a.orgId, "ana@hotel-a.test");
     await expect(as.mutation(api.portal.saveCompany, { nif: "509999998", email: "", phone: "", site: "", address: "", city: "", country: "Portugal", language: "" })).rejects.toThrow(/NIF/);
+    await t.run(ctx => ctx.db.patch(a.orgId, { morada: "Rua A" }));
     await as.mutation(api.portal.saveCompany, { nif: "509999999", email: "geral@hotel-a.test", phone: "912345678", site: "", address: "Rua A", city: "Lisboa", country: "Portugal", language: "pt" });
     const rows = await t.run((ctx) => ctx.db.query("partnerChanges").collect());
     const ficha = rows.find((r) => r.kind === "ficha");

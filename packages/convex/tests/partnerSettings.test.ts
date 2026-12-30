@@ -10,6 +10,11 @@ const month = "2026-12";
 const admin = () => t.withIdentity(ident(ADMIN));
 const target = (p = hotel) => ({ id: p.orgId, pageId: p.pageId });
 const settings = () => admin().query(api.partners.settingsOf, { ...target(), month });
+const route = { name: "Chegada", from: "place-hotel", to: "place-airport" };
+const placeResponse = (airport = false) => Response.json({
+  displayName: { text: airport ? "Aeroporto" : "Hotel" }, formattedAddress: "Faro, Portugal",
+  types: [airport ? "airport" : "lodging"], location: { latitude: 37, longitude: airport ? -7.97 : -7.94 },
+});
 const account = { holder: "Hotel Miradouro", iban: "PT50000201231234567890154", nif: "123456789", invoiceMode: "ownInvoice" as const };
 beforeEach(async () => {
   vi.stubEnv("PARTNER_SIGNING_REQUIRED", "false");
@@ -18,7 +23,10 @@ beforeEach(async () => {
   t = makeTest();
   hotel = await partner(t, "Miradouro");
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 test("public email and hotel inbox are distinct and resist stale edits", async () => {
   const email = "Reception@hotel.pt";
@@ -40,10 +48,19 @@ test("goals and favourite routes share portal validation and hotel scope", async
   await admin().mutation(api.partners.setGoals, goals);
   expect(await hotel.as.query(api.portalSales.goals, { month })).toMatchObject({ revenue: 340.25, commission: 35, version: 1 });
   await expect(admin().mutation(api.partners.setGoals, { ...goals, commission: 40 })).rejects.toThrow();
-  const from = { placeId: "place-hotel", main: "Hotel", secondary: "Faro", kind: "hotel" as const };
-  const to = { placeId: "place-airport", main: "Aeroporto", secondary: "Faro", kind: "airport" as const };
-  const routeId = await admin().mutation(api.partners.addPartnerRoute, { ...target(), name: "Chegada", from, to });
-  expect((await hotel.as.query(api.portalPlan.routes, {}))[0]?.id).toBe(routeId);
+  vi.stubEnv("GOOGLE_MAPS_API_KEY", "fixture");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => placeResponse(url.includes(route.to))));
+  const routeId = await admin().action(api.partners.addVerifiedPartnerRoute, { ...target(), ...route });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(await hotel.as.query(api.portalPlan.routes, {})).toEqual([{
+    id: routeId, name: route.name,
+    from: { placeId: route.from, main: "Hotel", secondary: "Faro, Portugal", kind: "hotel", lat: 37, lng: -7.94 },
+    to: { placeId: route.to, main: "Aeroporto", secondary: "Faro, Portugal", kind: "airport", lat: 37, lng: -7.97 },
+  }]);
+  const retry = { name: route.name, from: { placeId: route.from, main: "Falso", secondary: "", kind: "hotel" as const },
+    to: { placeId: route.to, main: "Outro", secondary: "", kind: "airport" as const } };
+  expect(await admin().mutation(api.partners.addPartnerRoute, { ...target(), ...retry })).toBe(routeId);
+  await expect(admin().mutation(api.partners.addPartnerRoute, { ...target(other), ...retry })).rejects.toThrow(/Atualize a página/);
   await expect(admin().mutation(api.partners.removePartnerRoute, { ...target(other), routeId })).rejects.toThrow();
   await admin().mutation(api.partners.removePartnerRoute, { ...target(), routeId });
   expect((await admin().query(api.partners.routesOf, { ...target(), page: 0, pageSize: 1 })).total).toBe(0);
@@ -51,6 +68,35 @@ test("goals and favourite routes share portal validation and hotel scope", async
   expect(await settings()).toMatchObject({ goals: null, inbox: null });
   await expect(admin().mutation(api.partners.setGoals, goals)).rejects.toThrow();
   await expect(admin().mutation(api.partners.setInbox, { ...target(), previous: null })).rejects.toThrow();
+});
+
+test("dashboard checks the page and edit rights before Google and again before committing", async () => {
+  const other = await partner(t, "Outro");
+  const args = { ...target(), ...route };
+  const add = api.partners.addVerifiedPartnerRoute;
+  const email = "editor@office.test";
+  const editor = t.withIdentity(ident(email));
+  const cargoId = await t.run(async ({ db }) => {
+    const dates = { criadoEm: 1, actualizadoEm: 1 };
+    const cargoId = await db.insert("cargos", { nome: "Editor", permissoes: [{ modulo: "parcerias", nivel: "ver" }], ...dates });
+    await db.insert("colaboradores", { email, nome: "Editor", cargoId, estado: "activo", ultimaEntradaEm: 1, ...dates });
+    return cargoId;
+  });
+  vi.stubEnv("GOOGLE_MAPS_API_KEY", "fixture");
+  vi.stubGlobal("fetch", vi.fn(async () => placeResponse(true)));
+  await expect(editor.action(add, args)).rejects.toThrow();
+  await expect(admin().action(add, { ...args, pageId: other.pageId })).rejects.toThrow(/mudou/);
+  await expect(admin().action(add, { ...args, from: { placeId: args.from, lat: 1, lng: 2 } as never })).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+  const access = (nivel: "ver" | "editar") => t.run(({ db }) => db.patch(cargoId, { permissoes: [{ modulo: "parcerias", nivel }] }));
+  await access("editar");
+  vi.mocked(fetch).mockImplementationOnce(async () => {
+    await access("ver");
+    return placeResponse();
+  });
+  await expect(editor.action(add, args)).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect((await admin().query(api.partners.routesOf, { ...target(), page: 0, pageSize: 1 })).total).toBe(0);
 });
 
 test("bank details are masked and a replacement cannot overwrite newer partner changes", async () => {

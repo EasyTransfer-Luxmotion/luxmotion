@@ -1,4 +1,5 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type ObjectType } from "convex/values";
+import { addressPatch, storedPlace, type AddressChange } from "./lib/organizationAddress";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -13,7 +14,8 @@ import { welcomeSignup } from "./lib/partnerSignup";
 import { pageArgs, pageBounds } from "./lib/list";
 import { catalogOf, commercialSuggestions } from "./lib/networkCatalog";
 import { portalCategories } from "./lib/partnerProfiles";
-import { displaySegment, PORTAL_SEGMENTS, profileOf } from "./lib/partnerAccess";
+import { operationalProfile, primaryOf } from "./lib/portalExperience";
+import { displaySegment, PORTAL_SEGMENTS } from "./lib/partnerAccess";
 import { contactSortKey, rotuloDaOrigem, type ContactSort } from "./lib/contactFacts";
 
 /*
@@ -243,7 +245,7 @@ export const lista = query({
     // available across pages, even if an entire portfolio has no saved values.
     if (comDados.has("carteira") && rel !== "frotas" && rel !== "motoristas" && !(rel === "carteira" && tipo === "contactos")) {
       comDados.add("segmento");
-      opcoes.segmentos = [...new Set([...opcoes.segmentos, ...Object.values(PORTAL_SEGMENTS)])].sort((x, y) => x.localeCompare(y, "pt"));
+      opcoes.segmentos = [...new Set([...opcoes.segmentos, ...Object.values(PORTAL_SEGMENTS), "Por segmento"])].sort((x, y) => x.localeCompare(y, "pt"));
     }
     const colunas = COLUNAS_CONTACTOS.filter((c) => comDados.has(c));
     const totalSemFiltros = await facts.count(ctx, { namespace: ["ct", tipo, rel, "recentes"] });
@@ -473,8 +475,8 @@ export const ficha = query({
       return {
         tipo,
         organizacao: { ...semFaturacao(o, verFaturacao), gasto: values ? o.gasto : undefined, id: o._id as string,
-          carteira: portfolioDetails(o) },
-        perfilPortal: o.carteira && !o.motorista ? profileOf(o.segmento, pagina?.landingTemplate).profile : null,
+          addressPlace: storedPlace(o), carteira: portfolioDetails(o) },
+        perfilPortal: o.carteira && !o.motorista ? (await operationalProfile(ctx, o, pagina?.landingTemplate, await primaryOf(ctx, o))).profile : null,
         grupo: grupo ? { id: grupo._id as string, nome: grupo.nome } : null,
         estabelecimentos: estabelecimentos.map((e) => ({ id: e._id as string, nome: e.nome, localidade: e.localidade ?? null })),
         hasPeople,
@@ -530,7 +532,10 @@ export const responsaveis = query({
 
 /* ─── Guardar ─────────────────────────────────────────────────────────── */
 
-const vOrg = {
+export const organizationFields = {
+  id: v.optional(v.id("organizacoes")),
+  expectedUpdatedAt: v.optional(v.number()),
+  relacao: v.optional(vRelacao),
   nome: v.string(),
   nif: v.optional(v.string()),
   segmento: v.optional(v.string()),
@@ -541,7 +546,6 @@ const vOrg = {
   idioma: v.optional(v.string()),
   localidade: v.optional(v.string()),
   pais: v.optional(v.string()),
-  morada: v.optional(v.string()),
   grupoId: v.optional(v.string()),
   responsavel: v.optional(v.string()),
   notas: v.optional(v.string()),
@@ -577,57 +581,58 @@ async function checkIdentity(ctx: QueryCtx, data: { nome: string; nomeNormalizad
 }
 
 export const guardarOrganizacao = mutation({
-  args: { id: v.optional(v.id("organizacoes")), expectedUpdatedAt: v.optional(v.number()), ...vOrg, relacao: v.optional(vRelacao) },
-  handler: async (ctx, a) => {
-    await exigirAdmin(ctx, "contactos", "editar");
-    const nome = a.nome.trim().replace(/\s+/g, " ");
-    const erros: Record<string, string> = {};
-    if (!nome) erros.nome = "Falta o nome.";
-    const email = a.email?.trim() ? normalizarEmail(a.email) : undefined;
-    if (a.email?.trim() && !email) erros.email = "O email não parece válido.";
-    const grupoId = a.grupoId ? ctx.db.normalizeId("organizacoes", a.grupoId) : null;
-    if (a.grupoId && !grupoId) erros.grupoId = "Esse grupo já não existe.";
-    if (grupoId && a.id && grupoId === a.id) erros.grupoId = "Uma organização não pode ser grupo de si própria.";
-    if (Object.keys(erros).length) throw new ConvexError({ tipo: "validacao", erros });
-    if (grupoId) await checkAncestors(ctx, grupoId, a.id);
-    const dados = {
-      nome,
-      nomeNormalizado: normalizarNome(nome),
-      nif: limpo(a.nif),
-      segmento: limpo(a.segmento),
-      etiquetas: [...new Set(a.etiquetas.map((e) => e.trim()).filter(Boolean))],
-      email,
-      telefone: normalizarTelefone(a.telefone),
-      site: limpo(a.site),
-      idioma: limpo(a.idioma),
-      localidade: limpo(a.localidade),
-      pais: limpo(a.pais),
-      morada: limpo(a.morada),
-      grupoId: grupoId ?? undefined,
-      responsavel: limpo(a.responsavel)?.toLowerCase(),
-      notas: limpo(a.notas),
-      atualizadoEm: Date.now(),
-    };
-    if (a.id) {
-      const current = await ctx.db.get(a.id);
-      if (!current) throw new ConvexError("Esta organização já não existe.");
-      if ((a.expectedUpdatedAt !== undefined || current.grupoId || grupoId) && current.atualizadoEm !== a.expectedUpdatedAt) {
-        throw new ConvexError("A organização foi alterada entretanto. Volte a abrir a ficha antes de guardar.");
-      }
-      dados.atualizadoEm = Math.max(dados.atualizadoEm, current.atualizadoEm + 1);
-      await checkIdentity(ctx, dados, current);
-      if (current.carteira && !current.motorista && dados.segmento !== current.segmento &&
-          !Object.values(PORTAL_SEGMENTS).some(segment => segment === dados.segmento)) {
-        throw new ConvexError("Escolha uma categoria do portal entre " + Object.values(portalCategories).map(c => c.label).join(", ") + ".");
-      }
-      await ctx.db.patch(a.id, dados);
-      return a.id;
-    }
-    await checkIdentity(ctx, dados);
-    /* Criada numa sub-aba (Clientes, Parceiros, Motoristas): fica lá. */
-    return await ctx.db.insert("organizacoes", { ...dados, primeiraOrigem: a.relacao ? `manual:${a.relacao}` : "manual", criadoEm: Date.now() });
-  },
+  args: { ...organizationFields, morada: v.optional(v.string()) },
+  handler: (ctx, a) => writeOrganization(ctx, a),
 });
+
+export async function writeOrganization(ctx: MutationCtx, a: ObjectType<typeof organizationFields> & { morada?: string }, place?: AddressChange) {
+  await exigirAdmin(ctx, "contactos", "editar");
+  const nome = a.nome.trim().replace(/\s+/g, " ");
+  const erros: Record<string, string> = {};
+  if (!nome) erros.nome = "Falta o nome.";
+  const email = a.email?.trim() ? normalizarEmail(a.email) : undefined;
+  if (a.email?.trim() && !email) erros.email = "O email não parece válido.";
+  const grupoId = a.grupoId ? ctx.db.normalizeId("organizacoes", a.grupoId) : null;
+  if (a.grupoId && !grupoId) erros.grupoId = "Esse grupo já não existe.";
+  if (grupoId && a.id && grupoId === a.id) erros.grupoId = "Uma organização não pode ser grupo de si própria.";
+  if (Object.keys(erros).length) throw new ConvexError({ tipo: "validacao", erros });
+  if (grupoId) await checkAncestors(ctx, grupoId, a.id);
+  const dados = {
+    nome,
+    nomeNormalizado: normalizarNome(nome),
+    nif: limpo(a.nif),
+    segmento: limpo(a.segmento),
+    etiquetas: [...new Set(a.etiquetas.map((e) => e.trim()).filter(Boolean))],
+    email,
+    telefone: normalizarTelefone(a.telefone),
+    site: limpo(a.site),
+    idioma: limpo(a.idioma),
+    localidade: limpo(a.localidade),
+    pais: limpo(a.pais),
+    grupoId: grupoId ?? undefined,
+    responsavel: limpo(a.responsavel)?.toLowerCase(),
+    notas: limpo(a.notas),
+    atualizadoEm: Date.now(),
+  };
+  if (a.id) {
+    const current = await ctx.db.get(a.id);
+    if (!current) throw new ConvexError("Esta organização já não existe.");
+    if ((place !== undefined || a.expectedUpdatedAt !== undefined || current.grupoId || grupoId) && current.atualizadoEm !== a.expectedUpdatedAt) {
+      throw new ConvexError("A organização foi alterada entretanto. Volte a abrir a ficha antes de guardar.");
+    }
+    dados.atualizadoEm = Math.max(dados.atualizadoEm, current.atualizadoEm + 1);
+    await checkIdentity(ctx, dados, current);
+    if (current.carteira && !current.motorista && dados.segmento !== current.segmento &&
+        !Object.values(PORTAL_SEGMENTS).some(segment => segment === dados.segmento)) {
+      throw new ConvexError("Escolha uma categoria do portal entre " + Object.values(portalCategories).map(c => c.label).join(", ") + ".");
+    }
+    await ctx.db.patch(a.id, { ...dados, ...addressPatch(current, a.morada, place) });
+    return a.id;
+  }
+  await checkIdentity(ctx, dados);
+  /* Criada numa sub-aba (Clientes, Parceiros, Motoristas): fica lá. */
+  return await ctx.db.insert("organizacoes", { ...dados, ...addressPatch(undefined, a.morada, place), primeiraOrigem: a.relacao ? `manual:${a.relacao}` : "manual", criadoEm: Date.now() });
+}
 
 async function hasCommercialHistory(ctx: QueryCtx, entity: Id<"contactos"> | Id<"organizacoes">) {
   const company = ctx.db.normalizeId("organizacoes", entity);
@@ -761,12 +766,13 @@ async function passarEApagar(ctx: MutationCtx, tipo: "organizacoes" | "contactos
       localidade: om.localidade ?? ox.localidade,
       pais: om.pais ?? ox.pais,
       morada: om.morada ?? ox.morada,
+      addressPlace: storedPlace(om.morada != null ? om : ox),
       responsavel: om.responsavel ?? ox.responsavel,
       carteira: portfolio,
       estadoCarteira: state,
       etiquetas: [...new Set([...om.etiquetas, ...ox.etiquetas])],
       notas: [om.notas, ox.notas].filter(Boolean).join("\n\n") || undefined,
-      atualizadoEm: Date.now(),
+      atualizadoEm: Math.max(Date.now(), om.atualizadoEm + 1),
     });
     for (const c of await ctx.db.query("contactos").withIndex("by_organizacao", (q) => q.eq("organizacaoId", ox._id)).collect()) await ctx.db.patch(c._id, { organizacaoId: om._id });
     for (const e of await ctx.db.query("organizacoes").withIndex("by_grupo", (q) => q.eq("grupoId", ox._id)).collect()) await ctx.db.patch(e._id, { grupoId: om._id });

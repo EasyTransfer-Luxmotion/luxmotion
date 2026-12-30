@@ -4,7 +4,8 @@ import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { paraDia } from "./lib/orderLabels";
 import { fingerprint, missingFrom } from "./lib/otaMail";
-import { newInviteToken, profileOf, requirePartner } from "./lib/partnerAccess";
+import { primaryOf, operationalProfile } from "./lib/portalExperience";
+import { newInviteToken, requirePartner } from "./lib/partnerAccess";
 import { addDays } from "./lib/partnerActivity";
 import { vMailFields, vMailSource, type MailFields } from "./lib/partnerTables";
 import { writeNotice } from "./lib/portalNotices";
@@ -230,7 +231,7 @@ export const receive = internalMutation({
     if (!inbox || !org?.carteira || org.carteira.estado === "suspensa" || org.carteira.estado === "terminada") return "refused";
     // A previous address must stop accepting drafts after a change of category.
     const page = org.carteira.partnershipId ? await ctx.db.get(org.carteira.partnershipId) : null;
-    if (!profileOf(org.segmento, page?.landingTemplate).hotel) return "refused";
+    if (!(await operationalProfile(ctx, org, page?.landingTemplate, await primaryOf(ctx, org))).hotel) return "refused";
     const mine = org._id;
     const seen = await ctx.db
       .query("partnerMailReceipts")

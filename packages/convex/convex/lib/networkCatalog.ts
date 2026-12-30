@@ -125,6 +125,10 @@ for (const [parent,id,label,fieldType,options] of fields) {
     ...(options && {options}), priority:true, active:true });
 }
 
+export function defaultSegment(key: string) {
+  return defaults.find(entry => entry.kind === "segment" && entry.key === key);
+}
+
 export async function catalogOf(ctx: Pick<QueryCtx, "db">): Promise<CatalogEntry[]> {
   const entries = new Map(defaults.map(entry => [entry.key, entry]));
   const saved = await ctx.db.query("networkCatalog").withIndex("by_key").take(2001);

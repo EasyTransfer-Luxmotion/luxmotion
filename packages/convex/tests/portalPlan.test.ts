@@ -10,7 +10,16 @@ const day = "2032-03-27";
 const ident = (email: string) => ({ subject: email, issuer: "test", tokenIdentifier: "test|" + email, email, emailVerified: true });
 const from = { placeId: "place-hotel-test", main: "Hotel Azul", secondary: "Lisboa", kind: "hotel" as const };
 const to = { placeId: "place-station-test", main: "Estação", secondary: "Setúbal", kind: "station" as const };
-const route = { name: "Para a estação", from, to };
+const stop = { placeId: "another-stop", main: "Museu", secondary: "Almada", kind: "address" as const };
+const route = { name: "Para a estação", from: from.placeId, to: to.placeId };
+const verified = {
+  name: route.name, from: { ...from, lat: 38.72, lng: -9.14 }, to: { ...to, lat: 38.72, lng: -9.3 },
+  stop: { ...stop, lat: 38.67, lng: -9.2 },
+};
+const details = (p: typeof verified.from | typeof verified.to | typeof verified.stop) => ({
+  id: p.placeId, displayName: { text: p.main }, formattedAddress: p.secondary,
+  types: [p.kind === "station" ? "train_station" : p.kind], location: { latitude: p.lat, longitude: p.lng },
+});
 const rides = [
   { flight: "TP 123", time: "15:00", guests: [{ name: "Ana Sousa", room: "214" }, { name: "Rui Vila", room: "215" }] },
   { flight: "LH124", time: "16:00", guests: [{ name: "Eva Martins", room: "220" }] },
@@ -26,10 +35,10 @@ beforeEach(() => {
   vi.stubEnv("GOOGLE_MAPS_API_KEY", "fixture");
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.startsWith("https://routes.googleapis.com/")) return Response.json({ routes: [{ distanceMeters: 20000, duration: "1800s" }] });
-    if (url.startsWith("https://places.googleapis.com/")) return Response.json({
-      displayName: { text: url.includes(from.placeId) ? from.main : to.main },
-      location: { latitude: 38.72, longitude: url.includes(from.placeId) ? -9.14 : -9.3 },
-    });
+    if (url.startsWith("https://places.googleapis.com/v1/places/")) {
+      const match = [verified.from, verified.to, verified.stop].find(p => url.includes("/" + p.placeId + "?"));
+      if (match) return Response.json(details(match));
+    }
     throw new Error("Unexpected request");
   }));
   t = makeTest();
@@ -110,31 +119,111 @@ describe("hotel planning", () => {
   test("favorites keep only the places and optional stop, deduplicate a route and remain private", async () => {
     const { as } = await hotel("mar");
     const other = await hotel("sol");
-    const stop = { ...from, placeId: "another-stop", main: "Museu" };
-    const id = await as.mutation(api.portalPlan.saveRoute, { ...route, stop });
-    expect(await as.mutation(api.portalPlan.saveRoute, { ...route, stop })).toBe(id);
-    expect(await as.query(api.portalPlan.routes, {})).toEqual([{ id, ...route, stop }]);
+    const id = await as.action(api.portalPlan.saveVerifiedRoute, { ...route, stop: stop.placeId });
+    expect(await as.action(api.portalPlan.saveVerifiedRoute, { ...route, stop: stop.placeId })).toBe(id);
+    expect(await as.query(api.portalPlan.routes, {})).toEqual([{ id, ...verified }]);
     expect(await other.as.query(api.portalPlan.routes, {})).toEqual([]);
     await expect(other.as.mutation(api.portalPlan.removeRoute, { id })).rejects.toThrow(/disponível/);
     await expect(other.as.mutation(api.portalPlan.createGroup, { ...group, routeId: id })).rejects.toThrow(/percurso/);
-    await expect(as.mutation(api.portalPlan.saveRoute, { ...route, stop: from })).rejects.toThrow(/moradas/);
+    await expect(as.action(api.portalPlan.saveVerifiedRoute, { ...route, stop: from.placeId })).rejects.toThrow(/moradas/);
     await as.mutation(api.portalPlan.removeRoute, { id });
     expect(await as.query(api.portalPlan.routes, {})).toEqual([]);
+  });
+
+  test("older clients can retry a saved favourite but never write unverified Google data", async () => {
+    const { as } = await hotel("legacy");
+    const id = await as.action(api.portalPlan.saveVerifiedRoute, { ...route, stop: stop.placeId });
+    const retry = { ...verified, from: { ...verified.from, main: "Falso" } };
+    expect(await as.mutation(api.portalPlan.saveRoute, retry)).toBe(id);
+    const other = await hotel("outra");
+    await expect(other.as.mutation(api.portalPlan.saveRoute, retry)).rejects.toThrow(/Atualize a página/);
+    await expect(as.mutation(api.portalPlan.saveRoute, { ...retry, stop: undefined })).rejects.toThrow(/Atualize a página/);
+    expect(await as.query(api.portalPlan.routes, {})).toEqual([{ id, ...verified }]);
+  });
+
+  test("rejects untrusted places and invalid or repeated IDs before any Google call", async () => {
+    const { as } = await hotel("norte");
+    const save = api.portalPlan.saveVerifiedRoute;
+    await expect(t.action(save, route)).rejects.toThrow(/sessão/);
+    await expect(as.action(save, { ...route, from: { ...from, main: "Inventado" } as never })).rejects.toThrow();
+    await expect(as.action(save, { ...route, lat: 0, lng: 0 } as never)).rejects.toThrow();
+    for (const id of ["", "x", "Rua de Lisboa 123", route.to]) {
+      await expect(as.action(save, { ...route, stop: id })).rejects.toThrow(/moradas/);
+    }
+    await expect(as.action(save, { ...route, name: " " })).rejects.toThrow(/nome/);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await as.query(api.portalPlan.routes, {})).toEqual([]);
+  });
+
+  test("an incomplete location or failed stop lookup never saves part of the route", async () => {
+    const { as } = await hotel("sul");
+    for (const bad of [{ formattedAddress: " " }, { location: { latitude: 1 } }, { location: { latitude: 91, longitude: 0 } },
+      { location: { latitude: 0, longitude: -181 } }]) {
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...details(verified.from), ...bad }));
+      await expect(as.action(api.portalPlan.saveVerifiedRoute, route)).rejects.toThrow(/morada/);
+    }
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(details(verified.from)))
+      .mockResolvedValueOnce(Response.json(details(verified.to))).mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    await expect(as.action(api.portalPlan.saveVerifiedRoute, { ...route, stop: "not-a-place" })).rejects.toThrow(/Google Maps/);
+    expect(await as.query(api.portalPlan.routes, {})).toEqual([]);
+  });
+
+  test("a page change during lookup cannot transfer a favorite to the new page", async () => {
+    const { as, orgId } = await hotel("brisa");
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      await t.run(async ({ db }) => {
+        const page = await db.insert("partnerships", { name: "Nova", slug: "nova", theme: {}, status: "active" });
+        await db.patch(orgId, { carteira: { estado: "ativa", partnershipId: page } });
+      });
+      return Response.json(details(verified.from));
+    });
+    await expect(as.action(api.portalPlan.saveVerifiedRoute, route)).rejects.toThrow(/mudou/);
+    expect(await t.run(({ db }) => db.query("portalPlanRoutes").first())).toBeNull();
+  });
+
+  test("a portal account blocked during Google lookup cannot save the route", async () => {
+    const { as, orgId } = await hotel("bloqueio");
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      await t.run(async ({ db }) => {
+        const user = await db.query("partnerUsers").withIndex("by_organizacao", q => q.eq("organizacaoId", orgId)).unique();
+        await db.patch(user!._id, { status: "blocked" });
+      });
+      return Response.json(details(verified.from));
+    });
+    await expect(as.action(api.portalPlan.saveVerifiedRoute, route)).rejects.toThrow(/retirado/);
+    expect(await t.run(({ db }) => db.query("portalPlanRoutes").first())).toBeNull();
+  });
+
+  test("legacy routes remain readable and keep their label and ID when reverified", async () => {
+    const { as, orgId } = await hotel("leste");
+    const legacy = { name: "Favorito antigo", from: { ...from, main: "Antigo" }, to };
+    const id = await write(async db => db.insert("portalPlanRoutes", {
+      organizacaoId: orgId, partnershipId: (await db.get(orgId))!.carteira!.partnershipId!,
+      key: route.from + "|" + route.to, ...legacy,
+    }));
+    expect(await as.query(api.portalPlan.route, { id })).toEqual({ id, ...legacy });
+    expect(await as.query(api.portalPlan.routes, {})).toEqual([{ id, ...legacy }]);
+    const pageId = await t.run(async ({ db }) => (await db.get(orgId))!.carteira!.partnershipId!);
+    const page = await t.withIdentity(ident(admin)).query(api.partners.routesOf, { id: orgId, pageId, page: 0, pageSize: 1 });
+    expect(page.rows).toEqual([{ id, ...legacy }]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await as.action(api.portalPlan.saveVerifiedRoute, route)).toBe(id);
+    expect(await as.query(api.portalPlan.routes, {})).toEqual([{ id, name: legacy.name, from: verified.from, to: verified.to }]);
   });
 
   test("favorites page by type and read an off-page detail only in the owning hotel", async () => {
     const { as } = await hotel("luz");
     const other = await hotel("areia");
-    const direct = await as.mutation(api.portalPlan.saveRoute, { ...route, name: "Almada" });
-    const stop = { ...from, placeId: "another-stop", main: "Museu" };
-    const via = await as.mutation(api.portalPlan.saveRoute, { ...route, stop });
+    const direct = await as.action(api.portalPlan.saveVerifiedRoute, { ...route, name: "Almada" });
+    const via = await as.action(api.portalPlan.saveVerifiedRoute, { ...route, stop: stop.placeId });
     const first = { page: 0, pageSize: 1 };
     const page = await as.query(api.portalPlan.routesPage, first);
     expect(page).toMatchObject({ total: 2, pageCount: 2, rows: [{ id: direct }] });
     expect(page.rows).toHaveLength(1);
     expect(await as.query(api.portalPlan.routesPage, { ...first, page: 5, withStop: true }))
       .toMatchObject({ total: 1, page: 0, rows: [{ id: via }] });
-    expect(await as.query(api.portalPlan.route, { id: via })).toEqual({ id: via, ...route, stop });
+    expect(await as.query(api.portalPlan.route, { id: via })).toEqual({ id: via, ...verified });
     expect(await other.as.query(api.portalPlan.route, { id: via })).toBeNull();
     expect((await other.as.query(api.portalPlan.routesPage, first)).total).toBe(0);
   });
@@ -142,7 +231,7 @@ describe("hotel planning", () => {
   test("group pages retain vehicle indexes, guest numbers and the route across pages", async () => {
     const { as, trip } = await hotel("onda");
     const other = await hotel("farol");
-    const routeId = await as.mutation(api.portalPlan.saveRoute, route);
+    const routeId = await as.action(api.portalPlan.saveVerifiedRoute, route);
     const id = await as.mutation(api.portalPlan.createGroup, { ...group, routeId });
     const next = await as.mutation(api.portalPlan.createGroup, { ...group, day: plusDays(day, 1) });
     const orderId = await trip(day + " 15:00");
@@ -238,7 +327,7 @@ describe("hotel planning", () => {
     expect(await as.query(api.portalPlan.schedule, { day })).toBeNull();
     expect(await as.query(api.portalPlan.calendar, { first: day, days: 7 })).toBeNull();
     await expect(as.mutation(api.portalPlan.createGroup, group)).rejects.toThrow(/receção/);
-    await expect(as.mutation(api.portalPlan.saveRoute, route)).rejects.toThrow(/receção/);
+    await expect(as.action(api.portalPlan.saveVerifiedRoute, route)).rejects.toThrow(/receção/);
   });
 
   test("rejects duplicated or malformed rosters and lets the desk remove drafts", async () => {
@@ -345,8 +434,8 @@ async function travel(segmento = "Operadores turísticos e DMC") {
   });
   const target = { id: orgId, pageId };
   await car();
-  const routeId = await as.mutation(api.portalPlan.saveRoute, route);
-  const second = await as.mutation(api.portalPlan.saveRoute, { name: "Regresso", from: to, to: from });
+  const routeId = await as.action(api.portalPlan.saveVerifiedRoute, route);
+  const second = await as.action(api.portalPlan.saveVerifiedRoute, { name: "Regresso", from: to.placeId, to: from.placeId });
   const stages = rides.map((r, i) => ({ ...r, flight: "", ...(segmento.startsWith("Operadores") ? {
     day: plusDays(day, i), routeId: i ? second : routeId, guests: rides[0]!.guests,
   } : {}) }));
@@ -383,7 +472,7 @@ test("multi-day circuits commit together, keep separate routes and reject retrie
 test("batch access scopes group and routes and records admin attribution", async () => {
   const { as, target, request } = await travel();
   const other = await hotel("outra");
-  const routeId = await other.as.mutation(api.portalPlan.saveRoute, route);
+  const routeId = await other.as.action(api.portalPlan.saveVerifiedRoute, route);
   const { id, lines } = request;
   const dashboard = t.withIdentity(ident(admin));
   await expect(as.action(api.travelBatch.quote, { id, lines, target })).rejects.toThrow();

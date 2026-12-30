@@ -1,13 +1,15 @@
 import { emitEvent } from "./lib/automations/engine";
 import { ConvexError, v } from "convex/values";
-import { query, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { action, internalQuery, query, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { createInvite, inviteLink } from "./lib/partnerInvites";
 import { walletOf } from "./lib/partnerWallet";
 import { recordPartnerEvent } from "./lib/partnerChanges";
 import { attachPage, partnerOfPage } from "./lib/partnerPages";
 import type { Doc, Id } from "./_generated/dataModel";
-import { agreementOf, orgOf, partnerOpen, profileOf } from "./lib/partnerAccess";
+import { portalOf as resolvePortal } from "./lib/portalExperience";
+import { agreementOf, orgOf, partnerOpen } from "./lib/partnerAccess";
 import { exigirAdmin, lerAcesso, permite, verificar, temCapacidade } from "./lib/admin";
 import { inPortfolio } from "./lib/contactos";
 import { facts, driverKey, legOf } from "./lib/orderFacts";
@@ -18,8 +20,8 @@ import { changeRole, receptionBrand, maskIban, pageEmail, payoutArgs, saveAccoun
 import { checkDomain, connectDomain, disconnectDomain, domainDetails } from "./lib/partnerDomains";
 import { addressOf, openInbox, renewInbox } from "./portalInbox";
 import { goalArgs, goalsFor, updateGoals } from "./portalSales";
-import { addRoute, deleteRoute, hotelRoutes } from "./portalPlan";
-import { planRoute } from "./lib/planTables";
+import { addRoute, deleteRoute, hotelRoutes, resolveRoute, savedRouteId } from "./portalPlan";
+import { planRoute, routeInput, verifiedRoute } from "./lib/planTables";
 import { pageArgs, pageOf } from "./lib/list";
 
 /*
@@ -443,10 +445,11 @@ async function targetOf(ctx: QueryCtx, a: PageTarget, access?: "inbox" | "planni
   const org = await orgOf(ctx, a.id);
   const page = org.carteira?.partnershipId === a.pageId ? await ctx.db.get(a.pageId) : null;
   if (!page) throw new ConvexError("A página da parceria mudou. Volte a abrir a ficha.");
-  const { hotel, events } = profileOf(org.segmento, page.landingTemplate);
+  const { profile } = await resolvePortal(ctx, org, page.landingTemplate);
+  const { hotel, events } = profile;
   if (access === "inbox" && !hotel) throw new ConvexError("Esta opção só está disponível para hotéis.");
   if (access === "planning" && events) throw new ConvexError("Esta opção só está disponível para hotéis e parceiros de viagens.");
-  return { org, page, hotel, planning: !events };
+  return { org, page, hotel, planning: !events, profile: profile.profile };
 }
 
 export const settingsOf = query({
@@ -463,10 +466,10 @@ export const settingsOf = query({
     const goals = planning && values ? await goalsFor(ctx, p, a.month) : null;
     return {
       edit, values, payments: edit && values && temCapacidade(access, "pagamentos"),
-      profile: profileOf(org.segmento, page.landingTemplate).profile,
+      profile: p.profile,
       allowedDelete: edit && temCapacidade(access, "apagar"),
       book: edit && values && permite(access, "reservas", "editar"),
-      agency: values && profileOf(org.segmento, page.landingTemplate).profile === "agency",
+      agency: values && p.profile === "agency",
       hotel, planning, slug: page.slug, name: page.name, contactEmail: page.contactEmail ?? "",
       published: page.status !== "inactive", open: partnerOpen(org),
       logoUrl: await urlDaImagem(ctx, page.logoId), heroUrl: await urlDaImagem(ctx, page.heroImageId),
@@ -568,13 +571,38 @@ export const routesOf = query({
   },
 });
 
+async function routeTarget(ctx: QueryCtx, target: PageTarget) {
+  await exigirAdmin(ctx, "parcerias", "editar");
+  return targetOf(ctx, target, "planning");
+}
+
+export const checkPartnerRoute = internalQuery({
+  args: pageTarget,
+  handler: async (ctx, target) => {
+    await routeTarget(ctx, target);
+  },
+});
+
 export const addPartnerRoute = mutation({
   args: { ...pageTarget, name: v.string(), ...planRoute },
+  handler: async (ctx, args) => savedRouteId(ctx, await routeTarget(ctx, args), args),
+});
+
+export const addVerifiedPartnerRoute = action({
+  args: { ...pageTarget, ...routeInput },
+  handler: async (ctx, { id, pageId, ...input }): Promise<Id<"portalPlanRoutes">> => {
+    await ctx.runQuery(internal.partners.checkPartnerRoute, { id, pageId });
+    const route = await resolveRoute(input);
+    return ctx.runMutation(internal.partners.writePartnerRoute, { id, pageId, route });
+  },
+});
+
+export const writePartnerRoute = internalMutation({
+  args: { ...pageTarget, route: verifiedRoute },
   handler: async (ctx, a) => {
-    await exigirAdmin(ctx, "parcerias");
-    const p = await targetOf(ctx, a, "planning");
-    const id = await addRoute(ctx, p, a);
-    await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "route", label: "Percurso guardado", after: a.name }]);
+    const p = await routeTarget(ctx, a);
+    const id = await addRoute(ctx, p, a.route);
+    await recordPartnerEvent(ctx, p.org, "acesso", [{ field: "route", label: "Percurso guardado", after: a.route.name }]);
     return id;
   },
 });

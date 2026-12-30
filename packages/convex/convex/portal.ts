@@ -1,4 +1,5 @@
 import { isTravel } from "./lib/partnerProfiles";
+import { portalOf } from "./lib/portalExperience";
 import { activeHost, domainOf } from "./lib/partnerDomains";
 import { ConvexError, v, type ObjectType } from "convex/values";
 import { internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -14,6 +15,7 @@ import { chargedAmount } from "./lib/chargedAmount";
 import { somarMeses, paraDia } from "./lib/orderLabels";
 import { urlDaImagem } from "./lib/imagens";
 import { normalizarTelefone } from "./lib/contactos";
+import { addressPatch, storedPlace, type AddressChange } from "./lib/organizationAddress";
 import { isValidNif, normalizeNif } from "./lib/invoicing";
 import { notificar } from "./lib/notificar";
 import { recordPartnerEvent } from "./lib/partnerChanges";
@@ -81,17 +83,22 @@ export const me = query({
   args: {},
   handler: async (ctx) => {
     const a = await readPartnerAccess(ctx);
+    const resolved = (a.state === "ok" || a.state === "agreement") && a.org ? await portalOf(ctx, a.org, a.page?.landingTemplate) : null;
+    const experience = a.state === "ok" ? resolved?.experience ?? null : null;
     return {
       state: a.state,
+      experience,
+      hasUnits: a.state === "ok" && a.org && a.page ? !!(await ctx.db.query("organizacoes")
+        .withIndex("by_grupo", q => q.eq("grupoId", a.org!._id)).first()) : false,
       pagedPortalLists: true,
       driverServices: true,
       partnerDomains: true,
-      profile: profileOf(a.org?.segmento, a.page?.landingTemplate),
+      profile: resolved?.profile ?? profileOf(a.org?.segmento, a.page?.landingTemplate),
       email: a.email,
       user: a.user && a.state !== "unclaimed" ? { id: a.user._id as string, name: a.user.name, role: a.user.role } : null,
       partner: a.org ? {
         name: a.org.nome,
-        segment: a.state === "ok" || a.state === "agreement" ? await displaySegment(ctx, a.org, a.page) : a.org.segmento ?? null,
+        segment: experience?.label ?? (a.state === "ok" || a.state === "agreement" ? await displaySegment(ctx, a.org, a.page) : a.org.segmento ?? null),
       } : null,
       page: a.page
         ? {
@@ -918,6 +925,8 @@ export const company = query({
       phone: o.telefone ?? "",
       site: o.site ?? "",
       address: o.morada ?? "",
+      addressPlace: storedPlace(o),
+      updatedAt: o.atualizadoEm,
       city: o.localidade ?? "",
       country: o.pais ?? "",
       language: o.idioma ?? "",
@@ -926,42 +935,44 @@ export const company = query({
   },
 });
 
+export const companyFields = {
+  nif: v.string(), email: v.string(), phone: v.string(), site: v.string(),
+  city: v.string(), country: v.string(), language: v.string(),
+};
+
 export const saveCompany = mutation({
-  args: {
-    nif: v.string(),
-    email: v.string(),
-    phone: v.string(),
-    site: v.string(),
-    address: v.string(),
-    city: v.string(),
-    country: v.string(),
-    language: v.string(),
-  },
-  handler: async (ctx, a) => {
-    const p = await requirePartner(ctx, "owner");
-    const clean = (s: string, max = 200) => s.trim().replace(/\s+/g, " ").slice(0, max) || undefined;
-    const email = a.email.trim().toLowerCase();
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ConvexError("O email não parece válido.");
-    const phone = a.phone.trim() ? normalizarTelefone(a.phone) : undefined;
-    if (a.phone.trim() && !phone) throw new ConvexError("O telefone não parece válido. Inclua o indicativo do país.");
-    /* A Portuguese company's NIF is checked (it goes on the commission's
-       invoices); a foreign one is kept as written. */
-    const nif = normalizeNif(a.nif);
-    const portuguese = !a.country.trim() || /^portugal$/i.test(a.country.trim());
-    if (nif && portuguese && !isValidNif(nif)) throw new ConvexError("O NIF não é válido: tem de ter 9 algarismos e o de controlo certo.");
-    await ctx.db.patch(p.org._id, {
-      nif: nif ? nif.slice(0, 20) : undefined,
-      email: email || undefined,
-      telefone: phone,
-      site: clean(a.site),
-      morada: clean(a.address),
-      localidade: clean(a.city, 80),
-      pais: clean(a.country, 80),
-      idioma: clean(a.language, 10),
-      atualizadoEm: Date.now(),
-    });
-  },
+  args: { ...companyFields, address: v.string() },
+  handler: (ctx, a) => writeCompany(ctx, a),
 });
+
+export async function writeCompany(ctx: MutationCtx, a: ObjectType<typeof companyFields> & { address?: string; expectedUpdatedAt?: number },
+  place?: AddressChange, expectedCompany?: Id<"organizacoes">) {
+  const p = await requirePartner(ctx, "owner");
+  if (expectedCompany && (expectedCompany !== p.org._id || a.expectedUpdatedAt !== p.org.atualizadoEm)) {
+    throw new ConvexError("Os dados da empresa mudaram entretanto. Confirme as alterações antes de voltar a gravar.");
+  }
+  const clean = (s: string, max = 200) => s.trim().replace(/\s+/g, " ").slice(0, max) || undefined;
+  const email = a.email.trim().toLowerCase();
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ConvexError("O email não parece válido.");
+  const phone = a.phone.trim() ? normalizarTelefone(a.phone) : undefined;
+  if (a.phone.trim() && !phone) throw new ConvexError("O telefone não parece válido. Inclua o indicativo do país.");
+  /* A Portuguese company's NIF is checked (it goes on the commission's
+     invoices); a foreign one is kept as written. */
+  const nif = normalizeNif(a.nif);
+  const portuguese = !a.country.trim() || /^portugal$/i.test(a.country.trim());
+  if (nif && portuguese && !isValidNif(nif)) throw new ConvexError("O NIF não é válido: tem de ter 9 algarismos e o de controlo certo.");
+  await ctx.db.patch(p.org._id, {
+    nif: nif ? nif.slice(0, 20) : undefined,
+    email: email || undefined,
+    telefone: phone,
+    site: clean(a.site),
+    ...addressPatch(p.org, a.address, place),
+    localidade: clean(a.city, 80),
+    pais: clean(a.country, 80),
+    idioma: clean(a.language, 10),
+    atualizadoEm: Math.max(Date.now(), p.org.atualizadoEm + 1),
+  });
+}
 
 /* ─── Equipa ───────────────────────────────────────────────────────── */
 

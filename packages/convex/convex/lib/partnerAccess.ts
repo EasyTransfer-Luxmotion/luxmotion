@@ -1,3 +1,5 @@
+import type { Experience } from "./portalSegments";
+import { operationalProfile, primaryOf, portalOf } from "./portalExperience";
 import { PORTAL_SEGMENTS, profileOf } from "./partnerProfiles";
 import { ConvexError } from "convex/values";
 import type { Auth } from "convex/server";
@@ -129,18 +131,19 @@ export { PORTAL_SEGMENTS, profileOf };
 /* A missing CRM value follows the portal, including after a page changes
    template. Keep the inferred value out of the editable organisation. */
 export async function displaySegment(ctx: Pick<Ctx, "db">, org: Doc<"organizacoes"> | null, page?: Doc<"partnerships"> | null) {
-  if (org?.segmento?.trim()) return org.segmento;
-  if (!org?.carteira || org.motorista) return null;
+  if (!org?.carteira || org.motorista) return org?.segmento?.trim() || null;
   const id = org.carteira.partnershipId;
   const linked = page === undefined && id ? await ctx.db.get(id) : page;
-  return PORTAL_SEGMENTS[profileOf(org.segmento, linked?.landingTemplate).profile];
+  const kind = (await operationalProfile(ctx, org, linked?.landingTemplate, await primaryOf(ctx, org))).profile;
+  return kind === "general" ? "Por segmento" : org.segmento?.trim() || PORTAL_SEGMENTS[kind];
 }
 
 export type Partner = {
   user: Doc<"partnerUsers">;
   org: Doc<"organizacoes">;
   page: Doc<"partnerships"> | null;
-  profile: ReturnType<typeof profileOf>;
+  profile: Awaited<ReturnType<typeof operationalProfile>>;
+  experience?: Experience | null;
 };
 
 /* Every portal function starts here. role «owner»: managing the team,
@@ -149,7 +152,7 @@ export async function requirePartner(ctx: Ctx, role?: "owner"): Promise<Partner>
   const a = await readPartnerAccess(ctx);
   if (a.state !== "ok") throw new ConvexError(MESSAGES[a.state]);
   if (role === "owner" && a.user!.role !== "owner") throw new ConvexError("Só o titular da conta pode fazer isto. Peça-lhe a ele.");
-  return { user: a.user!, org: a.org!, page: a.page, profile: profileOf(a.org!.segmento, a.page?.landingTemplate) };
+  return { user: a.user!, org: a.org!, page: a.page, ...await portalOf(ctx, a.org!, a.page?.landingTemplate) };
 }
 
 /* A random invitation token: 32 hex characters. */

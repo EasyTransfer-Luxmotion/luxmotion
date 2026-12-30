@@ -1,4 +1,5 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type ObjectType } from "convex/values";
+import { addressPatch, storedPlace, type AddressChange } from "./lib/organizationAddress";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
@@ -248,7 +249,7 @@ type Organization = Id<"organizacoes">;
 const groupArgs = { entity: v.id("organizacoes") };
 const unitArgs = { ...groupArgs, unit: v.id("organizacoes") };
 
-async function checkGroup(ctx: QueryCtx, entity: Organization, level: "ver" | "editar") {
+export async function checkGroup(ctx: QueryCtx, entity: Organization, level: "ver" | "editar") {
   const access = await lerAcesso(ctx);
   verificar(access, "parcerias", level);
   verificar(access, "contactos", level);
@@ -289,7 +290,7 @@ export const unit = query({
     const id = ctx.db.normalizeId("organizacoes", unit);
     const doc = id && await ctx.db.get(id);
     if (!doc || doc.grupoId !== entity || entity === unit) return null;
-    return { ...unitRow(doc), address: doc.morada, updatedAt: doc.atualizadoEm };
+    return { ...unitRow(doc), address: doc.morada, addressPlace: storedPlace(doc), updatedAt: doc.atualizadoEm };
   },
 });
 
@@ -303,43 +304,47 @@ async function uniqueName(ctx: QueryCtx, name: string, except?: Organization) {
 
 const target = v.object({ id: v.id("organizacoes"), updatedAt: v.number() });
 
+export const unitFields = {
+  ...groupArgs, target: v.optional(target), name: v.string(), city: v.optional(v.string()), country: v.optional(v.string()),
+  phone: v.optional(v.string()), email: v.optional(v.string()),
+};
+
 export const saveUnit = mutation({
-  args: {
-    ...groupArgs, target: v.optional(target), name: v.string(), city: v.optional(v.string()), country: v.optional(v.string()),
-    address: v.optional(v.string()), phone: v.optional(v.string()), email: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    await checkGroup(ctx, args.entity, "editar");
-    const current = args.target && await member(ctx, args.entity, args.target.id);
-    if (current && current.atualizadoEm !== args.target?.updatedAt) throw new ConvexError("A unidade mudou entretanto. Volte a abri-la.");
-    const nome = limited(args.name.replace(/\s+/g, " "), 200, "Nome");
-    if (!nome) throw new ConvexError("Falta o nome da unidade.");
-    const nomeNormalizado = await uniqueName(ctx, nome, current?._id);
-    const email = normalizarEmail(limited(args.email, 254, "Email"));
-    const telefone = normalizarTelefone(args.phone);
-    if (args.email?.trim() && !email) throw new ConvexError("Indique um email válido.");
-    if (args.phone?.trim() && (!telefone || telefone.length > 16 || !/^\+?[\d\s().-]+$/.test(args.phone.trim()))) {
-      throw new ConvexError("Indique um telefone válido com indicativo.");
-    }
-    const data = {
-      nome, nomeNormalizado,
-      ...(args.email !== undefined && { email }),
-      ...(args.phone !== undefined && { telefone }),
-      ...(args.city !== undefined && { localidade: limited(args.city, 120, "Localidade") }),
-      ...(args.country !== undefined && { pais: limited(args.country, 100, "País") }),
-      ...(args.address !== undefined && { morada: limited(args.address, 300, "Morada") }),
-      atualizadoEm: Math.max(Date.now(), (current?.atualizadoEm ?? 0) + 1),
-    };
-    if (current) {
-      await ctx.db.patch(current._id, data);
-      return current._id;
-    }
-    await checkAncestors(ctx, args.entity);
-    return ctx.db.insert("organizacoes", {
-      ...data, grupoId: args.entity, etiquetas: [], primeiraOrigem: "manual", criadoEm: data.atualizadoEm,
-    });
-  },
+  args: { ...unitFields, address: v.optional(v.string()) },
+  handler: (ctx, args) => writeUnit(ctx, args),
 });
+
+export async function writeUnit(ctx: MutationCtx, args: ObjectType<typeof unitFields> & { address?: string }, place?: AddressChange) {
+  await checkGroup(ctx, args.entity, "editar");
+  const current = args.target && await member(ctx, args.entity, args.target.id);
+  if (current && current.atualizadoEm !== args.target?.updatedAt) throw new ConvexError("A unidade mudou entretanto. Volte a abri-la.");
+  const nome = limited(args.name.replace(/\s+/g, " "), 200, "Nome");
+  if (!nome) throw new ConvexError("Falta o nome da unidade.");
+  const nomeNormalizado = await uniqueName(ctx, nome, current?._id);
+  const email = normalizarEmail(limited(args.email, 254, "Email"));
+  const telefone = normalizarTelefone(args.phone);
+  if (args.email?.trim() && !email) throw new ConvexError("Indique um email válido.");
+  if (args.phone?.trim() && (!telefone || telefone.length > 16 || !/^\+?[\d\s().-]+$/.test(args.phone.trim()))) {
+    throw new ConvexError("Indique um telefone válido com indicativo.");
+  }
+  const data = {
+    nome, nomeNormalizado,
+    ...(args.email !== undefined && { email }),
+    ...(args.phone !== undefined && { telefone }),
+    ...(args.city !== undefined && { localidade: limited(args.city, 120, "Localidade") }),
+    ...(args.country !== undefined && { pais: limited(args.country, 100, "País") }),
+    ...addressPatch(current, args.address, place),
+    atualizadoEm: Math.max(Date.now(), (current?.atualizadoEm ?? 0) + 1),
+  };
+  if (current) {
+    await ctx.db.patch(current._id, data);
+    return current._id;
+  }
+  await checkAncestors(ctx, args.entity);
+  return ctx.db.insert("organizacoes", {
+    ...data, grupoId: args.entity, etiquetas: [], primeiraOrigem: "manual", criadoEm: data.atualizadoEm,
+  });
+}
 
 export const linkUnit = mutation({
   args: unitArgs,

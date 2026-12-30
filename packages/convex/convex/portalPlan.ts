@@ -7,13 +7,14 @@ import { internal } from "./_generated/api";
 import { action, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { cleanFlightNumber } from "./flights";
+import { placeDetails } from "./lib/googleMaps";
 import { clean, isGuestName } from "./lib/guestList";
 import { plannerOf, stayOf, visibleTrip } from "./lib/hotelDesk";
 import { pageArgs, pageOf } from "./lib/list";
 import { facts, isTour, normaliseSearch } from "./lib/orderFacts";
 import { requirePartner } from "./lib/partnerAccess";
 import { inPortWindow, validTime } from "./lib/portWindow";
-import { planRide, planRoute, portCall } from "./lib/planTables";
+import { planRide, planRoute, portCall, routeInput, verifiedRoute } from "./lib/planTables";
 import { bookingInput, prepareBooking, resolvedBooking, validateBooking, type Booked } from "./lib/planBooking";
 import { directionOf, guestOf, missingOf, placeOf, portalRowOf, STATUS } from "./lib/portalTrips";
 import { saveBooking } from "./portalBooking";
@@ -238,27 +239,83 @@ function title(raw: string) {
   return name;
 }
 
-export async function addRoute(ctx: MutationCtx, h: Places, args: { name: string } & ObjectType<typeof planRoute>) {
-  const name = title(args.name);
-  const { from, to, stop } = args;
-  const places = stop ? [from, stop, to] : [from, to];
-  if (places.some(p => !/^[\w-]{10,300}$/.test(p.placeId) || !p.main.trim() || p.main.length > 240 || p.secondary.length > 360)
-    || new Set(places.map(p => p.placeId)).size !== places.length) {
+async function routePlace(id: string) {
+  const { placeId, name, address, kind, lat, lng } = await placeDetails(id);
+  const main = name.trim() || address.trim();
+  const secondary = address.trim();
+  if (!secondary || main.length > 240 || secondary.length > 360 ||
+    !Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lng) || Math.abs(lng) > 180) {
+    throw new ConvexError("O Google Maps não encontrou a morada completa. Escolha outra da lista.");
+  }
+  return { placeId, main, secondary: main === secondary ? "" : secondary, kind, lat, lng };
+}
+
+export async function resolveRoute(input: ObjectType<typeof routeInput>): Promise<Infer<typeof verifiedRoute>> {
+  const name = title(input.name);
+  const ids = input.stop === undefined ? [input.from, input.to] : [input.from, input.to, input.stop];
+  if (ids.some(id => !/^[\w-]{10,300}$/.test(id)) || new Set(ids).size !== ids.length) {
     throw new ConvexError("Escolha moradas diferentes da lista.");
   }
-  const key = places.map(p => p.placeId).join("|");
+  const [from, to, stop] = await Promise.all([
+    routePlace(input.from), routePlace(input.to), input.stop ? routePlace(input.stop) : undefined,
+  ]);
+  return { name, from, to, stop };
+}
+
+export async function addRoute(ctx: MutationCtx, h: Places, route: Infer<typeof verifiedRoute>) {
+  const { from, to, stop } = route;
+  const key = (stop ? [from, stop, to] : [from, to]).map(p => p.placeId).join("|");
   const rows = await ctx.db.query("portalPlanRoutes").withIndex("by_route", q =>
     q.eq("organizacaoId", h.org._id).eq("partnershipId", h.page._id)).take(MAX_ROUTES);
   const existing = rows.find(row => row.key === key);
-  if (existing) return existing._id;
+  if (existing) {
+    // Keep references and the team's label, refreshing legacy places on explicit re-save.
+    await ctx.db.patch(existing._id, { from, to, stop });
+    return existing._id;
+  }
   if (rows.length === MAX_ROUTES) throw new ConvexError("Já tem 40 percursos favoritos. Retire um antes de adicionar outro.");
-  return await ctx.db.insert("portalPlanRoutes", { ...scope(h), key, name, from, to, stop });
+  return await ctx.db.insert("portalPlanRoutes", { ...scope(h), key, ...route });
+}
+
+export const routeScope = internalQuery({
+  args: {},
+  handler: async ctx => scope(await desk(ctx)),
+});
+
+// Clients already open at rollout call a mutation. A mutation cannot contact
+// Google, so only acknowledge an identical favourite in this partnership.
+// Never trust the supplied labels or pretend we saved a new place.
+export async function savedRouteId(ctx: QueryCtx, h: Places, input: ObjectType<typeof planRoute>) {
+  const { from, stop, to } = input;
+  const key = (stop ? [from, stop, to] : [from, to]).map(p => p.placeId).join("|");
+  const existing = await ctx.db.query("portalPlanRoutes").withIndex("by_route", q =>
+    q.eq("organizacaoId", h.org._id).eq("partnershipId", h.page._id).eq("key", key)).first();
+  if (existing && existing.from.placeId === from.placeId && existing.stop?.placeId === stop?.placeId && existing.to.placeId === to.placeId) {
+    return existing._id;
+  }
+  throw new ConvexError("Atualize a página para confirmar as moradas com o Google Maps e guardar o novo percurso.");
 }
 
 export const saveRoute = mutation({
   args: { name: v.string(), ...planRoute },
+  handler: async (ctx, args) => savedRouteId(ctx, await desk(ctx), args),
+});
+
+export const saveVerifiedRoute = action({
+  args: routeInput,
+  handler: async (ctx, args): Promise<Id<"portalPlanRoutes">> => {
+    const expected = await ctx.runQuery(internal.portalPlan.routeScope, {});
+    const route = await resolveRoute(args);
+    return ctx.runMutation(internal.portalPlan.writeRoute, { ...expected, route });
+  },
+});
+
+export const writeRoute = internalMutation({
+  args: { organizacaoId: v.id("organizacoes"), partnershipId: v.id("partnerships"), route: verifiedRoute },
   handler: async (ctx, args) => {
-    return addRoute(ctx, await desk(ctx), args);
+    const h = await desk(ctx);
+    if (!belongs(h, args)) throw new ConvexError("A página da parceria mudou. Volte a abrir os favoritos.");
+    return addRoute(ctx, h, args.route);
   },
 });
 

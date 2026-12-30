@@ -1,7 +1,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { legOf, SERVICE } from "./orderFacts";
-import { profileOf } from "./partnerAccess";
+import { primaryOf, operationalProfile } from "./portalExperience";
 import { author } from "./partnerChanges";
 
 /*
@@ -66,7 +66,7 @@ async function readerOf(ctx: MutationCtx, pageId: Id<"partnerships">) {
     .first();
   if (!user) return null;
   const template = org.segmento ? undefined : (await ctx.db.get(pageId))?.landingTemplate;
-  return { org: org._id, hotel: profileOf(org.segmento, template).hotel };
+  return { org: org._id, hotel: (await operationalProfile(ctx, org, template, await primaryOf(ctx, org))).hotel };
 }
 
 export async function onOrderForNotices(ctx: MutationCtx, before: Doc<"orders"> | null, after: Doc<"orders"> | null) {

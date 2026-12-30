@@ -52,10 +52,10 @@ const kindOf = (types: string[] = [], text = ""): Suggestion["kind"] => {
 /* Places (New) autocomplete. Portugal and Spain first: the trips start or
    end here, and a few cross the border. The session token ties the typing
    and the chosen place into one billed session. */
-export async function suggestPlaces(input: string, session?: string): Promise<Suggestion[]> {
+export async function suggestPlaces(input: string, session?: string, area: "routes" | "worldwide" = "routes"): Promise<Suggestion[]> {
   const body = await google("https://places.googleapis.com/v1/places:autocomplete", {
     method: "POST",
-    body: JSON.stringify({ input, languageCode: "pt", includedRegionCodes: ["pt", "es"], ...(session ? { sessionToken: session } : {}) }),
+    body: JSON.stringify({ input, languageCode: "pt", ...(area === "routes" && { includedRegionCodes: ["pt", "es"] }), ...(session ? { sessionToken: session } : {}) }),
   });
   return ((body.suggestions ?? []) as any[])
     .map((s) => s.placePrediction)

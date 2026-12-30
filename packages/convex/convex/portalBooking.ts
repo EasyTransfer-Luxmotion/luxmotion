@@ -10,6 +10,7 @@ import { eAeroporto } from "./lib/aeroportos";
 import { haversineKm, roundKm } from "./lib/geo";
 import { drivingRoute, placeDetails, suggestPlaces, type Place } from "./lib/googleMaps";
 import { urlDaImagem } from "./lib/imagens";
+import { storedPlace } from "./lib/organizationAddress";
 import { type Partner, newInviteToken, requirePartner } from "./lib/partnerAccess";
 import { precoDaReserva } from "./lib/precoTours";
 import { minimoDoTransfer } from "./lib/precoTransfer";
@@ -172,7 +173,11 @@ export const form = query({
       minHours: settings?.minAdvanceBookingHours ?? 2,
       extraPrices: pricing.config.extras,
       options: Object.entries(OPTIONS).map(([code, o]) => ({ code, ...o })),
-      home: { name: p.page?.name ?? p.org.nome, search: [p.page?.name ?? p.org.nome, address].filter(Boolean).join(", ") },
+      home: {
+        name: p.page?.name ?? p.org.nome,
+        search: [p.page?.name ?? p.org.nome, address].filter(Boolean).join(", "),
+        place: storedPlace(p.org) ?? null,
+      },
     };
   },
 });

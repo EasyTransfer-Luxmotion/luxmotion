@@ -2,11 +2,16 @@ import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
 const hotel = { organizacaoId: v.id("organizacoes"), partnershipId: v.id("partnerships") };
-const place = v.object({
+const placeFields = {
   placeId: v.string(), main: v.string(), secondary: v.string(),
   kind: v.union(v.literal("airport"), v.literal("hotel"), v.literal("station"), v.literal("address")),
-});
+};
+// Only legacy rows can lack coordinates. New writes require a complete Google result.
+const place = v.object({ ...placeFields, lat: v.optional(v.number()), lng: v.optional(v.number()) });
+const verified = v.object({ ...placeFields, lat: v.number(), lng: v.number() });
 export const planRoute = { from: place, to: place, stop: v.optional(place) };
+export const routeInput = { name: v.string(), from: v.string(), to: v.string(), stop: v.optional(v.string()) };
+export const verifiedRoute = v.object({ name: v.string(), from: verified, to: verified, stop: v.optional(verified) });
 export const sailing = v.object({ ship: v.string(), arrival: v.string(), departure: v.string() });
 export const islandPort = v.union(v.literal("ptfnc"), v.literal("ptpxo"));
 export const portCall = v.object({

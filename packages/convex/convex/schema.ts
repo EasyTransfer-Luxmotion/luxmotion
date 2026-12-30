@@ -1,12 +1,14 @@
 import { networkStatsTables } from "./lib/networkStatsTables";
 import { networkTermsTables } from "./lib/networkTermsTables";
 import { networkTables } from "./lib/networkTables";
+import { portalActivityTables } from "./lib/portalActivityTables";
 import { opsTables } from "./lib/opsTables";
 import { agencyTables } from "./lib/agencyTables";
 import { travelOpsTables } from "./lib/travelOpsTables";
 import { agencyClientTables } from "./lib/agencyClientTables";
 import { planTables } from "./lib/planTables";
 import { salesTables } from "./lib/salesTables";
+import { organizationPlace } from "./lib/organizationAddress";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { vPricingSnapshot } from "./lib/pricingSnapshot";
@@ -67,6 +69,7 @@ export const vQuoteDetails = v.object({
 
 export default defineSchema({
   ...networkTables,
+  ...portalActivityTables,
   ...networkStatsTables,
   ...networkTermsTables,
   ...opsTables,
@@ -3077,6 +3080,7 @@ export default defineSchema({
     localidade: v.optional(v.string()),
     pais: v.optional(v.string()),
     morada: v.optional(v.string()),
+    addressPlace: v.optional(organizationPlace),
     grupoId: v.optional(v.id("organizacoes")),
     /* Quem trata: um campo. Quem vê é decidido pelas permissões do cargo. */
     responsavel: v.optional(v.string()),
