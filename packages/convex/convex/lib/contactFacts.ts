@@ -1,7 +1,7 @@
 import type { GenericDatabaseWriter } from "convex/server";
 import type { DataModel, Doc, Id } from "../_generated/dataModel";
 import { facts, normaliseSearch, type FactEntry } from "./orderFacts";
-import { normalizedTaxId, RELACOES, portfolioLists, relacaoDaOrigem, type Relacao } from "./contactos";
+import { portfolioDetails, normalizedTaxId, RELACOES, portfolioLists, relacaoDaOrigem, type Relacao } from "./contactos";
 import { tituloDaOrigem } from "./funis";
 
 /*
@@ -208,7 +208,7 @@ export async function onContactChange(ctx: Writer & { innerDb: GenericDatabaseWr
       localidade: [org?.localidade],
       etiqueta: c.etiquetas,
       origem: [rotuloDaOrigem(c.primeiraOrigem)],
-      carteira: [org?.carteira?.estado],
+      carteira: [portfolioDetails(org)?.estado],
     });
   /* Which columns have data, per relation: the list shows only those of the
      relation open (a column for every relation squeezed the name away). */
@@ -226,7 +226,7 @@ export async function onContactChange(ctx: Writer & { innerDb: GenericDatabaseWr
         org?.localidade ? "localidade" : null,
         org?.segmento ? "segmento" : null,
         c.responsavel ? "responsavel" : null,
-        org?.carteira?.estado ? "carteira" : null,
+        portfolioDetails(org)?.estado ? "carteira" : null,
         "desde",
       ];
     for (const rel of rels) await recordContactFacets(ctx, `contactos|${rel}`, fresh, { col: cols });
@@ -263,7 +263,7 @@ export async function onOrgChange(ctx: Writer & { innerDb: GenericDatabaseWriter
       idioma: [o.idioma],
       localidade: [o.localidade],
       etiqueta: o.etiquetas,
-      carteira: [o.carteira?.estado],
+      carteira: [portfolioDetails(o)?.estado],
     });
   /* Which columns have data, per relation: the list shows only those of the
      relation open (a column for every relation squeezed the name away). */
@@ -282,7 +282,7 @@ export async function onOrgChange(ctx: Writer & { innerDb: GenericDatabaseWriter
         o.localidade ? "localidade" : null,
         o.segmento ? "segmento" : null,
         o.responsavel ? "responsavel" : null,
-        o.carteira?.estado ? "carteira" : null,
+        portfolioDetails(o)?.estado ? "carteira" : null,
         "desde",
       ];
     for (const rel of rels) await recordContactFacets(ctx, `organizacoes|${rel}`, fresh, { col: cols });

@@ -7,6 +7,23 @@ import { ConvexError } from "convex/values";
 type Row = Infer<typeof networkTables.networkCatalog.validator>;
 export type CatalogEntry = Omit<Row,"updatedBy"|"updatedAt"|"version"> & { version?: number };
 
+// Extend the existing transport suggestion without creating commercial
+// history for contacts. An explicit profile (including empty lists) wins.
+export function commercialSuggestions(catalog: CatalogEntry[]) {
+  const active = new Set(catalog.filter(entry => entry.active).map(entry => entry.key));
+  return (doc: { segmento?: string; motorista?: { tipo: string } }) => {
+    const suggested = legacySegment(doc);
+    const primary = suggested && active.has(suggested) ? suggested : "";
+    const type = primary === "11" ? doc.motorista?.tipo : undefined;
+    const subtype = type === "motorista" ? "sub-11-1" : type === "frota" ? "sub-11-2" : undefined;
+    return {
+      primary,
+      subtypes: subtype && active.has(subtype) ? [subtype] : [],
+      roles: subtype && active.has("role-operator") ? ["role-operator"] : [],
+    };
+  };
+}
+
 export function legacySegment(doc: { segmento?: string; motorista?: unknown }) {
   if (doc.motorista) return "11";
   switch (doc.segmento) {

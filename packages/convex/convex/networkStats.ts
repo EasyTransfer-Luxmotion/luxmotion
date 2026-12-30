@@ -3,7 +3,7 @@ import { query, type QueryCtx } from "./_generated/server";
 import { mutation } from "./functions";
 import { lerAcesso, permite, temCapacidade, verificar } from "./lib/admin";
 import { pageArgs, pageOf, matchesSearch, stripAccents } from "./lib/list";
-import { catalogOf } from "./lib/networkCatalog";
+import { catalogOf, commercialSuggestions } from "./lib/networkCatalog";
 import { checkMonth, costRecord, marginOf } from "./lib/networkStatsCosts";
 import { commissions, conversions, performance, portfolio, salesOf, windowOf, type Member, type Sales } from "./lib/networkStatsSources";
 import { indiceDia, paraDia } from "./lib/orderLabels";
@@ -155,8 +155,9 @@ export const overview = query({
     const empty = { primary: "Sem segmento", segment: "Sem segmento", subtype: "Sem subtipo", region: "Sem região", role: "Sem função" };
     const label = (by: Dimension, key: string) => !key ? empty[by] : by === "region" ? key : labels.get(key) ?? key;
     const batch = await windowOf(ctx, args.batch);
-    const orgs = await portfolio(ctx, "organizacoes", money, batch);
-    const people = await portfolio(ctx, "contactos", money, batch);
+    const suggest = commercialSuggestions(catalog);
+    const orgs = await portfolio(ctx, "organizacoes", money, batch, suggest);
+    const people = await portfolio(ctx, "contactos", money, batch, suggest);
     const today = days(Date.now());
     const members = [...orgs.rows, ...people.rows].filter(m =>
       (report !== "operators" || m.operator) &&

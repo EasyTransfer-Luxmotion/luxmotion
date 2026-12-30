@@ -4,14 +4,14 @@ import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { exigirAdmin, lerAcesso, permite, temCapacidade } from "./lib/admin";
-import { checkAncestors, membershipConflict, normalizedTaxId, organizationsByTaxId, PORTFOLIO_LISTS, RELACOES, inPortfolio, portfolioLists, type PortfolioList, ligarContacto, ligarOrganizacao, normalizarEmail, normalizarNome, normalizarTelefone, relacaoDaOrigem, type Relacao } from "./lib/contactos";
+import { ESTADOS_CARTEIRA, portfolioDetails, checkAncestors, membershipConflict, normalizedTaxId, organizationsByTaxId, PORTFOLIO_LISTS, RELACOES, inPortfolio, portfolioLists, type PortfolioList, ligarContacto, ligarOrganizacao, normalizarEmail, normalizarNome, normalizarTelefone, relacaoDaOrigem, type Relacao } from "./lib/contactos";
 import { FUNIS, segmentoDaOrigem, tituloDaOrigem, type ChaveFunil } from "./lib/funis";
 import { local } from "./inicio";
 import { facts } from "./lib/orderFacts";
 import { mergedPage } from "./lib/orderList";
 import { welcomeSignup } from "./lib/partnerSignup";
 import { pageArgs, pageBounds } from "./lib/list";
-import { catalogOf, legacySegment } from "./lib/networkCatalog";
+import { catalogOf, commercialSuggestions } from "./lib/networkCatalog";
 import { portalCategories } from "./lib/partnerProfiles";
 import { displaySegment, PORTAL_SEGMENTS, profileOf } from "./lib/partnerAccess";
 import { contactSortKey, rotuloDaOrigem, type ContactSort } from "./lib/contactFacts";
@@ -105,11 +105,11 @@ const SEARCH_LIMIT = 200;
 type Kind = "organizacoes" | "contactos";
 type Registo = Doc<"contactos"> | Doc<"organizacoes">;
 
-async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolean, pages: Map<string, Id<"partnerships">>, commercial = false) {
+async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolean, pages: Map<string, Id<"partnerships">>, commercial?: ReturnType<typeof commercialSuggestions>) {
   const profile = commercial && inPortfolio(tipo, d)
     ? await ctx.db.query("networkProfiles").withIndex("by_entity", q => q.eq("entity", d._id)).unique()
     : null;
-  const primary = commercial ? profile?.primary ?? legacySegment(d) : undefined;
+  const primary = profile?.primary ?? commercial?.(d).primary;
   const euros = (x: number | undefined) => (verValores ? Math.round((x ?? 0) * 100) / 100 : null);
   const comuns = {
     id: d._id as string,
@@ -139,7 +139,7 @@ async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolea
       localidade: o.localidade ?? null,
       pessoas: o.nPessoas ?? 0,
       estabelecimentos: o.nEstabelecimentos ?? 0,
-      carteira: o.carteira?.estado ?? null,
+      carteira: portfolioDetails(o)?.estado ?? null,
       origem: null as string | null,
       vendasPagina: 0,
       faturadoPagina: euros(0),
@@ -154,7 +154,7 @@ async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolea
     localidade: o?.localidade ?? null,
     pessoas: 0,
     estabelecimentos: 0,
-    carteira: o?.carteira?.estado ?? null,
+    carteira: portfolioDetails(o)?.estado ?? null,
     origem: rotuloDaOrigem(c.primeiraOrigem),
     vendasPagina: 0,
     faturadoPagina: euros(0),
@@ -224,9 +224,10 @@ export const lista = query({
       });
       return rows;
     };
-    const commercial = !!(a.withCommercial || a.commercialSegment) && isPortfolioList(a.relacao);
+    const catalog = (a.withCommercial || a.commercialSegment) && isPortfolioList(a.relacao) ? await catalogOf(ctx) : undefined;
+    const commercial = catalog ? commercialSuggestions(catalog) : undefined;
     const opcoes = {
-      commercialSegments: commercial ? (await catalogOf(ctx))
+      commercialSegments: catalog ? catalog
         .filter(e => e.kind === "segment").map(e => ({ key: e.key, label: e.label, active: e.active })) : [],
       segmentos: de("segmento"),
       responsaveis: de("responsavel"),
@@ -471,7 +472,8 @@ export const ficha = query({
       const pagina = o.carteira?.partnershipId ? await ctx.db.get(o.carteira.partnershipId) : null;
       return {
         tipo,
-        organizacao: { ...semFaturacao(o, verFaturacao), gasto: values ? o.gasto : undefined, id: o._id as string },
+        organizacao: { ...semFaturacao(o, verFaturacao), gasto: values ? o.gasto : undefined, id: o._id as string,
+          carteira: portfolioDetails(o) },
         perfilPortal: o.carteira && !o.motorista ? profileOf(o.segmento, pagina?.landingTemplate).profile : null,
         grupo: grupo ? { id: grupo._id as string, nome: grupo.nome } : null,
         estabelecimentos: estabelecimentos.map((e) => ({ id: e._id as string, nome: e.nome, localidade: e.localidade ?? null })),
@@ -739,6 +741,16 @@ async function passarEApagar(ctx: MutationCtx, tipo: "organizacoes" | "contactos
     if (pageX && om.carteira?.partnershipId && om.carteira.partnershipId !== pageX) {
       throw new ConvexError("As duas têm página de parceiro: apague primeiro uma delas.");
     }
+    // Keep the surviving record's state even when only its legacy index
+    // exists. Do not copy an activation from another partnership cycle.
+    const rawState = om.estadoCarteira ?? om.carteira?.estado ?? ox.estadoCarteira ?? ox.carteira?.estado;
+    const state = ESTADOS_CARTEIRA.find(value => value === rawState);
+    if (rawState && !state) throw new ConvexError("Confirme o estado da parceria antes de juntar as fichas.");
+    const details = portfolioDetails(om.carteira ? om : ox);
+    const portfolio = state && details ? {
+      ...details, estado: state, partnershipId: om.carteira?.partnershipId ?? pageX,
+      ativadaEm: state === "ativacao" ? undefined : details.ativadaEm,
+    } : undefined;
     await ctx.db.patch(om._id, {
       nif: om.nif ?? ox.nif,
       segmento: om.segmento ?? ox.segmento,
@@ -750,8 +762,8 @@ async function passarEApagar(ctx: MutationCtx, tipo: "organizacoes" | "contactos
       pais: om.pais ?? ox.pais,
       morada: om.morada ?? ox.morada,
       responsavel: om.responsavel ?? ox.responsavel,
-      carteira: om.carteira ? { ...om.carteira, partnershipId: om.carteira.partnershipId ?? pageX } : ox.carteira,
-      estadoCarteira: om.estadoCarteira ?? ox.estadoCarteira,
+      carteira: portfolio,
+      estadoCarteira: state,
       etiquetas: [...new Set([...om.etiquetas, ...ox.etiquetas])],
       notas: [om.notas, ox.notas].filter(Boolean).join("\n\n") || undefined,
       atualizadoEm: Date.now(),
@@ -814,8 +826,6 @@ export const apagar = mutation({
 
 /* ─── Carteira ────────────────────────────────────────────────────────── */
 
-const ESTADOS_CARTEIRA = ["ativacao", "ativa", "semAtividade", "suspensa", "terminada"] as const;
-
 export const carteira = query({
   args: {},
   handler: async (ctx) => {
@@ -831,7 +841,7 @@ export const carteira = query({
           responsavel: o.responsavel ?? null,
           estado,
           aceiteEm: o.carteira?.aceiteEm ?? null,
-          ativadaEm: o.carteira?.ativadaEm ?? null,
+          ativadaEm: portfolioDetails(o)?.ativadaEm ?? null,
           proximoAcompanhamento: o.carteira?.proximoAcompanhamento ?? null,
           temPagina: Boolean(o.carteira?.partnershipId),
           atualizadoEm: o.atualizadoEm,
@@ -865,8 +875,12 @@ export const guardarCarteira = mutation({
       const owner = await ctx.db.query("organizacoes").withIndex("by_pagina", q => q.eq("carteira.partnershipId", partnershipId)).first();
       if (owner) throw new ConvexError("Esta página já está ligada a outra empresa.");
     }
-    /* Passar a Ativa sem data de ativação grava agora. */
-    const ativadaEm = a.ativadaEm ?? (a.estado === "ativa" ? (o.carteira?.ativadaEm ?? Date.now()) : o.carteira?.ativadaEm);
+    // On leaving pending, use the time of this transition. A form from
+    // the previous cycle can resubmit its date even after it was cleared.
+    const pending = o.estadoCarteira === "ativacao" || o.carteira?.estado === "ativacao";
+    const previous = pending ? undefined : a.ativadaEm ?? o.carteira?.ativadaEm;
+    const ativadaEm = a.estado === "ativacao" ? undefined
+      : previous ?? (a.estado === "ativa" ? Date.now() : undefined);
     await ctx.db.patch(a.id, {
       carteira: {
         estado: a.estado,

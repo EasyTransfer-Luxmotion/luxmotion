@@ -14,6 +14,20 @@ import { ConvexError } from "convex/values";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 
+export const ESTADOS_CARTEIRA = ["ativacao", "ativa", "semAtividade", "suspensa", "terminada"] as const;
+
+// Older merges left the indexed state and the nested record out of sync.
+// The index determines portfolio membership. Neither side of a pending
+// partnership can supply an activation date from a previous cycle.
+export function portfolioDetails(org?: Pick<Doc<"organizacoes">, "estadoCarteira" | "carteira"> | null): Doc<"organizacoes">["carteira"] {
+  const details = org?.carteira;
+  const estado = ESTADOS_CARTEIRA.find(value => value === org?.estadoCarteira) ?? details?.estado;
+  if (!estado) return;
+  if (details?.estado === estado && estado !== "ativacao") return details;
+  const ativadaEm = estado === "ativacao" || details?.estado === "ativacao" ? undefined : details?.ativadaEm;
+  return { ...details, estado, ativadaEm };
+}
+
 // Both the CRM and the commercial unit editor modify the same hierarchy.
 type Organization = Id<"organizacoes">;
 export async function checkAncestors(ctx: QueryCtx, entity: Organization, child?: Organization) {

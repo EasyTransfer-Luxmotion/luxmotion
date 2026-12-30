@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { facts } from "../convex/lib/orderFacts";
 import { api } from "../convex/_generated/api";
+import type { Id } from "../convex/_generated/dataModel";
 import { ADMIN, ident, trip, writer } from "./partners.fixtures";
 import { makeTest } from "./convex";
 
@@ -177,6 +178,33 @@ test("fleet drivers contribute only to the fleet and missing performance differs
   expect(data.rows).toMatchObject([{ name: "Frota", trips: 2, onTime: 0, acceptance: 0.5 }, { name: "Pessoa", trips: null, onTime: null }]);
   expect(data.totals).toMatchObject({ count: 2, trips: 2, rating: 5, dated: 0, bookings: null });
   expect(JSON.stringify(data)).not.toContain("private@example.test");
+  const grouped = (group: "role" | "subtype") => admin().query(stats.overview, { ...args, group });
+  expect((await grouped("role")).rows).toMatchObject([{ key: "role-operator", count: 2 }]);
+  expect((await grouped("subtype")).rows.map(row => row.key).sort()).toEqual(["sub-11-1", "sub-11-2"]);
+  const person = data.rows.find(row => row.name === "Pessoa")!;
+  const entity = person.key as Id<"contactos">;
+  expect(await admin().query(api.networkProfile.detail, { entity })).toMatchObject({
+    version: 0, primary: "11", subtypes: ["sub-11-1"], roles: ["role-operator"],
+  });
+  expect(await t.run(ctx => ctx.db.query("networkProfiles").first())).toBeNull();
+  await admin().mutation(api.networkProfile.save, { entity, version: 0, primary: "11", secondary: [],
+    roles: [], subtypes: [], values: {} });
+  expect((await grouped("role")).rows.find(r => !r.key)?.count).toBe(1);
+  expect((await grouped("subtype")).rows.find(r => !r.key)?.count).toBe(1);
+  const disabled = await t.run(ctx => ctx.db.insert("networkCatalog", { key: "11", kind: "segment",
+    label: "Transporte", active: false, priority: true, version: 1, updatedAt: today, updatedBy: ADMIN }));
+  expect((await grouped("role")).rows).toMatchObject([{ key: "", count: 2 }]);
+  const primary = await admin().query(stats.overview, { ...args, group: "primary" });
+  expect(primary.rows.find(row => row.key === "11")?.count).toBe(1);
+  await t.run(ctx => ctx.db.delete(disabled));
+  await t.run(async ctx => {
+    for (const [kind, key] of [["role", "role-operator"], ["subtype", "sub-11-2"]] as const) {
+      await ctx.db.insert("networkCatalog", { key, kind, label: key, active: false, priority: true,
+        version: 1, updatedAt: today, updatedBy: ADMIN, ...(kind === "subtype" && { parent: "11" }) });
+    }
+  });
+  expect((await grouped("role")).rows).toMatchObject([{ key: "", count: 2 }]);
+  expect((await grouped("subtype")).rows).toMatchObject([{ key: "", count: 2 }]);
 });
 
 test("the 251st organisation is reachable, including duplicate names at the boundary, with independent batch totals", async () => {

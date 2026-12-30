@@ -230,6 +230,87 @@ describe("Commercial profiles", () => {
 });
 
 describe("Partnership activation", () => {
+  test("merging a pending source into an active indexed company never imports its stale date", async () => {
+    const keep = await organization("Principal", { estadoCarteira: "ativa" });
+    const source = await organization("Origem", { estadoCarteira: "ativacao", carteira: { estado: "ativacao", aceiteEm: 2, ativadaEm: 5 } });
+    await admin().mutation(api.contactos.apagar, { tipo: "organizacoes", id: source, passarPara: keep });
+    const org = await t.run(ctx => ctx.db.get(keep));
+    expect(org).toMatchObject({ estadoCarteira: "ativa", carteira: { estado: "ativa", aceiteEm: 2 } });
+    expect(org?.carteira?.ativadaEm).toBeUndefined();
+  });
+
+  test.each(["ativacao", "ativa"] as const)("the indexed %s state governs old conflicting records without borrowing a date", async estadoCarteira => {
+    const estado = estadoCarteira === "ativa" ? "ativacao" : "ativa";
+    const { id } = await admin().mutation(api.networkEnrollment.enroll, { name: "Divergente", phone: "", email: "", taxId: "" });
+    await t.run(ctx => ctx.db.patch(id, { estadoCarteira, carteira: { estado, aceiteEm: 2, ativadaEm: 5 } }));
+    const card = await admin().query(api.contactos.ficha, { tipo: "organizacoes", id });
+    expect(card?.tipo).toBe("organizacoes");
+    if (card?.tipo === "organizacoes") {
+      expect(card.organizacao.carteira?.estado).toBe(estadoCarteira);
+      expect(card.organizacao.carteira?.ativadaEm).toBeUndefined();
+    }
+    const list = await admin().query(api.contactos.carteira, {});
+    expect(list.find(row => row.id === id)).toMatchObject({ estado: estadoCarteira, ativadaEm: null });
+    const stats = await admin().query(api.networkStats.overview, { view: "portfolio", search: "Divergente", month: "2026-03", page: 0, pageSize: 1 });
+    expect(stats.rows[0]?.partner).toMatchObject({ state: estadoCarteira, activated: null });
+    expect(stats.totals).toMatchObject({ activated: 0, activation: null, starting: estadoCarteira === "ativacao" ? 1 : 0 });
+    await expect(admin().mutation(profile.activate, { entity: id })).rejects.toThrow("ativação");
+    expect((await t.run(ctx => ctx.db.get(id)))?.carteira?.estado).toBe(estado);
+  });
+
+  test("merging a legacy pending partner cannot borrow the source activation", async () => {
+    const keep = await organization("Principal", { estadoCarteira: "ativacao" });
+    const source = await organization("Origem", { estadoCarteira: "ativa", carteira: { estado: "ativa", aceiteEm: 2, ativadaEm: 5 } });
+    await admin().mutation(api.contactos.apagar, { tipo: "organizacoes", id: source, passarPara: keep });
+    const org = await t.run(ctx => ctx.db.get(keep));
+    expect(org).toMatchObject({ estadoCarteira: "ativacao", carteira: { estado: "ativacao", aceiteEm: 2 } });
+    expect(org?.carteira?.ativadaEm).toBeUndefined();
+  });
+
+  test("the CRM hides a stale date and ignores it on a resubmitted activation", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-03-19T13:00Z");
+    vi.setSystemTime(now);
+    const id = await organization("Legado", { estadoCarteira: "ativacao", carteira: { estado: "ativacao", aceiteEm: 2, ativadaEm: 5 } });
+    const info = await admin().query(api.contactos.ficha, { tipo: "organizacoes", id });
+    expect(info?.tipo).toBe("organizacoes");
+    if (info?.tipo === "organizacoes") expect(info.organizacao.carteira?.ativadaEm).toBeUndefined();
+    await admin().mutation(api.contactos.guardarCarteira, { id, estado: "ativa", ativadaEm: 5 });
+    expect((await t.run(ctx => ctx.db.get(id)))?.carteira?.ativadaEm).toBe(now);
+  });
+
+  test("returning a company to pending clears the old activation from the CRM and the next cycle", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-03-19T13:00Z");
+    vi.setSystemTime(now);
+    const { id } = await admin().mutation(api.networkEnrollment.enroll, { name: "Hotel Norte", phone: "", email: "", taxId: "" });
+    const save = api.contactos.guardarCarteira;
+    await admin().mutation(save, { id, estado: "ativa" });
+    await admin().mutation(save, { id, estado: "ativacao", ativadaEm: now });
+    const pending = await admin().query(api.contactos.carteira, {});
+    expect(pending.find(row => row.id === id)?.ativadaEm).toBeNull();
+    vi.advanceTimersByTime(86400000);
+    await admin().mutation(save, { id, estado: "ativa", ativadaEm: now });
+    expect((await t.run(ctx => ctx.db.get(id)))?.carteira?.ativadaEm).toEqual(now + 86400000);
+  });
+
+  test("a pending partner with a legacy date only contributes after explicit activation", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-03-19T13:00Z");
+    vi.setSystemTime(now);
+    const { id } = await admin().mutation(api.networkEnrollment.enroll, { name: "Hotel Teste", phone: "", email: "", taxId: "" });
+    const joined = now - 4 * 86400000;
+    await t.run(ctx => ctx.db.patch(id, { carteira: { estado: "ativacao", aceiteEm: joined, ativadaEm: joined + 1000 } }));
+    const stats = () => admin().query(api.networkStats.overview, { view: "portfolio", month: "2026-03", page: 0, pageSize: 1 });
+    const pending = await stats();
+    expect(pending.rows[0]?.partner).toMatchObject({ state: "ativacao", activated: null });
+    expect(pending.totals).toMatchObject({ activated: 0, activation: null, starting: 1 });
+    await admin().mutation(profile.activate, { entity: id });
+    const active = await stats();
+    expect(active.rows[0]?.partner).toMatchObject({ state: "ativa", activated: now });
+    expect(active.totals).toMatchObject({ activated: 1, activation: 4, starting: 0 });
+  });
+
   test("explicit activation preserves the portfolio data and updates the indicators without a portal change", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-19T13:00Z"));

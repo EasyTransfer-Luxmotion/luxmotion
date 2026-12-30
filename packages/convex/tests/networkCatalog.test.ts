@@ -20,6 +20,14 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 
+test("enrollment rejects invalid email labels and still accepts a valid address with a tag", async () => {
+  for (const email of ["a@exemplo..pt", "a..b@exemplo.pt", "a@-exemplo.pt", "a@exemplo.pt.", "incompleto@"]) {
+    await expect(admin().mutation(register.enroll, { ...company, email })).rejects.toThrow("email");
+  }
+  const { id } = await admin().mutation(register.enroll, { ...company, email: "Ops+QA@Exemplo.pt" });
+  expect((await t.run(ctx => ctx.db.get(id)))?.email).toBe("ops+qa@exemplo.pt");
+});
+
 test("catalog starts complete without a migration and paginates the priority segments", async () => {
   const all = await admin().query(catalog.options, {});
   const entries = (kind: string) => all.filter(e => e.kind === kind);

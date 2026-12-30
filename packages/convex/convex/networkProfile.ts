@@ -5,7 +5,7 @@ import { internalMutation, mutation } from "./functions";
 import { lerAcesso, temCapacidade, verificar } from "./lib/admin";
 import { checkAncestors, inPortfolio, membershipConflict, normalizarEmail, normalizarNome, normalizarTelefone } from "./lib/contactos";
 import { matchesSearch, pageArgs, pageOf } from "./lib/list";
-import { catalogOf, legacySegment, type CatalogEntry } from "./lib/networkCatalog";
+import { catalogOf, commercialSuggestions, type CatalogEntry } from "./lib/networkCatalog";
 import { vEntity, type EntityRef } from "./lib/networkTables";
 
 async function partner(ctx: QueryCtx, entity: EntityRef) {
@@ -75,8 +75,7 @@ export const detail = query({
     const [saved, stored, catalog] = await Promise.all([profileOf(ctx, entity), valuesOf(ctx, entity), catalogOf(ctx)]);
     const answers = { ...saved?.values, ...stored?.values };
     const money = temCapacidade(access, "valores");
-    const suggested = legacySegment(doc);
-    const primary = saved?.primary ?? catalog.find(c => c.kind === "segment" && c.active && c.key === suggested)?.key ?? "";
+    const { primary, roles, subtypes } = saved ?? commercialSuggestions(catalog)(doc);
     const secondary = saved?.secondary ?? [];
     const selected = preview ?? [primary, ...secondary];
     const values: Record<string, string> = {};
@@ -85,7 +84,7 @@ export const detail = query({
       if (Object.prototype.hasOwnProperty.call(answers, field.key)) values[field.key] = answers[field.key]!;
     }
     return {
-      entity, primary, secondary, subtypes: saved?.subtypes ?? [], roles: saved?.roles ?? [],
+      entity, primary, secondary, subtypes, roles,
       company: companyOf(doc),
       region: saved?.region, other: selected.includes("22") ? saved?.other : undefined,
       values, monthlyPotential: money ? saved?.monthlyPotential : undefined, version: saved?.version ?? 0,
@@ -239,7 +238,7 @@ export const activate = mutation({
     }
     const now = Date.now();
     await ctx.db.patch(entity, {
-      carteira: { ...company.carteira, estado: "ativa", ativadaEm: company.carteira?.ativadaEm ?? now },
+      carteira: { ...company.carteira, estado: "ativa", ativadaEm: now },
       estadoCarteira: "ativa", atualizadoEm: Math.max(now, company.atualizadoEm + 1),
     });
   },

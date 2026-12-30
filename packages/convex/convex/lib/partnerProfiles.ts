@@ -1,4 +1,15 @@
 // Client-safe catalog shared by the CRM, registration and partner portal.
+export function validPartnerEmail(raw: string) {
+  const value = raw.trim();
+  if (!value) return true;
+  const [local, domain, extra] = value.split("@");
+  if (!local || !domain || extra !== undefined || value.length > 254 || local.length > 64) return false;
+  if (!local.split(".").every(part => /^[\p{L}\p{N}!#$%&'*+/=?^_`{|}~-]+$/u.test(part))) return false;
+  const labels = domain.split(".");
+  return labels.length >= 2 && labels.every(label => label.length <= 63 &&
+    /^[\p{L}\p{N}]+(?:-+[\p{L}\p{N}]+)*$/u.test(label));
+}
+
 export const PORTAL_SEGMENTS = {
   hotel: "Hotelaria", wedding: "Weddings", agency: "Agências de viagens",
   operator: "Operadores turísticos e DMC", cruise: "Cruzeiros",

@@ -3,7 +3,7 @@ import { query, type QueryCtx } from "./_generated/server";
 import { internalMutation, mutation } from "./functions";
 import { exigirAdmin } from "./lib/admin";
 import { membershipConflict, normalizedTaxId, organizationsByTaxId, unindexedTaxIds, inPortfolio, normalizarEmail, normalizarNome, normalizarTelefone } from "./lib/contactos";
-import { PORTAL_SEGMENTS } from "./lib/partnerProfiles";
+import { PORTAL_SEGMENTS, validPartnerEmail } from "./lib/partnerProfiles";
 import { normaliseSearch } from "./lib/orderFacts";
 import { pageArgs, pageOf } from "./lib/list";
 
@@ -77,7 +77,7 @@ export const enroll = mutation({
     if (partial && !items.length) throw new ConvexError("Não foi possível confirmar a identidade. Verifique o registo no CRM.");
     if (items.length) throw new ConvexError("Já existe uma empresa com este nome, email ou NIF. Confirme a ficha antes de continuar.");
     if (k.normalized.length < 2 || k.name.length > 160) throw new ConvexError("Indique o nome da empresa, até 160 caracteres.");
-    if (a.email.trim() && (!k.email || k.email.length > 254)) throw new ConvexError("Verifique o endereço de email.");
+    if (!validPartnerEmail(a.email)) throw new ConvexError("Verifique o endereço de email.");
     if (a.taxId.trim().length > 64 || (a.taxId.trim() && !/^[A-Z0-9]{4,24}$/.test(k.taxId))) throw new ConvexError("Verifique o número fiscal.");
     if (a.portal && !Object.values(PORTAL_SEGMENTS).some(s => s === a.portal)) throw new ConvexError("Verifique a categoria do portal.");
     const phone = normalizarTelefone(a.phone);

@@ -3,8 +3,8 @@ import type { QueryCtx } from "../_generated/server";
 import { facts, LEAD_TABLES } from "./orderFacts";
 import { paraDia } from "./orderLabels";
 import { commissionFromOf } from "./partnerWallet";
-import { inPortfolio } from "./contactos";
-import { legacySegment } from "./networkCatalog";
+import { inPortfolio, portfolioDetails } from "./contactos";
+import type { commercialSuggestions } from "./networkCatalog";
 import type { EntityRef } from "./networkTables";
 
 type Page = Id<"partnerships">;
@@ -33,7 +33,8 @@ export async function soleOwner(ctx: QueryCtx, entity: Id<"organizacoes">, page:
 
 // Only the two portfolio namespaces, including approved drivers without a
 // company. Old entries do not need a commercial profile to be counted.
-export async function portfolio(ctx: QueryCtx, kind: "organizacoes" | "contactos", canSeeMoney: boolean, batch: Awaited<ReturnType<typeof windowOf>>) {
+export async function portfolio(ctx: QueryCtx, kind: "organizacoes" | "contactos", canSeeMoney: boolean,
+  batch: Awaited<ReturnType<typeof windowOf>>, suggest: ReturnType<typeof commercialSuggestions>) {
   const namespace = namespaceOf(kind);
   const total = kind === "organizacoes" ? batch.companies : batch.people;
   const offset = batch.index * batchSize;
@@ -53,9 +54,10 @@ export async function portfolio(ctx: QueryCtx, kind: "organizacoes" | "contactos
     }
     const org = kind === "organizacoes" ? doc as Org : null;
     const profile = await ctx.db.query("networkProfiles").withIndex("by_entity", q => q.eq("entity", entity)).unique();
-    const primary = profile?.primary || legacySegment(doc) || "";
+    const { primary, subtypes, roles } = profile ?? suggest(doc);
     const region = profile?.region?.trim() || doc.localidade?.trim() || "";
-    const state = org?.carteira?.estado ?? org?.estadoCarteira ?? "ativa";
+    const details = portfolioDetails(org);
+    const state = details?.estado ?? "ativa";
     let joined = org?.carteira?.aceiteEm;
     const application = doc.motorista?.candidatura;
     if (joined == null && application?.estado === "approved") {
@@ -63,7 +65,7 @@ export async function portfolio(ctx: QueryCtx, kind: "organizacoes" | "contactos
       const review = id && await ctx.db.get(id);
       if (review?.status === "approved") joined = review.reviewedAt;
     }
-    const activated = org?.carteira?.ativadaEm;
+    const activated = details?.ativadaEm;
     const linked = org?.carteira?.partnershipId;
     const ambiguous = !!linked && !await soleOwner(ctx, org._id, linked);
     rows.push({
@@ -73,8 +75,8 @@ export async function portfolio(ctx: QueryCtx, kind: "organizacoes" | "contactos
       dimensions: {
         primary: [primary],
         segment: [...new Set([primary, ...(profile?.secondary ?? [])])],
-        subtype: [...new Set(profile?.subtypes ?? [])],
-        role: [...new Set(profile?.roles ?? [])],
+        subtype: [...new Set(subtypes)],
+        role: [...new Set(roles)],
         region: [region],
       },
       potential: canSeeMoney && profile?.monthlyPotential != null ? cents(profile.monthlyPotential) : null,
