@@ -6,7 +6,7 @@ import { legOf } from "./orderFacts";
 import { commissionOf } from "./partnerCommission";
 import { carsOf } from "./serviceCars";
 
-type Totals = Omit<Doc<"agencyResults">, "_id" | "_creationTime" | "month" | "pageId">;
+type Totals = Omit<Doc<"agencyResults">, "_id" | "_creationTime" | "month" | "pageId" | "revision" | "unpriced">;
 type Leg = Totals & { month: string; pageId: Id<"partnerships"> };
 
 export const emptyResults = (): Totals => ({
@@ -78,15 +78,31 @@ export async function resultForOrders(ctx: QueryCtx, orders: readonly Doc<"order
   return asEuros(sums);
 }
 
-async function change(ctx: MutationCtx, row: Leg, sign: 1 | -1) {
+const aggregate = (ctx: QueryCtx, { month, pageId }: Leg) =>
+  ctx.db.query("agencyResults").withIndex("by_month", q => q.eq("month", month).eq("pageId", pageId)).unique();
+
+// Keep only the exceptions, so removing one contribution is reversible
+// without changing historical per-leg records. An absent list on a month
+// with incomplete costs requires verification against the service index.
+function unpricedAfter(old: Doc<"agencyResults"> | null, id: Id<"orders">, unpriced: boolean, missingCosts: number) {
+  if (!missingCosts) return [];
+  const previous = old?.missingCosts ? old.unpriced : [];
+  if (!previous) return undefined;
+  const ids = previous.filter(value => value !== id);
+  if (unpriced) ids.push(id);
+  return ids.length <= 100 ? ids : undefined;
+}
+
+async function change(ctx: MutationCtx, row: Leg, sign: 1 | -1, id: Id<"orders">, unpriced = false) {
   const { month, pageId } = row;
-  const old = await ctx.db.query("agencyResults").withIndex("by_month", q => q.eq("month", month).eq("pageId", pageId)).unique();
+  const old = await aggregate(ctx, row);
   const next = emptyResults();
   if (old) accumulate(next, old);
   accumulate(next, row, sign);
-  if (!old) await ctx.db.insert("agencyResults", { month, pageId, ...next });
+  const update = { ...next, revision: (old?.revision ?? 0) + 1, unpriced: unpricedAfter(old, id, unpriced, next.missingCosts) };
+  if (!old) await ctx.db.insert("agencyResults", { month, pageId, ...update });
   else if (next.completed === 0) await ctx.db.delete(old._id);
-  else await ctx.db.patch(old._id, next);
+  else await ctx.db.patch(old._id, update);
 }
 
 export async function syncResult(ctx: MutationCtx, orderId: Id<"orders">) {
@@ -98,13 +114,25 @@ export async function syncResult(ctx: MutationCtx, orderId: Id<"orders">) {
   if (old?.estimates && next?.estimates && old.pageId === next.pageId && old.revenue === next.revenue) {
     next.commission = old.commission;
   }
-  if (old && next && (Object.keys(next) as (keyof Leg)[]).every(k => next[k] === old[k])) return;
+  const unpriced = order?.totalAmount === undefined;
+  if (old && next && (Object.keys(next) as (keyof Leg)[]).every(k => next[k] === old[k])) {
+    // Unknown and explicit zero have identical cents if the driver cost
+    // is also missing. A change between them still invalidates a declaration.
+    if (!next.revenue && next.missingCosts) {
+      const current = await aggregate(ctx, next);
+      if (current && current.unpriced?.includes(orderId) !== unpriced) {
+        await ctx.db.patch(current._id, { revision: (current.revision ?? 0) + 1,
+          unpriced: unpricedAfter(current, orderId, unpriced, next.missingCosts) });
+      }
+    }
+    return;
+  }
   if (old) {
-    await change(ctx, old, -1);
+    await change(ctx, old, -1, orderId);
     await ctx.db.delete(old._id);
   }
   if (next) {
-    await change(ctx, next, 1);
+    await change(ctx, next, 1, orderId, unpriced);
     await ctx.db.insert("agencyResultRows", { orderId, ...next });
   }
 }

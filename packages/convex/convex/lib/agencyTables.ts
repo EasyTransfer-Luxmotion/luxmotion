@@ -10,7 +10,11 @@ const result = {
 export const agencyTables = {
   // One reversible contribution per completed leg and one sum per page/month.
   agencyResultRows: defineTable({ orderId: v.id("orders"), ...result }).index("by_order", ["orderId"]),
-  agencyResults: defineTable(result).index("by_month", ["month", "pageId"]),
+  agencyResults: defineTable({
+    ...result,
+    revision: v.optional(v.number()),
+    unpriced: v.optional(v.array(v.id("orders"))),
+  }).index("by_month", ["month", "pageId"]),
   agencyResultProgress: defineTable({ cursor: v.union(v.null(), v.string()), done: v.boolean() }),
   // Monetary fields for the credit ledger are integer cents. Only explicit
   // monthly orders participate, never imports or passenger checkouts.

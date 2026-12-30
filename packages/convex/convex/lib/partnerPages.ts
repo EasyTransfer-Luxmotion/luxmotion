@@ -1,6 +1,6 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { normalizarNome } from "./contactos";
+import { membershipConflict, normalizarNome } from "./contactos";
 
 /*
  * Every partner page (partnerships) belongs to a partner: an organisation in
@@ -40,14 +40,15 @@ export async function attachPage(
       .query("organizacoes")
       .withIndex("by_nome_normalizado", (q) => q.eq("nomeNormalizado", normalizarNome(nome)))
       .take(10);
-    /* One with that name and no page of its own; never take another's. */
-    org = same.find((o) => !o.carteira?.partnershipId || o.carteira.partnershipId === page._id) ?? null;
+    // Never create a second company to work around an existing page.
+    if (same.length > 1) return { error: "Há várias empresas com este nome. Abra a ficha correta em Parcerias para criar a página." };
+    org = same[0] ?? null;
     if (!org) {
       const id = await ctx.db.insert("organizacoes", {
         nome,
         nomeNormalizado: normalizarNome(nome),
         etiquetas: [],
-        email: page.contactEmail?.trim() || undefined,
+        email: page.contactEmail?.trim().toLowerCase() || undefined,
         segmento: page.landingTemplate === "wedding-whitelabel" ? "Weddings" : undefined,
         /* «partnerships» would read as a client (relacaoDaOrigem). */
         primeiraOrigem: "manual:parceiros",
@@ -58,6 +59,8 @@ export async function attachPage(
       created = true;
     }
   }
+  const conflict = await membershipConflict(ctx, org);
+  if (conflict) return { error: conflict };
   if (org.carteira?.partnershipId && org.carteira.partnershipId !== page._id) return { error: `${org.nome} já tem outra página.` };
   const estado = org.carteira?.estado ?? (page.status === "active" ? "ativa" : "ativacao");
   await ctx.db.patch(org._id, {

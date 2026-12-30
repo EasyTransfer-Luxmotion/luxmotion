@@ -1,7 +1,7 @@
 import type { GenericDatabaseWriter } from "convex/server";
 import type { DataModel, Doc, Id } from "../_generated/dataModel";
 import { facts, normaliseSearch, type FactEntry } from "./orderFacts";
-import { RELACOES, portfolioLists, relacaoDaOrigem, type Relacao } from "./contactos";
+import { normalizedTaxId, RELACOES, portfolioLists, relacaoDaOrigem, type Relacao } from "./contactos";
 import { tituloDaOrigem } from "./funis";
 
 /*
@@ -237,7 +237,8 @@ export async function onOrgChange(ctx: Writer & { innerDb: GenericDatabaseWriter
   const o = newDoc;
   if (o) {
     const procura = contactSearchText("organizacoes", o);
-    if (o.procura !== procura) await ctx.innerDb.patch(o._id, { procura });
+    const taxKey = o.nif ? normalizedTaxId(o.nif) : undefined;
+    if (o.procura !== procura || o.taxKey !== taxKey) await ctx.innerDb.patch(o._id, { procura, taxKey });
   }
   if (o && changed(oldDoc, newDoc, ["carteira", "primeiraOrigem", "relProprias"])) await refreshRelations(ctx, "organizacoes", o._id);
   /* People show the organisation's name, place, segment and portfolio. */

@@ -1,3 +1,6 @@
+import { networkStatsTables } from "./lib/networkStatsTables";
+import { networkTermsTables } from "./lib/networkTermsTables";
+import { networkTables } from "./lib/networkTables";
 import { opsTables } from "./lib/opsTables";
 import { agencyTables } from "./lib/agencyTables";
 import { travelOpsTables } from "./lib/travelOpsTables";
@@ -63,6 +66,9 @@ export const vQuoteDetails = v.object({
 });
 
 export default defineSchema({
+  ...networkTables,
+  ...networkStatsTables,
+  ...networkTermsTables,
   ...opsTables,
   ...planTables,
   ...travelOpsTables,
@@ -3060,6 +3066,7 @@ export default defineSchema({
     /* Sem acentos, minúsculas, sem «Lda»/«S.A.»: é por aqui que se encontra
        a mesma empresa escrita de outra maneira. */
     nomeNormalizado: v.string(),
+    taxKey: v.optional(v.string()),
     nif: v.optional(v.string()),
     segmento: v.optional(v.string()),
     etiquetas: v.array(v.string()),
@@ -3114,6 +3121,7 @@ export default defineSchema({
   })
     .searchIndex("search_procura", { searchField: "procura" })
     .index("by_nome_normalizado", ["nomeNormalizado"])
+    .index("by_tax_key", ["taxKey", "nif"])
     .index("by_grupo", ["grupoId"])
     .index("by_email", ["email"])
     .index("by_estado_carteira", ["estadoCarteira"])

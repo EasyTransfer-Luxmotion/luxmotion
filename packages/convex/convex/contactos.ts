@@ -4,12 +4,14 @@ import { internalMutation, mutation } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { exigirAdmin, lerAcesso, permite, temCapacidade } from "./lib/admin";
-import { PORTFOLIO_LISTS, RELACOES, inPortfolio, portfolioLists, type PortfolioList, ligarContacto, ligarOrganizacao, normalizarEmail, normalizarNome, normalizarTelefone, relacaoDaOrigem, type Relacao } from "./lib/contactos";
+import { checkAncestors, membershipConflict, normalizedTaxId, organizationsByTaxId, PORTFOLIO_LISTS, RELACOES, inPortfolio, portfolioLists, type PortfolioList, ligarContacto, ligarOrganizacao, normalizarEmail, normalizarNome, normalizarTelefone, relacaoDaOrigem, type Relacao } from "./lib/contactos";
 import { FUNIS, segmentoDaOrigem, tituloDaOrigem, type ChaveFunil } from "./lib/funis";
 import { local } from "./inicio";
 import { facts } from "./lib/orderFacts";
 import { mergedPage } from "./lib/orderList";
 import { welcomeSignup } from "./lib/partnerSignup";
+import { pageArgs, pageBounds } from "./lib/list";
+import { catalogOf, legacySegment } from "./lib/networkCatalog";
 import { portalCategories } from "./lib/partnerProfiles";
 import { displaySegment, PORTAL_SEGMENTS, profileOf } from "./lib/partnerAccess";
 import { contactSortKey, rotuloDaOrigem, type ContactSort } from "./lib/contactFacts";
@@ -103,10 +105,15 @@ const SEARCH_LIMIT = 200;
 type Kind = "organizacoes" | "contactos";
 type Registo = Doc<"contactos"> | Doc<"organizacoes">;
 
-async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolean) {
+async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolean, pages: Map<string, Id<"partnerships">>, commercial = false) {
+  const profile = commercial && inPortfolio(tipo, d)
+    ? await ctx.db.query("networkProfiles").withIndex("by_entity", q => q.eq("entity", d._id)).unique()
+    : null;
+  const primary = commercial ? profile?.primary ?? legacySegment(d) : undefined;
   const euros = (x: number | undefined) => (verValores ? Math.round((x ?? 0) * 100) / 100 : null);
   const comuns = {
     id: d._id as string,
+    ...(primary && { commercialSegments: [primary, ...(profile?.secondary ?? [])] }),
     nome: d.nome,
     email: d.email ?? null,
     telefone: d.telefone ?? null,
@@ -124,17 +131,7 @@ async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolea
   if (tipo === "organizacoes") {
     const o = d as Doc<"organizacoes">;
     const grupo = o.grupoId ? await ctx.db.get(o.grupoId) : null;
-    /* O que se vendeu pela página da parceria: os números da página do
-       parceiro (parceiros.lista). */
-    const pid = o.carteira?.partnershipId;
-    let vendas = 0;
-    let faturado = 0;
-    if (pid) {
-      const ns = [["partner", pid, "outbound"], ["partner", pid, "return"]].map((namespace) => ({ namespace }));
-      const [c, s] = [await facts.countBatch(ctx, ns), await facts.sumBatch(ctx, ns)];
-      vendas = c[0]!;
-      faturado = s[0]! + s[1]!;
-    }
+    if (o.carteira?.partnershipId) pages.set(o._id, o.carteira.partnershipId);
     return {
       ...comuns,
       subtitulo: o.grupoId ? `Estabelecimento de ${grupo?.nome ?? "?"}` : (o.localidade ?? null),
@@ -144,8 +141,8 @@ async function linhaDe(ctx: QueryCtx, tipo: Kind, d: Registo, verValores: boolea
       estabelecimentos: o.nEstabelecimentos ?? 0,
       carteira: o.carteira?.estado ?? null,
       origem: null as string | null,
-      vendasPagina: vendas,
-      faturadoPagina: euros(faturado),
+      vendasPagina: 0,
+      faturadoPagina: euros(0),
     };
   }
   const c = d as Doc<"contactos">;
@@ -181,6 +178,8 @@ export const lista = query({
     relacao: v.optional(vRelacaoLista),
     pesquisa: v.optional(v.string()),
     segmento: v.optional(v.string()),
+    commercialSegment: v.optional(v.string()),
+    withCommercial: v.optional(v.boolean()),
     responsavel: v.optional(v.string()),
     idioma: v.optional(v.string()),
     localidade: v.optional(v.string()),
@@ -208,7 +207,27 @@ export const lista = query({
     /* As opções e as colunas: os valores que já apareceram neste tipo. */
     const facetas = await ctx.db.query("orderFacetValues").withIndex("by_view_dim", (q) => q.eq("view", tipo)).take(2000);
     const de = (dim: string) => facetas.filter((f) => f.dim === dim).map((f) => f.value).sort((x, y) => x.localeCompare(y, "pt"));
+    // Filtering may examine up to SCAN_LIMIT rows. Only the displayed page
+    // needs sales figures, in one aggregate call per measure.
+    const pages = new Map<string, Id<"partnerships">>();
+    const withSales = async (rows: LinhaContacto[]) => {
+      const shown = rows.filter(r => pages.has(r.id));
+      if (!shown.length) return rows;
+      const out = shown.map(row => ({ namespace: ["partner", pages.get(row.id)!, "outbound"] }));
+      const counts = await facts.countBatch(ctx, out);
+      const amounts = verValores ? await facts.sumBatch(ctx, [
+        ...out, ...shown.map(row => ({ namespace: ["partner", pages.get(row.id)!, "return"] })),
+      ]) : [];
+      shown.forEach((row, i) => {
+        row.vendasPagina = counts[i]!;
+        if (verValores) row.faturadoPagina = Math.round((amounts[i]! + amounts[i + shown.length]!) * 100) / 100;
+      });
+      return rows;
+    };
+    const commercial = !!(a.withCommercial || a.commercialSegment) && isPortfolioList(a.relacao);
     const opcoes = {
+      commercialSegments: commercial ? (await catalogOf(ctx))
+        .filter(e => e.kind === "segment").map(e => ({ key: e.key, label: e.label, active: e.active })) : [],
       segmentos: de("segmento"),
       responsaveis: de("responsavel"),
       idiomas: de("idioma"),
@@ -231,6 +250,7 @@ export const lista = query({
     const termos = semAcentos(a.pesquisa ?? "").split(/\s+/).filter(Boolean);
     const agora = Date.now();
     const filtra = (l: LinhaContacto) => {
+      if (a.commercialSegment && !l.commercialSegments?.includes(a.commercialSegment)) return false;
       if (a.segmento && l.segmento !== a.segmento) return false;
       if (a.responsavel && l.responsavel !== a.responsavel) return false;
       if (a.idioma && l.idioma !== a.idioma) return false;
@@ -250,7 +270,7 @@ export const lista = query({
       }
       return true;
     };
-    const comFiltros = Boolean(a.segmento || a.responsavel || a.idioma || a.localidade || a.etiqueta || a.origem || a.carteira || a.reservas || a.pedidos || a.ultima);
+    const comFiltros = Boolean(a.commercialSegment || a.segmento || a.responsavel || a.idioma || a.localidade || a.etiqueta || a.origem || a.carteira || a.reservas || a.pedidos || a.ultima);
     const porPagina = Math.min(Math.max(1, Math.floor(a.porPagina)), 100);
     const naRelacao = (d: Registo) =>
       rel === "all" ||
@@ -282,13 +302,13 @@ export const lista = query({
       docs = [...encontrados.values()].sort(comparar);
       const linhas = [];
       for (const d of docs) {
-        const l = await linhaDe(ctx, tipo, d, verValores);
+        const l = await linhaDe(ctx, tipo, d, verValores, pages, commercial);
         if (filtra(l)) linhas.push(l);
       }
       total = linhas.length;
       const paginas = Math.max(1, Math.ceil(total / porPagina));
       pagina = Math.min(pagina, paginas - 1);
-      return { tipo, linhas: linhas.slice(pagina * porPagina, (pagina + 1) * porPagina), total, aproximado, totalSemFiltros, pagina, paginas, porPagina, opcoes, colunas, verValores };
+      return { tipo, linhas: await withSales(linhas.slice(pagina * porPagina, (pagina + 1) * porPagina)), total, aproximado, totalSemFiltros, pagina, paginas, porPagina, opcoes, colunas, verValores };
     }
     if (!comFiltros) {
       /* Every sort of a relation holds the same rows. */
@@ -298,8 +318,8 @@ export const lista = query({
       const ids = total ? await mergedPage(ctx, [ns], [total], {}, sentido, pagina * porPagina, porPagina) : [];
       docs = (await Promise.all(ids.map((id) => ctx.db.get(id as Id<"contactos">)))).filter((d): d is Doc<"contactos"> => d !== null) as Registo[];
       const linhas = [];
-      for (const d of docs) linhas.push(await linhaDe(ctx, tipo, d, verValores));
-      return { tipo, linhas, total, aproximado, totalSemFiltros, pagina, paginas, porPagina, opcoes, colunas, verValores };
+      for (const d of docs) linhas.push(await linhaDe(ctx, tipo, d, verValores, pages, commercial));
+      return { tipo, linhas: await withSales(linhas), total, aproximado, totalSemFiltros, pagina, paginas, porPagina, opcoes, colunas, verValores };
     }
     /* Com filtros: pela ordem pedida, a filtrar, até SCAN_LIMIT. */
     const linhas: LinhaContacto[] = [];
@@ -312,7 +332,7 @@ export const lista = query({
       for (const i of r.page) {
         const d = (await ctx.db.get(i.id as Id<"contactos">)) as Registo | null;
         if (!d) continue;
-        const l = await linhaDe(ctx, tipo, d, verValores);
+        const l = await linhaDe(ctx, tipo, d, verValores, pages, commercial);
         if (filtra(l)) linhas.push(l);
       }
       cursor = r.cursor;
@@ -325,7 +345,7 @@ export const lista = query({
     aproximado = !fim;
     const paginas = Math.max(1, Math.ceil(total / porPagina));
     pagina = Math.min(pagina, paginas - 1);
-    return { tipo, linhas: linhas.slice(pagina * porPagina, (pagina + 1) * porPagina), total, aproximado, totalSemFiltros, pagina, paginas, porPagina, opcoes, colunas, verValores };
+    return { tipo, linhas: await withSales(linhas.slice(pagina * porPagina, (pagina + 1) * porPagina)), total, aproximado, totalSemFiltros, pagina, paginas, porPagina, opcoes, colunas, verValores };
   },
 });
 
@@ -406,9 +426,28 @@ function semFaturacao<T extends { motorista?: { faturacao?: unknown } }>(d: T, v
   return { ...d, motorista: resto };
 }
 
+export const partnerPeople = query({
+  args: { id: v.id("organizacoes"), ...pageArgs },
+  handler: async (ctx, args) => {
+    await exigirAdmin(ctx, "parcerias", "ver");
+    await exigirAdmin(ctx, "contactos", "ver");
+    const company = await ctx.db.get(args.id);
+    if (!company || !inPortfolio("organizacoes", company)) return null;
+    const people = ctx.db.query("contactos").withIndex("by_organizacao", q => q.eq("organizacaoId", args.id));
+    const total = company.nPessoas ?? (await people.take(1001)).length;
+    const bounds = pageBounds(total, args);
+    const start = bounds.page * bounds.pageSize;
+    const rows = await ctx.db.query("contactos").withIndex("by_organizacao", q => q.eq("organizacaoId", args.id))
+      .take(start + bounds.pageSize);
+    return { ...bounds, rows: rows.slice(start).map(p => ({
+      id: p._id, name: p.nome, role: p.funcao, email: p.email, phone: p.telefone,
+    })) };
+  },
+});
+
 export const ficha = query({
-  args: { tipo: vTipo, id: v.string() },
-  handler: async (ctx, { tipo, id }) => {
+  args: { tipo: vTipo, id: v.string(), includeUnits: v.optional(v.boolean()), includePeople: v.optional(v.boolean()) },
+  handler: async (ctx, { tipo, id, includeUnits, includePeople }) => {
     /* Parcerias opens its partners without Contactos; the rest stays Contactos'. */
     const acesso = await lerAcesso(ctx);
     if (!permite(acesso, "contactos", "ver")) {
@@ -417,21 +456,26 @@ export const ficha = query({
       const d = nid ? await ctx.db.get(nid) : null;
       if (d && !inPortfolio(tipo, d as Registo)) throw new ConvexError("Sem permissão para ver este contacto.");
     }
-    const verFaturacao = permite(await lerAcesso(ctx), "candidaturas");
+    const verFaturacao = permite(acesso, "candidaturas");
+    const contacts = permite(acesso, "contactos", "ver");
+    const values = temCapacidade(acesso, "valores");
     if (tipo === "organizacoes") {
       const oid = ctx.db.normalizeId("organizacoes", id);
       const o = oid ? await ctx.db.get(oid) : null;
       if (!o) return null;
-      const grupo = o.grupoId ? await ctx.db.get(o.grupoId) : null;
-      const estabelecimentos = await ctx.db.query("organizacoes").withIndex("by_grupo", (q) => q.eq("grupoId", o._id)).collect();
-      const pessoas = await ctx.db.query("contactos").withIndex("by_organizacao", (q) => q.eq("organizacaoId", o._id)).collect();
+      const grupo = contacts && o.grupoId ? await ctx.db.get(o.grupoId) : null;
+      const estabelecimentos = !contacts || includeUnits === false ? [] : await ctx.db.query("organizacoes").withIndex("by_grupo", (q) => q.eq("grupoId", o._id)).collect();
+      const people = ctx.db.query("contactos").withIndex("by_organizacao", q => q.eq("organizacaoId", o._id));
+      const pessoas = contacts && includePeople !== false ? await people.collect() : [];
+      const hasPeople = contacts && (includePeople === false ? !!(await people.first()) : pessoas.length > 0);
       const pagina = o.carteira?.partnershipId ? await ctx.db.get(o.carteira.partnershipId) : null;
       return {
         tipo,
-        organizacao: { ...semFaturacao(o, verFaturacao), id: o._id as string },
+        organizacao: { ...semFaturacao(o, verFaturacao), gasto: values ? o.gasto : undefined, id: o._id as string },
         perfilPortal: o.carteira && !o.motorista ? profileOf(o.segmento, pagina?.landingTemplate).profile : null,
         grupo: grupo ? { id: grupo._id as string, nome: grupo.nome } : null,
         estabelecimentos: estabelecimentos.map((e) => ({ id: e._id as string, nome: e.nome, localidade: e.localidade ?? null })),
+        hasPeople,
         pessoas: pessoas.map((p) => ({ id: p._id as string, nome: p.nome, funcao: p.funcao ?? null, email: p.email ?? null, telefone: p.telefone ?? null })),
         cartoes: await cartoesDe(ctx, { organizacaoId: o._id }),
         reservas: await reservasDe(ctx, { organizacaoId: o._id }),
@@ -445,7 +489,7 @@ export const ficha = query({
     const o = c.organizacaoId ? await ctx.db.get(c.organizacaoId) : null;
     return {
       tipo,
-      contacto: { ...semFaturacao(c, verFaturacao), id: c._id as string },
+      contacto: { ...semFaturacao(c, verFaturacao), gasto: values ? c.gasto : undefined, id: c._id as string },
       organizacao: o ? { id: o._id as string, nome: o.nome } : null,
       cartoes: await cartoesDe(ctx, { contactoId: c._id }),
       reservas: await reservasDe(ctx, { contactoId: c._id }),
@@ -505,8 +549,33 @@ function limpo(s: string | undefined) {
   return s?.trim() || undefined;
 }
 
+// Do not introduce a second copy of a partner via the older contact editor.
+// A group can have many establishments with its billing identifier.
+async function checkIdentity(ctx: QueryCtx, data: { nome: string; nomeNormalizado: string; nif?: string; grupoId?: Id<"organizacoes"> },
+  current?: Doc<"organizacoes">) {
+  const owner = current && inPortfolio("organizacoes", current);
+  if (current?.grupoId && !data.grupoId && owner) {
+    const conflict = await membershipConflict(ctx, { ...current, ...data }, "detach");
+    if (conflict) throw new ConvexError(conflict);
+  }
+  if (data.nomeNormalizado && data.nomeNormalizado !== current?.nomeNormalizado) {
+    const sameName = await ctx.db.query("organizacoes").withIndex("by_nome_normalizado",
+      q => q.eq("nomeNormalizado", data.nomeNormalizado)).take(20);
+    if (sameName.some(o => o._id !== current?._id && (owner || inPortfolio("organizacoes", o)))) {
+      throw new ConvexError("Já existe uma ficha com este nome. Confirme a empresa em Parcerias.");
+    }
+  }
+  if (!data.grupoId && data.nif && normalizedTaxId(data.nif) !== normalizedTaxId(current?.nif)) {
+    const sameTaxId = await organizationsByTaxId(ctx, data.nif);
+    if (sameTaxId.partial) throw new ConvexError("A verificação do NIF está incompleta. Confirme a indexação das fichas antigas.");
+    if (sameTaxId.rows.some(o => o._id !== current?._id && !o.grupoId && (owner || inPortfolio("organizacoes", o)))) {
+      throw new ConvexError("Já existe uma ficha com este NIF. Confirme a empresa em Parcerias.");
+    }
+  }
+}
+
 export const guardarOrganizacao = mutation({
-  args: { id: v.optional(v.id("organizacoes")), ...vOrg, relacao: v.optional(vRelacao) },
+  args: { id: v.optional(v.id("organizacoes")), expectedUpdatedAt: v.optional(v.number()), ...vOrg, relacao: v.optional(vRelacao) },
   handler: async (ctx, a) => {
     await exigirAdmin(ctx, "contactos", "editar");
     const nome = a.nome.trim().replace(/\s+/g, " ");
@@ -518,6 +587,7 @@ export const guardarOrganizacao = mutation({
     if (a.grupoId && !grupoId) erros.grupoId = "Esse grupo já não existe.";
     if (grupoId && a.id && grupoId === a.id) erros.grupoId = "Uma organização não pode ser grupo de si própria.";
     if (Object.keys(erros).length) throw new ConvexError({ tipo: "validacao", erros });
+    if (grupoId) await checkAncestors(ctx, grupoId, a.id);
     const dados = {
       nome,
       nomeNormalizado: normalizarNome(nome),
@@ -539,6 +609,11 @@ export const guardarOrganizacao = mutation({
     if (a.id) {
       const current = await ctx.db.get(a.id);
       if (!current) throw new ConvexError("Esta organização já não existe.");
+      if ((a.expectedUpdatedAt !== undefined || current.grupoId || grupoId) && current.atualizadoEm !== a.expectedUpdatedAt) {
+        throw new ConvexError("A organização foi alterada entretanto. Volte a abrir a ficha antes de guardar.");
+      }
+      dados.atualizadoEm = Math.max(dados.atualizadoEm, current.atualizadoEm + 1);
+      await checkIdentity(ctx, dados, current);
       if (current.carteira && !current.motorista && dados.segmento !== current.segmento &&
           !Object.values(PORTAL_SEGMENTS).some(segment => segment === dados.segmento)) {
         throw new ConvexError("Escolha uma categoria do portal entre " + Object.values(portalCategories).map(c => c.label).join(", ") + ".");
@@ -546,10 +621,28 @@ export const guardarOrganizacao = mutation({
       await ctx.db.patch(a.id, dados);
       return a.id;
     }
+    await checkIdentity(ctx, dados);
     /* Criada numa sub-aba (Clientes, Parceiros, Motoristas): fica lá. */
     return await ctx.db.insert("organizacoes", { ...dados, primeiraOrigem: a.relacao ? `manual:${a.relacao}` : "manual", criadoEm: Date.now() });
   },
 });
+
+async function hasCommercialHistory(ctx: QueryCtx, entity: Id<"contactos"> | Id<"organizacoes">) {
+  const company = ctx.db.normalizeId("organizacoes", entity);
+  return (await Promise.all([
+    ctx.db.query("networkProfiles").withIndex("by_entity", q => q.eq("entity", entity)).first(),
+    ctx.db.query("networkTerms").withIndex("by_entity", q => q.eq("entity", entity)).first(),
+    ctx.db.query("networkTerms").withIndex("by_supplier", q => q.eq("supplier", entity)).first(),
+    ctx.db.query("networkTerms").withIndex("by_referred", q => q.eq("referred", entity)).first(),
+    company && ctx.db.query("networkCosts").withIndex("by_entity", q => q.eq("entity", company)).first(),
+  ])).some(Boolean);
+}
+
+async function protectPartner(ctx: QueryCtx, contact: Doc<"contactos">, next?: Id<"organizacoes">) {
+  if (next && !contact.organizacaoId && await hasCommercialHistory(ctx, contact._id)) {
+    throw new ConvexError("Esta associação retiraria da carteira um parceiro com histórico comercial. Mantenha a ficha independente.");
+  }
+}
 
 export const guardarContacto = mutation({
   args: {
@@ -592,7 +685,9 @@ export const guardarContacto = mutation({
       atualizadoEm: Date.now(),
     };
     if (a.id) {
-      if (!(await ctx.db.get(a.id))) throw new ConvexError("Este contacto já não existe.");
+      const current = await ctx.db.get(a.id);
+      if (!current) throw new ConvexError("Este contacto já não existe.");
+      await protectPartner(ctx, current, dados.organizacaoId);
       await ctx.db.patch(a.id, dados);
       return a.id;
     }
@@ -617,6 +712,7 @@ async function passarEApagar(ctx: MutationCtx, tipo: "organizacoes" | "contactos
       const m = ctx.db.normalizeId("contactos", manter), x = ctx.db.normalizeId("contactos", apagar);
       const cm = m && (await ctx.db.get(m)), cx = x && (await ctx.db.get(x));
       if (!cm || !cx) throw new ConvexError("Um dos contactos já não existe.");
+      await protectPartner(ctx, cm, cm.organizacaoId ?? cx.organizacaoId);
       await ctx.db.patch(cm._id, {
         email: cm.email ?? cx.email,
         telefone: cm.telefone ?? cx.telefone,
@@ -638,6 +734,7 @@ async function passarEApagar(ctx: MutationCtx, tipo: "organizacoes" | "contactos
     if (!om || !ox) throw new ConvexError("Uma das organizações já não existe.");
     /* The page goes with the partner that stays (lib/partnerPages.ts); two
        pages can't both stay. */
+    await checkAncestors(ctx, om._id, ox._id);
     const pageX = ox.carteira?.partnershipId;
     if (pageX && om.carteira?.partnershipId && om.carteira.partnershipId !== pageX) {
       throw new ConvexError("As duas têm página de parceiro: apague primeiro uma delas.");
@@ -690,6 +787,11 @@ export const apagar = mutation({
   args: { tipo: vTipo, id: v.string(), passarPara: v.optional(v.string()) },
   handler: async (ctx, { tipo, id, passarPara }) => {
     await exigirAdmin(ctx, "contactos", "editar", "apagar");
+    // Keep references (including historical agreements) attached to the retained record.
+    const entity = ctx.db.normalizeId(tipo, id);
+    if (entity && await hasCommercialHistory(ctx, entity)) {
+      throw new ConvexError("Esta ficha tem histórico comercial. Mantenha-a como destino se juntar registos.");
+    }
     if (passarPara) {
       await passarEApagar(ctx, tipo, passarPara, id);
       return null;
@@ -755,8 +857,14 @@ export const guardarCarteira = mutation({
     await exigirAdmin(ctx, "parcerias", "editar");
     const o = await ctx.db.get(a.id);
     if (!o) throw new ConvexError("Esta organização já não existe.");
+    const conflict = await membershipConflict(ctx, o);
+    if (conflict) throw new ConvexError(conflict);
     const partnershipId = a.partnershipId ? ctx.db.normalizeId("partnerships", a.partnershipId) : null;
     if (a.partnershipId && !partnershipId) throw new ConvexError("Essa página de parceiro já não existe.");
+    if (partnershipId && partnershipId !== o.carteira?.partnershipId) {
+      const owner = await ctx.db.query("organizacoes").withIndex("by_pagina", q => q.eq("carteira.partnershipId", partnershipId)).first();
+      if (owner) throw new ConvexError("Esta página já está ligada a outra empresa.");
+    }
     /* Passar a Ativa sem data de ativação grava agora. */
     const ativadaEm = a.ativadaEm ?? (a.estado === "ativa" ? (o.carteira?.ativadaEm ?? Date.now()) : o.carteira?.ativadaEm);
     await ctx.db.patch(a.id, {
@@ -801,6 +909,8 @@ export async function ativarCarteira(ctx: MutationCtx, n: Doc<"negocios">) {
     await welcomeSignup(ctx, n, o._id, true);
     return;
   }
+  const conflict = await membershipConflict(ctx, o);
+  if (conflict) throw new ConvexError(conflict);
   /* O segmento do cartão: escolhido à mão, ou o da origem (o tipo de
      parceiro da lead, a candidatura). */
   let tipoParceiro: string | undefined;

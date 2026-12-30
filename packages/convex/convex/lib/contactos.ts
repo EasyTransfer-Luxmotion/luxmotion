@@ -10,8 +10,68 @@
  * (contactos.duplicados), e quem decide é a equipa.
  */
 
-import type { MutationCtx } from "../_generated/server";
-import type { Id } from "../_generated/dataModel";
+import { ConvexError } from "convex/values";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
+import type { Doc, Id } from "../_generated/dataModel";
+
+// Both the CRM and the commercial unit editor modify the same hierarchy.
+type Organization = Id<"organizacoes">;
+export async function checkAncestors(ctx: QueryCtx, entity: Organization, child?: Organization) {
+  const seen = new Set<Organization>();
+  let ancestor: Organization | undefined = entity;
+  while (ancestor) {
+    if (ancestor === child || seen.has(ancestor) || seen.size >= 64) {
+      throw new ConvexError("Esta ligação criaria um ciclo ou excederia o limite de grupos.");
+    }
+    seen.add(ancestor);
+    const group: Doc<"organizacoes"> | null = await ctx.db.get(ancestor);
+    if (!group) throw new ConvexError("A organização do grupo já não existe.");
+    ancestor = group.grupoId;
+  }
+}
+
+export function normalizedTaxId(value?: string) {
+  return value?.trim().toUpperCase().replace(/[\s.-]/g, "").replace(/^PT(?=\d{9}$)/, "") || "";
+}
+
+// The index keeps the original billing identifier intact. Until the backfill
+// finishes, include old records with a non-empty NIF and no normalized key.
+export function unindexedTaxIds(ctx: QueryCtx) {
+  return ctx.db.query("organizacoes").withIndex("by_tax_key", q =>
+    q.eq("taxKey", undefined).gt("nif", ""));
+}
+
+export async function organizationsByTaxId(ctx: QueryCtx, value: string) {
+  const clean = normalizedTaxId(value);
+  if (!clean) return { rows: [], partial: false };
+  const [indexed, legacy] = await Promise.all([
+    ctx.db.query("organizacoes").withIndex("by_tax_key", q => q.eq("taxKey", clean)).take(101),
+    unindexedTaxIds(ctx).take(501),
+  ]);
+  const rows = [...indexed, ...legacy.filter(o => normalizedTaxId(o.nif) === clean)];
+  return { rows, partial: indexed.length > 100 || legacy.length > 500 };
+}
+
+// All paths promoting an existing CRM entry must check the selected
+// record, even when the operator searched by a different identifier.
+// Establishments may legitimately share the group's billing identity.
+export async function membershipConflict(ctx: QueryCtx, org: Doc<"organizacoes">, action: "enroll" | "detach" = "enroll") {
+  const member = inPortfolio("organizacoes", org);
+  if (action === "detach" ? !member : org.grupoId || member) return;
+  const name = normalizarNome(org.nome);
+  const [byName, byTaxId] = await Promise.all([
+    name.length >= 2 ? ctx.db.query("organizacoes")
+      .withIndex("by_nome_normalizado", q => q.eq("nomeNormalizado", name)).take(101) : [],
+    organizationsByTaxId(ctx, org.nif ?? ""),
+  ]);
+  if ([...byName, ...byTaxId.rows].some(other =>
+    other._id !== org._id && !other.grupoId && inPortfolio("organizacoes", other))) {
+    return "Já existe uma parceria com este nome ou NIF. Confirme a ficha que está na carteira.";
+  }
+  if (byTaxId.partial || byName.length > 100) {
+    return "Verificação de identidade incompleta. Confirme a identificação das fichas antigas.";
+  }
+}
 
 export function normalizarEmail(email: string | undefined | null): string | undefined {
   const e = email?.trim().toLowerCase();
