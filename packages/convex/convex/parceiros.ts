@@ -8,6 +8,7 @@ import { attachPage, partnerOfPage } from "./lib/partnerPages";
 import { urlDaImagem } from "./lib/imagens";
 import { frotaVisivel, reachOf } from "./lib/frota";
 import { facts, isTour } from "./lib/orderFacts";
+import { deIndice, indiceDia } from "./lib/orderLabels";
 
 /*
  * Parceiros no dashboard (E4): as parcerias (a página de marca branca em
@@ -230,6 +231,76 @@ function nomeDoPedido(p: Pedido): string {
   const d = p.doc as { fullName?: string; name?: string; email?: string };
   return d.fullName?.trim() || d.name?.trim() || d.email || "—";
 }
+
+// Partition inclusive Lisbon dates. Clip the first and last calendar
+// buckets so the chart and its totals always describe the same interval.
+function activityBuckets(start: string, end: string) {
+  const first = indiceDia(start);
+  const last = indiceDia(end);
+  const days = last - first + 1;
+  const granularity = days <= 35 ? "dia" : days <= 140 ? "semana" : days <= 1827 ? "mes" : "ano";
+  const labels: string[] = [];
+  const edges: number[] = [];
+  for (let day = start; day <= end;) {
+    edges.push(inicioEmLisboa(day));
+    const month = day.slice(0, 7);
+    const year = day.slice(0, 4);
+    labels.push(granularity === "ano" ? year : granularity === "mes" ? month : day);
+    if (granularity === "ano") day = `${Number(year) + 1}-01-01`;
+    else if (granularity === "mes") day = somarMeses(month, 1) + "-01";
+    else day = deIndice(indiceDia(day) + (granularity === "dia" ? 1 : 7));
+  }
+  edges.push(inicioEmLisboa(deIndice(last + 1)));
+  const ranges = labels.map((_, i) => ({
+    lower: { key: edges[i]!, inclusive: true },
+    upper: { key: edges[i + 1]!, inclusive: false },
+  }));
+  return { granularity, labels, ranges } as const;
+}
+
+function validActivityDay(day: string) {
+  return /^(19|20|21)\d{2}-\d{2}-\d{2}$/.test(day) && deIndice(indiceDia(day)) === day;
+}
+
+export const activity = query({
+  args: { id: v.string(), start: v.optional(v.string()), end: v.string() },
+  handler: async (ctx, { id, start, end }) => {
+    await exigirAdmin(ctx, "parcerias", "ver");
+    const values = temCapacidade(await lerAcesso(ctx), "valores");
+    const page = ctx.db.normalizeId("partnerships", id);
+    if (!page || !(await ctx.db.get(page))) return null;
+    if (!validActivityDay(end) || (start !== undefined && (!validActivityDay(start) || start > end))) {
+      throw new ConvexError("Verifique as datas da atividade.");
+    }
+    const outbound = ["partner", page, "outbound"];
+    const inbound = ["partner", page, "return"];
+    const leads = ["partnerLead", page];
+    if (!start) {
+      const first = await Promise.all([outbound, inbound, leads].map(namespace => facts.min(ctx, { namespace })));
+      const earliest = Math.min(...first.map(row => row ? Number(row.key) : Infinity));
+      start = Number.isFinite(earliest) ? diaLisboa.format(earliest) : end;
+      if (start > end || !validActivityDay(start)) start = end;
+    }
+    const { granularity, labels, ranges } = activityBuckets(start, end);
+    const batch = (namespace: string[]) => ranges.map(bounds => ({ namespace, bounds }));
+    const [bookings, requests, amounts] = await Promise.all([
+      facts.countBatch(ctx, batch(outbound)),
+      facts.countBatch(ctx, batch(leads)),
+      values ? facts.sumBatch(ctx, [...batch(outbound), ...batch(inbound)]) : null,
+    ]);
+    const sum = (items: number[]) => items.reduce((total, value) => total + value, 0);
+    const count = sum(bookings);
+    const revenue = amounts ? sum(amounts) : null;
+    return {
+      start, end, granularity, labels, bookings, requests,
+      totals: {
+        bookings: count, requests: sum(requests),
+        revenue: revenue === null ? null : centimos(revenue),
+        average: revenue !== null && count ? centimos(revenue / count) : null,
+      },
+    };
+  },
+});
 
 export const detalhe = query({
   /* O mês de hoje vem do browser (AAAA-MM), como nos contadores: a resposta
