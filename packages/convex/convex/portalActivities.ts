@@ -112,7 +112,7 @@ export const fleet = query({
       if (row.status === "available") {
         available++;
         seats += row.seats ?? 0;
-        if (row.seats) capacity[row.seats]++;
+        if (row.seats) capacity[row.seats] = (capacity[row.seats] ?? 0) + 1;
       }
       if (status === "all" ? row.status === "archived" : row.status !== status) continue;
       if (!term || [row.plate, row.categoria, row.marca + " " + row.modelo].some(s => plateOf(s).includes(term))) matching.push(row);
@@ -315,6 +315,11 @@ function checkedPlace(placeId: string | undefined, place?: Infer<typeof activity
   return place;
 }
 
+async function resolvePlace(id: string, session?: string) {
+  const { placeId, name, address, lat, lng, kind } = await placeDetails(id, session);
+  return checkedPlace(id, { placeId, name: name.trim() || undefined, address: address.trim(), lat, lng, kind });
+}
+
 export const save = action({
   args: input,
   handler: async (ctx, a): Promise<string> => {
@@ -328,13 +333,11 @@ export const save = action({
     if (replay) return replay;
     let origin: Infer<typeof activityPlace> | undefined;
     if (a.plan && a.plan.originId !== previousOriginId && a.plan.originId !== previousPlaceId) {
-      const { placeId, address, lat, lng, kind } = await placeDetails(a.plan.originId, a.plan.session);
-      origin = checkedPlace(a.plan.originId, { placeId, address: address.trim(), lat, lng, kind });
+      origin = await resolvePlace(a.plan.originId, a.plan.session);
     }
     let place: Infer<typeof activityPlace> | undefined;
     if (a.placeId && a.placeId !== previousPlaceId && a.placeId !== previousOriginId) {
-      const { placeId, address, lat, lng, kind } = await placeDetails(a.placeId, a.session);
-      place = checkedPlace(a.placeId, { placeId, address: address.trim(), lat, lng, kind });
+      place = await resolvePlace(a.placeId, a.session);
     }
     return ctx.runMutation(internal.portalActivities.write, { ...args, expected: scope, place, origin });
   },

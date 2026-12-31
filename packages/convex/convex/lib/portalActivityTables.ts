@@ -6,7 +6,7 @@ export const activityScope = {
 };
 export const activityStatus = v.union(v.literal("open"), v.literal("ready"), v.literal("done"));
 export const activityPlace = v.object({
-  placeId: v.string(), address: v.string(), lat: v.number(), lng: v.number(),
+  placeId: v.string(), name: v.optional(v.string()), address: v.string(), lat: v.number(), lng: v.number(),
   kind: v.optional(v.union(v.literal("airport"), v.literal("hotel"), v.literal("station"), v.literal("address"))),
 });
 const capacity = { seats: v.number(), factor: v.optional(v.number()), largeBoards: v.optional(v.number()) };

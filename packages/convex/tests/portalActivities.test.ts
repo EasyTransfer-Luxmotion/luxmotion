@@ -228,9 +228,22 @@ test("the fleet counts a registration only once, regardless of spacing or punctu
   });
   expect(await school.as.query(activities.fleet, fleetPage)).toMatchObject({ vehicles: 1, total: 1 });
 });
-function location(types = ["airport"], address = "Faro, Portugal") {
-  return Response.json({ types, formattedAddress: address, location: { latitude: 37, longitude: -8 } });
+function location(types = ["airport"], address = "Faro, Portugal", name?: string) {
+  return Response.json({ types, formattedAddress: address, displayName: { text: name }, location: { latitude: 37, longitude: -8 } });
 }
+
+test("keeps Google names separate from postal addresses in the list, detail and reversed route", async () => {
+  google.mockResolvedValueOnce(location(["airport"], "Alameda das Comunidades Portuguesas", "Aeroporto de Lisboa"))
+    .mockResolvedValueOnce(location(["train_station"], "1990-233 Lisboa, Portugal", "Estação Oriente"));
+  const id = await school.as.action(activities.save, request);
+  const origin = { name: "Aeroporto de Lisboa", address: "Alameda das Comunidades Portuguesas", placeId: request.plan.originId };
+  const destination = { name: "Estação Oriente", address: "1990-233 Lisboa, Portugal", placeId: request.placeId };
+  expect((await school.as.query(activities.list, page)).rows[0]).toMatchObject({ place: destination, plan: { origin } });
+  await school.as.action(activities.save, { ...request, id, requestId: "reverse", version: 1, placeId: request.plan.originId,
+    plan: { ...request.plan, originId: request.placeId } });
+  expect(await school.as.query(activities.detail, { id, key: request.key })).toMatchObject({ place: origin, plan: { origin: destination } });
+  expect(google).toHaveBeenCalledTimes(2);
+});
 
 test("only Google supplies the address, coordinates and kind, with no lookup on a retry or unchanged place", async () => {
   google.mockResolvedValueOnce(location(["hotel"], "Origem")).mockResolvedValueOnce(location()).mockResolvedValueOnce(location(["hotel"], "Rua do Mar"));
