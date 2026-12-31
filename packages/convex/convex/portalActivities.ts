@@ -2,13 +2,13 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { internalMutation } from "./functions";
+import { internalMutation, mutation } from "./functions";
 import { lisbonClock, lisbonToEpoch } from "./lib/automations/format";
 import { placeDetails } from "./lib/googleMaps";
-import { pageArgs, pageBounds, stripAccents } from "./lib/list";
+import { pageArgs, pageBounds, pageOf, stripAccents } from "./lib/list";
 import { facts } from "./lib/orderFacts";
 import { requirePartner } from "./lib/partnerAccess";
-import { activityFields, activityPlace, activityScope, activityStatus, planInput } from "./lib/portalActivityTables";
+import { activityFields, activityPlace, activityScope, activityStatus, fleetFields, fleetStatus, planInput } from "./lib/portalActivityTables";
 
 import { isSegmentKey } from "./lib/portalSegments";
 import { schedule } from "./lib/transportPlan";
@@ -42,6 +42,134 @@ export const detail = query({
   handler: async (ctx, { key, id }) => {
     const activity = await owned(ctx, await access(ctx, key), id);
     return activity ? row(activity) : null;
+  },
+});
+
+type Vehicle = Pick<Doc<"portalFleetVehicles">, "marca" | "modelo" | "matricula" | "categoria" | "plate" | "version"> & {
+  seats: number | null;
+  status: Infer<typeof fleetStatus> | "unknown";
+};
+// Legacy applications accepted free text, including slashes and typographic dashes.
+const plateText = (s: string) => s.trim().toUpperCase().replace(/[\p{Pd}\/−]/gu, "-").replace(/\s+/g, " ");
+const plateOf = (s: string) => stripAccents(plateText(s)).toUpperCase().replace(/[ .-]+/g, "");
+function vehicleRow({ marca, modelo, matricula, categoria, plate, version, seats, status }: Vehicle): Vehicle {
+  return { marca, modelo, matricula, categoria, plate, version, seats, status };
+}
+
+async function fleetAccess(ctx: QueryCtx) {
+  const { user, org, page, experience } = await requirePartner(ctx, "owner");
+  if (!page || user.status !== "active" || experience?.key !== "11") {
+    throw new ConvexError("Esta área não está disponível para a sua parceria.");
+  }
+  const scope = { organizacaoId: org._id, partnershipId: page._id, key: "11" };
+  const declared = new Map<string, Vehicle>();
+  const application = org.motorista;
+  const approved = application?.tipo === "frota" && application.candidatura.estado === "approved";
+  if (approved) {
+    for (const { marca, modelo, matricula: original, categoria } of application.viaturas) {
+      const matricula = plateText(original);
+      const plate = plateOf(matricula);
+      if (plate && !declared.has(plate)) declared.set(plate, {
+        marca, modelo, matricula, categoria, plate, version: 0, seats: null, status: "unknown",
+      });
+    }
+  }
+  return {
+    scope, userId: user._id, declared, approved,
+    // This is a concurrency precondition, never a source of authority. Include
+    // the projected row when the application is the only version available.
+    revision: (saved?: Doc<"portalFleetVehicles"> | null, imported?: Vehicle) => JSON.stringify([
+      org._id, page._id, user._id, saved?._id ?? (imported ? [application?.candidatura, imported] : null),
+    ]),
+    drivers: approved ? application.motoristasDeclarados?.trim() || null : null,
+    records: (plate?: string) => ctx.db.query("portalFleetVehicles").withIndex("by_fleet_plate", q => {
+      const mine = q.eq("organizacaoId", org._id).eq("partnershipId", page._id).eq("key", "11");
+      return plate === undefined ? mine : mine.eq("plate", plate);
+    }),
+  };
+}
+
+export const fleet = query({
+  args: {
+    ...pageArgs, search: v.string(),
+    status: v.optional(v.union(fleetStatus, v.literal("unknown"), v.literal("all"))),
+  },
+  handler: async (ctx, { search, status = "all", page, pageSize }) => {
+    const { declared, approved, drivers, records } = await fleetAccess(ctx);
+    if (!Number.isSafeInteger(page) || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100 || search.length > 100) {
+      throw new ConvexError("Pesquisa ou página inválida.");
+    }
+    // A confirmed record replaces the initial application row of the same fleet.
+    for await (const row of records()) declared.set(row.plate, vehicleRow(row));
+    if (!approved && !declared.size) return null;
+    const term = plateOf(search);
+    const matching: Vehicle[] = [];
+    const capacity = Array<number>(61).fill(0);
+    let vehicles = 0, available = 0, seats = 0, unconfirmed = 0;
+    for (const row of declared.values()) {
+      if (row.status !== "archived") vehicles++;
+      if (row.status === "unknown") unconfirmed++;
+      if (row.status === "available") {
+        available++;
+        seats += row.seats ?? 0;
+        if (row.seats) capacity[row.seats]++;
+      }
+      if (status === "all" ? row.status === "archived" : row.status !== status) continue;
+      if (!term || [row.plate, row.categoria, row.marca + " " + row.modelo].some(s => plateOf(s).includes(term))) matching.push(row);
+    }
+    return { ...pageOf(matching, { page, pageSize }), vehicles, drivers, available, seats, unconfirmed, capacity };
+  },
+});
+
+export const fleetVehicle = query({
+  args: { plate: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const { declared, records, revision } = await fleetAccess(ctx);
+    if (args.plate === undefined) return { revision: revision(), vehicle: null };
+    const plate = plateOf(args.plate);
+    const row = await records(plate).unique();
+    const imported = declared.get(plate);
+    return { revision: revision(row, imported), vehicle: row ? vehicleRow(row) : imported ?? null };
+  },
+});
+
+export const saveFleetVehicle = mutation({
+  args: { ...fleetFields, plate: v.optional(v.string()), version: v.number(), revision: v.string() },
+  handler: async (ctx, args) => {
+    const { scope, userId, declared, records, revision } = await fleetAccess(ctx);
+    const matricula = plateText(args.matricula);
+    const plate = plateOf(matricula);
+    if (args.plate !== undefined && args.plate !== plate) throw new ConvexError("A matrícula identifica a viatura e não pode mudar.");
+    const saved = await records(plate).unique();
+    const current = saved ?? declared.get(plate);
+    if (args.plate === undefined && current) throw new ConvexError(current.status === "archived" ?
+      "Esta matrícula já existe. Reative a viatura em Arquivadas." : "Já existe uma viatura com esta matrícula.");
+    if ((args.plate !== undefined && !current) || (current?.version ?? 0) !== args.version ||
+        args.revision !== revision(saved, declared.get(plate))) {
+      throw new ConvexError("A ficha mudou. Volte a abrir a viatura antes de guardar.");
+    }
+    const keepLegacy = args.status === "archived" && current?.matricula === matricula;
+    if (!keepLegacy && (!/^[A-Z0-9]{2,16}$/.test(plate) || matricula.length > 22 || !/^[A-Z0-9 .-]+$/.test(matricula))) {
+      throw new ConvexError(current ? "A matrícula da candidatura precisa de correção. Pode arquivar esta viatura." : "Indique uma matrícula válida.");
+    }
+    const marca = args.marca.trim(), modelo = args.modelo.trim(), categoria = args.categoria.trim();
+    if ([marca, modelo, categoria].some(s => !s || s.length > 120 || /[\r\n]/.test(s))) {
+      throw new ConvexError("Indique a marca, o modelo e a categoria, até 120 caracteres por campo.");
+    }
+    if (!current && args.status === "archived") throw new ConvexError("Só pode arquivar uma viatura existente.");
+    // Imported vehicles do not declare capacity. Archiving one should not
+    // force the manager to make up a number or erase a confirmed capacity.
+    const archiveUnknown = args.status === "archived" && current?.seats === null && args.seats === null;
+    if (!archiveUnknown && (args.seats === null || !Number.isSafeInteger(args.seats) || args.seats < 1 || args.seats > 60)) {
+      throw new ConvexError("Indique de 1 a 60 lugares de passageiro.");
+    }
+    const value = {
+      ...scope, marca, modelo, categoria, plate, matricula, seats: args.seats, status: args.status,
+      version: args.version + 1, updatedAt: Date.now(), updatedBy: userId,
+    };
+    if (saved) await ctx.db.patch(saved._id, value);
+    else await ctx.db.insert("portalFleetVehicles", value);
+    return vehicleRow(value);
   },
 });
 

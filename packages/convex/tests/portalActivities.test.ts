@@ -54,6 +54,180 @@ test("members and owners share one programme, isolated even when two organisatio
 });
 
 const selected = { placeId: "place-airport", session: "places-session" };
+
+const declaredFleet = {
+  tipo: "frota" as const,
+  candidatura: { tabela: "partnerApplications" as const, id: "application", estado: "approved", recebidaEm: 1 },
+  motoristasDeclarados: "5", linguas: [], zonas: [],
+  viaturas: Array.from({ length: 31 }, (_, i) => ({
+    marca: "Veículo", modelo: "Longo", matricula: "AA-" + (i + 10) + "-BC", categoria: "Van", tvde: "private",
+  })),
+  faturacao: { titular: "", nomeFatura: "", nif: "", iban: "private", swift: "", reparticao: "", morada: "" },
+};
+const fleetPage = { search: "", page: 0, pageSize: 20 };
+const van = { matricula: "AA-99-CC", marca: "Ford", modelo: "Transit", categoria: "Van", status: "available", seats: 8, version: 0, revision: "" } as const;
+const revisionOf = async (plate?: string) => (await school.as.query(activities.fleetVehicle, { plate })).revision;
+
+test("private vehicles are isolated from other operators, teammates and the application", async () => {
+  const other = await surfSchool("Outra");
+  await expect(school.as.mutation(activities.saveFleetVehicle, van)).rejects.toThrow(/disponível/);
+  await t.run(async ctx => {
+    await ctx.db.patch(school.profile, { primary: "11" });
+    await ctx.db.patch(other.profile, { primary: "11" });
+    await ctx.db.patch(other.orgId, { carteira: { estado: "ativa", partnershipId: school.pageId } });
+  });
+  const member = await colleague(t, school.orgId, "gestor@example.test");
+  const saved = await school.as.mutation(activities.saveFleetVehicle, { ...van, revision: await revisionOf() });
+  expect(saved).toMatchObject({ plate: "AA99CC", version: 1 });
+  const plate = { plate: saved.plate };
+  await expect(member.mutation(activities.saveFleetVehicle, van)).rejects.toThrow(/titular/);
+  await expect(member.query(activities.fleetVehicle, plate)).rejects.toThrow(/titular/);
+  expect((await other.as.query(activities.fleetVehicle, plate)).vehicle).toBeNull();
+  await expect(other.as.mutation(activities.saveFleetVehicle, { ...van, ...plate, version: 1, revision: await revisionOf(saved.plate) })).rejects.toThrow(/mudou/);
+  expect((await t.run(ctx => ctx.db.get(school.orgId)))?.motorista).toBeUndefined();
+  expect(await school.as.query(activities.fleet, fleetPage)).toMatchObject({ total: 1, vehicles: 1, available: 1, seats: 8 });
+});
+
+test("an application starts unconfirmed, editing a vehicle leaves the original intact", async () => {
+  await t.run(async ctx => {
+    await ctx.db.patch(school.profile, { primary: "11" });
+    await ctx.db.patch(school.orgId, { motorista: declaredFleet });
+  });
+  const plate = "AA40BC";
+  expect((await school.as.query(activities.fleetVehicle, { plate })).vehicle).toMatchObject({ version: 0, status: "unknown", seats: null });
+  await expect(school.as.mutation(activities.saveFleetVehicle, { ...van, matricula: plate })).rejects.toThrow(/existe/);
+  const edit = { ...van, plate, matricula: "AA-40-BC", revision: await revisionOf(plate) };
+  const attempts = await Promise.allSettled([school.as.mutation(activities.saveFleetVehicle, edit), school.as.mutation(activities.saveFleetVehicle, edit)]);
+  expect(attempts.filter(x => x.status === "fulfilled")).toHaveLength(1);
+  const data = await school.as.query(activities.fleet, { ...fleetPage, search: "aa 10", status: "unknown" });
+  expect(data).toMatchObject({ total: 1, vehicles: 31, available: 1, seats: 8, unconfirmed: 30 });
+  expect(data?.capacity[8]).toBe(1);
+  expect((await t.run(ctx => ctx.db.get(school.orgId)))?.motorista).toEqual(declaredFleet);
+  edit.revision = await revisionOf(plate);
+  await school.as.mutation(activities.saveFleetVehicle, { ...edit, status: "maintenance", version: 1 });
+  expect(await school.as.query(activities.fleet, { ...fleetPage, status: "maintenance" })).toMatchObject({ total: 1, available: 0, seats: 0 });
+  await school.as.mutation(activities.saveFleetVehicle, { ...edit, status: "archived", version: 2 });
+  expect(await school.as.query(activities.fleet, fleetPage)).toMatchObject({ total: 30, vehicles: 30 });
+  expect(await school.as.query(activities.fleet, { ...fleetPage, status: "archived" })).toMatchObject({ total: 1 });
+  await expect(school.as.mutation(activities.saveFleetVehicle, { ...van, matricula: "aa 40bc" })).rejects.toThrow(/Reative/);
+  await school.as.mutation(activities.saveFleetVehicle, { ...edit, status: "busy", version: 3 });
+  expect(await school.as.query(activities.fleet, fleetPage)).toMatchObject({ total: 31, vehicles: 31, available: 0 });
+});
+
+test("archiving an imported vehicle does not require inventing its capacity", async () => {
+  await t.run(async ctx => {
+    await ctx.db.patch(school.profile, { primary: "11" });
+    await ctx.db.patch(school.orgId, { motorista: declaredFleet });
+  });
+  await expect(school.as.mutation(activities.saveFleetVehicle, { ...van, revision: await revisionOf(), status: "archived" })).rejects.toThrow(/existente/);
+  const edit = { ...van, plate: "AA10BC", matricula: "AA-10-BC", seats: null, revision: await revisionOf("AA10BC") };
+  await school.as.mutation(activities.saveFleetVehicle, { ...edit, status: "archived" });
+  edit.revision = await revisionOf("AA10BC");
+  expect(await school.as.query(activities.fleet, fleetPage)).toMatchObject({ vehicles: 30, unconfirmed: 30, seats: 0 });
+  await expect(school.as.mutation(activities.saveFleetVehicle, { ...edit, version: 1 })).rejects.toThrow(/lugares/);
+  await school.as.mutation(activities.saveFleetVehicle, { ...edit, seats: 4, version: 1 });
+  await expect(school.as.mutation(activities.saveFleetVehicle, { ...edit, status: "archived", version: 2 })).rejects.toThrow(/lugares/);
+  expect(await school.as.query(activities.fleet, fleetPage)).toMatchObject({ vehicles: 31, available: 1, seats: 4 });
+});
+
+test("vehicle data rejects stale edits, plate changes and impossible seats", async () => {
+  await t.run(ctx => ctx.db.patch(school.profile, { primary: "11" }));
+  const revision = await revisionOf();
+  for (const seats of [0, -1, 1.5, 61]) {
+    await expect(school.as.mutation(activities.saveFleetVehicle, { ...van, revision, seats })).rejects.toThrow(/lugares/);
+  }
+  const { plate } = await school.as.mutation(activities.saveFleetVehicle, { ...van, revision });
+  await expect(school.as.mutation(activities.saveFleetVehicle, { ...van, plate, revision: await revisionOf(plate) })).rejects.toThrow(/mudou/);
+  await expect(school.as.mutation(activities.saveFleetVehicle, { ...van, version: 1, plate, matricula: "aa00bb" })).rejects.toThrow(/matrícula/);
+  expect(await school.as.query(activities.fleet, fleetPage)).toMatchObject({ total: 1, available: 1 });
+});
+
+test("a draft cannot follow a reassigned portal, even if the same plate and version exist", async () => {
+  const second = await partner(t, "Alternativa");
+  await t.run(ctx => ctx.db.patch(school.profile, { primary: "11" }));
+  const createA = { ...van, revision: await revisionOf() };
+  const { plate } = await school.as.mutation(activities.saveFleetVehicle, createA);
+  const editA = { ...van, plate, version: 1, revision: await revisionOf(plate) };
+  await t.run(ctx => ctx.db.patch(school.orgId, { carteira: { estado: "ativa", partnershipId: second.pageId } }));
+  await expect(school.as.mutation(activities.saveFleetVehicle, createA)).rejects.toThrow(/mudou/);
+  await school.as.mutation(activities.saveFleetVehicle, { ...van, modelo: "Ficha B", seats: 4, revision: await revisionOf() });
+  await expect(school.as.mutation(activities.saveFleetVehicle, editA)).rejects.toThrow(/mudou/);
+  expect((await school.as.query(activities.fleetVehicle, { plate })).vehicle).toMatchObject({ version: 1, modelo: "Ficha B", seats: 4 });
+});
+
+test("an updated application invalidates the first confirmation before any private edit", async () => {
+  await t.run(async ctx => {
+    await ctx.db.patch(school.profile, { primary: "11" });
+    await ctx.db.patch(school.orgId, { motorista: declaredFleet });
+  });
+  const plate = "AA10BC";
+  const edit = { ...van, plate, matricula: "AA-10-BC", revision: await revisionOf(plate) };
+  const corrected = { ...declaredFleet, viaturas: [{ ...declaredFleet.viaturas[0]!, modelo: "Corrigido" }] };
+  await t.run(ctx => ctx.db.patch(school.orgId, { motorista: corrected }));
+  await expect(school.as.mutation(activities.saveFleetVehicle, edit)).rejects.toThrow(/mudou/);
+  const next = await revisionOf(plate);
+  await t.run(ctx => ctx.db.patch(school.orgId, { motorista: {
+    ...corrected, candidatura: { ...declaredFleet.candidatura, id: "replacement" },
+  } }));
+  await expect(school.as.mutation(activities.saveFleetVehicle, { ...edit, revision: next })).rejects.toThrow(/mudou/);
+  expect((await school.as.query(activities.fleetVehicle, { plate })).vehicle).toMatchObject({ modelo: "Corrigido", status: "unknown" });
+});
+
+test("legacy separators represent one vehicle and unusual imported plates can still be archived", async () => {
+  const viaturas = ["AA–11–BB", "AA/11/BB", "AA\u00a011\u00a0BB", "ZZ:2"].map(matricula => ({ ...declaredFleet.viaturas[0]!, matricula }));
+  await t.run(async ctx => {
+    await ctx.db.patch(school.profile, { primary: "11" });
+    await ctx.db.patch(school.orgId, { motorista: { ...declaredFleet, viaturas } });
+  });
+  const { vehicle, revision } = await school.as.query(activities.fleetVehicle, { plate: "AA11BB" });
+  expect(vehicle?.matricula).toBe("AA-11-BB");
+  await school.as.mutation(activities.saveFleetVehicle, { ...van, plate: vehicle!.plate, matricula: vehicle!.matricula, revision });
+  const unusual = { ...van, matricula: "ZZ:2", plate: "ZZ:2", revision: await revisionOf("ZZ:2") };
+  await expect(school.as.mutation(activities.saveFleetVehicle, unusual)).rejects.toThrow(/matrícula/);
+  await school.as.mutation(activities.saveFleetVehicle, { ...unusual, seats: null, status: "archived" });
+  expect(await school.as.query(activities.fleet, fleetPage)).toMatchObject({ vehicles: 1, available: 1, seats: 8 });
+});
+
+test("the fleet belongs to the owner of the current transport operator only", async () => {
+  await t.run(ctx => ctx.db.patch(school.orgId, { motorista: declaredFleet }));
+  await expect(school.as.query(activities.fleet, fleetPage)).rejects.toThrow(/disponível/);
+  await t.run(ctx => ctx.db.patch(school.profile, { primary: "11" }));
+  const member = await colleague(t, school.orgId, "team@operator.test");
+  await expect(member.query(activities.fleet, fleetPage)).rejects.toThrow(/titular/);
+  const other = await surfSchool("Outra");
+  await t.run(ctx => ctx.db.patch(other.profile, { primary: "11" }));
+  expect(await other.as.query(activities.fleet, fleetPage)).toBeNull();
+  const result = await school.as.query(activities.fleet, { ...fleetPage, page: 1 });
+  expect(result).toMatchObject({ vehicles: 31, drivers: "5", total: 31, pageCount: 2 });
+  expect(result?.rows).toHaveLength(11);
+  expect(JSON.stringify(result)).not.toContain("private");
+  const found = await school.as.query(activities.fleet, { ...fleetPage, search: "aa 40bc", page: 1 });
+  expect(found).toMatchObject({ vehicles: 31, total: 1, page: 0, rows: [{ matricula: "AA-40-BC" }] });
+  expect((await school.as.query(activities.fleet, { ...fleetPage, search: "veiculo longo" }))?.total).toBe(31);
+});
+
+test("a pending application or an individual driver's profile cannot supply fleet details", async () => {
+  await t.run(ctx => ctx.db.patch(school.profile, { primary: "11" }));
+  for (const motorista of [
+    { ...declaredFleet, candidatura: { ...declaredFleet.candidatura, estado: "pending" } },
+    { ...declaredFleet, tipo: "motorista" as const },
+  ]) {
+    await t.run(ctx => ctx.db.patch(school.orgId, { motorista }));
+    expect(await school.as.query(activities.fleet, fleetPage)).toBeNull();
+  }
+  await expect(school.as.query(activities.fleet, { ...fleetPage, pageSize: 101 })).rejects.toThrow(/inválida/);
+});
+
+test("the fleet counts a registration only once, regardless of spacing or punctuation", async () => {
+  const first = declaredFleet.viaturas[0]!;
+  await t.run(async ctx => {
+    await ctx.db.patch(school.profile, { primary: "11" });
+    await ctx.db.patch(school.orgId, { motorista: {
+      ...declaredFleet, viaturas: [first, { ...first, matricula: "aa 10bc" }, { ...first, matricula: "" }],
+    } });
+  });
+  expect(await school.as.query(activities.fleet, fleetPage)).toMatchObject({ vehicles: 1, total: 1 });
+});
 function location(types = ["airport"], address = "Faro, Portugal") {
   return Response.json({ types, formattedAddress: address, location: { latitude: 37, longitude: -8 } });
 }
