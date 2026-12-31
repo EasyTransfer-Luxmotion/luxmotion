@@ -44,6 +44,34 @@ async function tripFor(d: D, at: number, o: Record<string, unknown> = {}) {
   const row = (await all("driverTrips")).filter((x) => x.orderId === orderId && x.state !== "released")[0]!;
   return { orderId, id: row._id, row };
 }
+test("home highlights the earliest effective pickup after a delayed flight", async () => {
+  const d = await driver(t, "Rui Costa");
+  const a = await tripFor(d, T0 + HOUR);
+  const b = await tripFor(d, T0 + 90 * MINUTE);
+  await t.run(ctx => ctx.db.patch(a.id, { effectiveAt: T0 + 3 * HOUR, endsAt: T0 + 4 * HOUR }));
+  const home = await d.as.query(api.driverApp.home, { day: "2026-06-10" });
+  expect(home.current?.id).toBe(b.id);
+  expect(home.neighbours).toEqual([]);
+});
+
+test("the midnight conflict returns only adjacent times and never another driver's trip", async () => {
+  const d = await driver(t, "Rui Costa");
+  const other = await driver(t, "Ana Reis");
+  const midnight = Date.parse("2026-06-10T23:00:00Z");
+  const a = await tripFor(d, midnight - 10 * MINUTE);
+  const b = await tripFor(d, midnight + 10 * MINUTE);
+  await tripFor(other, midnight + 10 * MINUTE);
+  vi.setSystemTime(midnight - MINUTE);
+  const before = await d.as.query(api.driverApp.home, { day: "2026-06-10" });
+  expect(before.neighbours).toEqual([{ id: b.id, state: "assigned", effectiveAt: b.row.effectiveAt, endsAt: b.row.endsAt }]);
+  vi.setSystemTime(midnight + MINUTE);
+  await t.run(ctx => ctx.db.patch(a.id, { state: "onBoard" }));
+  const after = await d.as.query(api.driverApp.home, { day: "2026-06-11" });
+  expect(after.current?.id).toBe(a.id);
+  expect(after.today.map(s => s.id)).toEqual([b.id]);
+  expect(after.neighbours).toEqual([{ id: a.id, state: "onBoard", effectiveAt: a.row.effectiveAt, endsAt: a.row.endsAt }]);
+});
+
 let seq = 0;
 const step = async (d: D, tripId: string, s: string, o: Record<string, unknown> = {}) => (await d.as.mutation(api.driverApp.record, { events: [{ eventId: `event-${String(++seq).padStart(6, "0")}`, tripId, step: s, at: Date.now(), ...o }] }))[0]!;
 async function drive(d: D, tripId: string, pickupAt: number) {

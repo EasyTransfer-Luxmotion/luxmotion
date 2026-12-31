@@ -174,8 +174,17 @@ export const home = query({
       .withIndex("by_driver_pickup", (q) => q.eq("driverId", user._id).gte("pickupAt", now - 18 * HOUR))
       .take(60);
     const active = recent.find((t) => ACTIVE.has(t.state));
-    const next = active ?? recent.find((t) => t.state === "assigned" && t.effectiveAt > now - 2 * HOUR);
-    const today = await tripsBetween(ctx, user._id, dayStart(day), dayStart(plusDays(day, 1)));
+    const next = active ?? recent
+      .filter((t) => t.state === "assigned" && t.effectiveAt > now - 2 * HOUR)
+      .sort((a, b) => a.effectiveAt - b.effectiveAt)[0];
+    const from = dayStart(day), to = dayStart(plusDays(day, 1));
+    const today = await tripsBetween(ctx, user._id, from, to);
+    // Reuse the driver's own rows, already read above. Adjacent pickups
+    // inform the clash warning, never the number of services on this day.
+    const neighbours = recent.filter(t =>
+      (t.pickupAt < from || t.pickupAt >= to) && (t.state === "assigned" || ACTIVE.has(t.state)) &&
+      today.some(s => s.effectiveAt < t.endsAt && s.endsAt > t.effectiveAt)
+    ).map(t => ({ id: String(t._id), state: t.state, effectiveAt: t.effectiveAt, endsAt: t.endsAt }));
     const lines = await ctx.db
       .query("driverLedger")
       .withIndex("by_driver_day", (q) => q.eq("driverId", user._id).gte("day", mondayOf(day)))
@@ -199,6 +208,7 @@ export const home = query({
       current: next ? await tripDetail(ctx, next, now) : null,
       active: Boolean(active),
       today,
+      neighbours,
       earnings: { today: earned(day), week: earned(mondayOf(day)) },
       todo,
     };
