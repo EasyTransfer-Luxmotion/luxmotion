@@ -159,7 +159,7 @@ const MAX_RECOVERY_PER_DAY = 64;
 async function eventServices(ctx: QueryCtx, week: string[], selected: number, indexedCounts: number[]) {
   const counts = indexedCounts.slice();
   const start = lisbonToEpoch(week[0]! + " 00:00")!;
-  const end = lisbonToEpoch(week[6]! + " 23:59")! + 60_000;
+  const end = lisbonToEpoch(week[week.length - 1]! + " 23:59")! + 60_000;
   const departures = await ctx.db.query("eventDepartures")
     .withIndex("by_partida", q => q.gte("partida", start).lt("partida", end))
     .take(MAX_DEPARTURES + 1);
@@ -228,6 +228,15 @@ async function eventServices(ctx: QueryCtx, week: string[], selected: number, in
   }
   const departureStates = new Map(departures.map(d => [d._id, d.estado]));
   return { counts, mirrors: mirrorsByDay[selected]!, legs, partial, departureStates };
+}
+
+// The sidebar only needs one Lisbon day. Count the same event legs as the
+// agenda without fetching a week of departures or a page of customer data.
+export async function agendaServiceCount(ctx: QueryCtx, day: string) {
+  if (!validDay(day)) return 0;
+  const indexed = await facts.count(ctx, serviceRange(day, day + "\uffff"));
+  const { counts } = await eventServices(ctx, [day], 0, [indexed]);
+  return counts[0]!;
 }
 
 export const agenda = query({

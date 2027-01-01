@@ -70,6 +70,25 @@ const board = async (chave: string, filters = {}) => (await as().query(api.funis
 const cards = (b: Awaited<ReturnType<typeof board>>) => b.colunas.flatMap((c) => c.cartoes);
 
 describe("Reservas", () => {
+  test("the sidebar counts services for the requested day even when other dates are waiting for a driver", async () => {
+    const today = "2027-01-01";
+    const tomorrow = "2027-01-02";
+    const count = async (dia: string) => (await as().query(api.contadores.porTratar, { dia }))?.reservasHoje;
+    for (const [n, date] of [["Y", "2026-12-31"], ["T", tomorrow]] as const) {
+      await onBoard(await order({ n, status: "paid", date }));
+    }
+    expect(cards(await board("reservas"))).toHaveLength(2);
+    expect(await count(today)).toBe(0);
+    const id = await order({ n: "A", status: "paid", date: today });
+    await onBoard(id);
+    expect(await count(today)).toBe(1);
+    await write(db => db.patch(id, { departureDate: tomorrow + " 00:00" }));
+    expect(await count(today)).toBe(0);
+    expect(await count(tomorrow)).toBe(2);
+    await write(db => db.patch(id, { status: "cancelled" }));
+    expect(await count(tomorrow)).toBe(1);
+  });
+
   test("no upcoming/past nor payment method: every open booking shows, the late ones marked", async () => {
     const past = await order({ n: "R1", status: "paid", date: day(-3) });
     const future = await order({ n: "R2", status: "paid", date: day(4) });

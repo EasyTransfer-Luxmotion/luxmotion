@@ -5,6 +5,8 @@ import { conversationNs } from "./lib/conversations";
 import type { ModuloPermissao } from "./lib/permissoes";
 import { moduloDoCartao } from "./lib/funis";
 import { facts } from "./lib/orderFacts";
+import { agendaServiceCount } from "./inicio";
+import { lisbonToday } from "./lib/boardFilters";
 
 /*
  * Os números ao lado dos módulos na sidebar do dashboard: Pedidos e
@@ -46,25 +48,8 @@ async function somar(ctx: QueryCtx, pares: [Tabela, string | undefined][]): Prom
   );
 }
 
-/* Serviços do dia: reservas pagas, confirmadas ou feitas cuja partida é
-   nesse dia. Rascunhos, pendentes (carrinhos por pagar) e canceladas não são
-   trabalho para hoje. */
-async function servicosDoDia(ctx: QueryCtx, dia: string): Promise<number> {
-  /* From the order facts: reading the day by date and dropping carts cut
-     real services off once a day had more than 500 orders of any kind. */
-  const n = await facts.count(ctx, {
-    namespace: ["trip", "reservas"],
-    bounds: { lower: { key: dia, inclusive: true }, upper: { key: dia + "\uffff", inclusive: false } },
-  });
-  return Math.min(n, LIMITE);
-}
-
-/*
- * O que está na 1.ª etapa aberta do quadro de um ecrã: o que falta fazer
- * (nos Serviços, «Por atribuir»). Era o volume (serviços do dia, pedidos
- * novos), que não dizia se já alguém lhes tinha pegado. null sem funil —
- * aí fica o número antigo.
- */
+// Pending work is counted by stage. The bookings badge is a daily total
+// and must stay independent of the all-dates driver assignment queue.
 async function naPrimeiraEtapa(ctx: QueryCtx, chave: string, ver: (origem: string) => boolean = () => true, etapaId?: string): Promise<number | null> {
   const funil = await ctx.db.query("funis").withIndex("by_chave", (q) => q.eq("chave", chave)).first();
   const primeira = etapaId ? funil?.etapas.find((e) => e.id === etapaId) : funil?.etapas.find((e) => e.tipo === "aberta");
@@ -82,7 +67,7 @@ export const porTratar = query({
      meia-noite em vez de ficar com o número de ontem. Opcional para os
      dashboards publicados antes deste campo continuarem a funcionar. */
   args: { dia: v.optional(v.string()) },
-  handler: async (ctx, { dia }) => {
+  handler: async (ctx, { dia = lisbonToday() }) => {
     /* null em vez de erro: a sidebar está na moldura do dashboard, acima do
        error.tsx, e um erro aqui (sessão ainda a chegar, email tirado do
        ADMIN_EMAILS com a página aberta) deitava abaixo o back-office inteiro.
@@ -122,17 +107,16 @@ export const porTratar = query({
         .withIndex("by_status", (q) => q.eq("status", "new"))
         .take(LIMITE)
         .then((d) => d.length),
-      ve("reservas") && dia && /^\d{4}-\d{2}-\d{2}$/.test(dia) ? servicosDoDia(ctx, dia) : Promise.resolve(0),
+      ve("reservas") ? agendaServiceCount(ctx, dia) : 0,
     ]);
 
-    const [leadsQuadro, pedidosQuadro, servicosQuadro] = await Promise.all([
+    const [leadsQuadro, pedidosQuadro] = await Promise.all([
       /* O Inbound junta leads e candidaturas: conta só os cartões que esta
          pessoa vê no quadro (ver moduloDoCartao). */
       ve("leads") || ve("candidaturas")
         ? naPrimeiraEtapa(ctx, "inbound", (o) => ve(moduloDoCartao("inbound", o)))
         : Promise.resolve(0),
       ve("pedidos") ? naPrimeiraEtapa(ctx, "medida") : Promise.resolve(0),
-      ve("reservas") ? naPrimeiraEtapa(ctx, "reservas") : Promise.resolve(0),
     ]);
 
     /* Outbound: who replied to a sequence and is waiting for us (apollo.ts
@@ -157,9 +141,7 @@ export const porTratar = query({
       candidaturas: candidaturasQuadro ?? candidaturas,
       avaliacoes,
       leads: leadsQuadro ?? leads,
-      /* O nome ficou (o dashboard lê esta chave); conta os serviços por
-         atribuir. */
-      reservasHoje: servicosQuadro ?? reservasHoje,
+      reservasHoje: Math.min(reservasHoje, LIMITE),
       conversas: conversas ?? 0,
       outbound,
       limite: LIMITE,

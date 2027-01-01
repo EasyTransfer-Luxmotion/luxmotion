@@ -18,6 +18,8 @@ afterEach(() => vi.unstubAllEnvs());
 
 const agenda = (changes: Partial<typeof args> = {}) =>
   t.withIdentity(user).query(api.inicio.agenda, { ...args, ...changes });
+const sidebarCount = async (dia: string) =>
+  (await t.withIdentity(user).query(api.contadores.porTratar, { dia }))?.reservasHoje;
 
 function trip(departureDate: string, fields: Partial<Doc<"orders">> = {}) {
   return t.run(ctx => triggers.wrapDB(ctx).db.insert("orders", {
@@ -69,6 +71,8 @@ test("a paid shared event shows each departure on its own Lisbon date, including
   expect(first?.counts).toEqual([1, 1, 0, 0, 0, 0, 0]);
   expect(first?.rows).toMatchObject([{ _id: id, perna: "ida", hora: "07:00", origem: "Lisboa", destino: "Sintra" }]);
   const back = await agenda({ start, day: next });
+  expect(await sidebarCount(start)).toBe(1);
+  expect(await sidebarCount(next)).toBe(1);
   expect(back?.rows).toMatchObject([{ _id: id, perna: "regresso", hora: "08:30", origem: "Sintra", destino: "Lisboa" }]);
   expect(await agenda({ start: next, day: next })).toMatchObject({ counts: [1, 0, 0, 0, 0, 0, 0], rows: back?.rows });
 });
@@ -100,6 +104,7 @@ test("the two legs on one day replace the mirror before paging through timed and
   const noon = await trip(day + " 12:00");
   const tours = [];
   for (let i = 0; i < 6; i++) tours.push(await trip(day));
+  expect(await sidebarCount(day)).toBe(10);
   const expected = [
     [morning, "06:00", null], [id, "08:00", "ida"], [noon, "12:00", null], [id, "18:00", "regresso"],
     ...tours.sort().map(tour => [tour, null, null]),
@@ -216,6 +221,7 @@ test("counts seven Lisbon days across DST and merges both time formats before pa
   await trip("2026-04-03T00:00");
 
   const counts = [1, 0, 5, 1, 0, 0, 1];
+  expect(await sidebarCount(day)).toBe(5);
   const first = await agenda();
   expect(first).toMatchObject({ counts, total: 5, page: 0, pageSize: 2, pageCount: 3 });
   expect(first?.rows.map(r => r._id)).toEqual([early, middle]);
@@ -290,6 +296,7 @@ test("reaches services past 200 without skipping or duplicating equal times at t
   const ids = [];
   for (let i = 0; i < 201; i++) ids.push(await trip(day + (i % 2 ? " " : "T") + "08:00"));
   const last = await trip(day + " 18:00");
+  expect(await sidebarCount(day)).toBe(100);
   const seen = [];
   for (const page of [0, 1, 2]) {
     const result = await agenda({ page, pageSize: 100 });
@@ -313,8 +320,10 @@ test("requires read access to reservations and never exposes totals to other tea
   await trip(day + " 06:00");
   expect(await t.query(api.inicio.agenda, args)).toBeNull();
   expect(await agenda()).toBeNull();
+  expect(await sidebarCount(day)).toBe(0);
   await t.run(({ db }) => db.patch(role, { permissoes: [{ modulo: "reservas", nivel: "ver" }] }));
   expect((await agenda())?.total).toBe(1);
+  expect(await sidebarCount(day)).toBe(1);
 });
 
 test("rejects malformed or out-of-week dates and invalid pagination", async () => {
